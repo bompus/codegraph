@@ -56,6 +56,7 @@ import {
   getDaemonSocketPath,
 } from './daemon-paths';
 import { CodeGraphPackageJsonPath, CodeGraphPackageReleaseVersion, CodeGraphPackageVersion } from './version';
+import { MAX_CHALLENGE_LENGTH, daemonKey, daemonProof } from './daemon-proof';
 import {
   readWriterLock,
   releaseWriterLock,
@@ -197,6 +198,22 @@ export interface DaemonClientHello {
   /** The launching session's CODEGRAPH_EXPLORE_MODE; null means it was unset. */
   exploreMode?: string | null;
   /** The mode the proxy's tools/list advertised to this session. */
+  advertisedMode?: string;
+  /**
+   * A fresh random string from a client that wants this user's daemon to prove
+   * it is one before the client sends anything (the prompt hook, #3284). The
+   * daemon answers with one `{"codegraph_proof": …}` line before the session
+   * starts; a client-hello without it gets no such line. See `./daemon-proof`.
+   */
+  challenge?: string;
+}
+
+/** What a client-hello tells the daemon about the client. */
+interface ClientHelloPeers {
+  pid: number | null;
+  hostPid: number | null;
+  challenge?: string;
+  exploreMode?: string | null;
   advertisedMode?: string;
 }
 
@@ -512,13 +529,15 @@ export class Daemon {
     // peer pids, then hand the socket to the session. Fail-safe: any problem —
     // timeout, a non-hello first line, an early close — yields null pids and we
     // fall back to the socket-close lifecycle exactly as before (#692).
-    void readClientHello(socket).then((peers) => {
+    void readClientHello(socket).then(({ challenge, ...peers }) => {
       // The hello read resolves on socket 'close' too — a probe that connected,
       // read our hello, and destroyed (e.g. a version-mismatch check) lands
       // here with a dead socket. Attaching onClose now would miss the close
       // that already fired, leaking a null-peer phantom client the sweep can't
       // reap — the daemon would never idle-exit. A closed socket is no client.
-      if (socket.destroyed || this.stopping) return;
+      if (this.stopping || socket.destroyed) { socket.destroy(); return; }
+      // A client that asked gets its proof before the session's first byte.
+      if (challenge !== undefined) this.answerChallenge(socket, challenge);
       const transport = new SocketTransport(socket);
       const session = new MCPSession(transport, this.engine, {
         explicitProjectPath: this.projectRoot,
@@ -536,6 +555,18 @@ export class Daemon {
       // unshifted client-hello tail reaches the transport intact.
       socket.on('data', () => { this.lastActivityAt = Date.now(); });
     });
+  }
+
+  /**
+   * Answer a client-hello's challenge with this user's proof (see
+   * `./daemon-proof`), so the client can tell this daemon from a stand-in at
+   * its socket before it sends anything. `null` when no key only this user can
+   * read can be had: the client then treats this daemon as none.
+   */
+  private answerChallenge(socket: net.Socket, challenge: string): void {
+    const key = daemonKey();
+    const proof = key ? daemonProof(key, challenge, this.socketPath) : null;
+    try { socket.write(JSON.stringify({ codegraph_proof: proof }) + '\n'); } catch { /* the client hung up */ }
   }
 
   private dropClient(session: MCPSession): void {
@@ -1044,7 +1075,7 @@ function resolveInstallCheckMs(): number {
  */
 export function parseClientHelloLine(
   line: string,
-): { pid: number; hostPid: number | null; exploreMode?: string | null; advertisedMode?: string } | null {
+): { pid: number; hostPid: number | null; challenge?: string; exploreMode?: string | null; advertisedMode?: string } | null {
   let parsed: unknown;
   try { parsed = JSON.parse(line); } catch { return null; }
   if (!parsed || typeof parsed !== 'object') return null;
@@ -1058,9 +1089,13 @@ export function parseClientHelloLine(
   const advertisedMode = typeof o.advertisedMode === 'string' && o.advertisedMode.trim()
     ? o.advertisedMode.trim()
     : undefined;
+  const challenge = typeof o.challenge === 'string' && o.challenge.length > 0 && o.challenge.length <= MAX_CHALLENGE_LENGTH
+    ? o.challenge
+    : undefined;
   return {
     pid: o.pid,
     hostPid: typeof o.hostPid === 'number' ? o.hostPid : null,
+    ...(challenge !== undefined ? { challenge } : {}),
     ...(exploreMode !== undefined ? { exploreMode } : {}),
     ...(advertisedMode ? { advertisedMode } : {}),
   };
@@ -1092,13 +1127,13 @@ export function peerIsDead(
  */
 function readClientHello(
   socket: net.Socket,
-): Promise<{ pid: number | null; hostPid: number | null; exploreMode?: string | null; advertisedMode?: string }> {
+): Promise<ClientHelloPeers> {
   return new Promise((resolve) => {
     let chunks: Buffer[] = [];
     let total = 0;
     let settled = false;
     const finish = (
-      peers: { pid: number | null; hostPid: number | null; exploreMode?: string | null; advertisedMode?: string },
+      peers: ClientHelloPeers,
       putBack?: Buffer,
     ) => {
       if (settled) return;
