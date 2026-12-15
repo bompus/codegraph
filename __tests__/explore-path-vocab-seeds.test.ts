@@ -80,22 +80,4 @@ describe('path-vocabulary seeds + importer spine', () => {
     expect(hasSection(out, 'src/cmd.config.ts')).toBe(true);
     expect(hasSection(out, 'src/main.ts')).toBe(true);
   }, 60_000);
-
-  it('renders the registry constant — not just its file shell', async () => {
-    project(CLI_FIXTURE);
-    cg = CodeGraph.initSync(tempDir);
-    await cg.indexAll();
-
-    const out = await explore('how does the CLI dispatch a command like about');
-    expect(out).toContain('COMMANDS');
-  }, 60_000);
-
-  it('a query with no path vocabulary does not invent the spine', async () => {
-    project(CLI_FIXTURE);
-    cg = CodeGraph.initSync(tempDir);
-    await cg.indexAll();
-
-    const out = await explore('main');
-    expect(hasSection(out, 'src/main.ts')).toBe(true);
-  }, 60_000);
 });

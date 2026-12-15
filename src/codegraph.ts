@@ -815,8 +815,8 @@ export class CodeGraph {
           // the main writer's exclusive commits. When the pool will actually
           // run (enough pending refs), restore WAL BEFORE resolution so
           // readers never block the writer; otherwise stay in the fast mode
-          // until the finally — sequential resolution has no readers, and a
-          // pool that boots mid-run switches to WAL itself (ensureWalForPool).
+          // until the finally — sequential resolution has no readers, and
+          // openPool switches to WAL itself (ensureWalForPool) if needed.
           if (fastInit) {
             try {
               if (unresolvedCount >= minRefsForPool()) {
@@ -829,7 +829,7 @@ export class CodeGraph {
               // SQLite re-write hot B-tree pages into the main DB file inline
               // on the writer over and over (#1231's pathology — measured as
               // ~58% of the resolution phase on a 255k-ref repo). Armed even
-              // while still in memory-journal mode, so a mid-run switch to WAL
+              // while still in memory-journal mode, so a later switch to WAL
               // gets the same deferral (the interval and the valve are inert
               // until a WAL exists). The valve bounds WAL growth off-thread;
               // runMaintenance does the final fold and the finally restores
@@ -2546,11 +2546,10 @@ export class CodeGraph {
       // drained first: its timer pass holding the checkpoint lock is what
       // made the fold report busy and cost the whole pool.
       foldWalForSnapshot: () => this.db.foldWalForCopy(async () => { await walValve?.drain(); }),
-      // Fast init leaves a small index in rollback-journal mode; a pool that
-      // boots mid-resolution (below the fixed ref gate) needs WAL so its
-      // readers never block the writer's commits. indexAll has already turned
-      // auto-checkpointing off and armed the valve for this phase, so the
-      // switch does not bring inline checkpoints into the batch commits.
+      // Workers need WAL so their read-only connections never block the
+      // writer's commits. indexAll has already turned auto-checkpointing off
+      // and armed the valve for this phase, so switching here does not bring
+      // inline checkpoints into the batch commits.
       ensureWalForPool: () => {
         try {
           if (this.db.getJournalMode() !== 'wal') {

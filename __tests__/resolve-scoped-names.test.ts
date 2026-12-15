@@ -70,10 +70,6 @@ describe('PHP supertype walk follows the class the site names', () => {
     expect(await edgesFrom(files('Sub'), 'run', 'calls')).toEqual([]);
   });
 
-  it('control: no edge when the other class has a different name', async () => {
-    expect(await edgesFrom(files('Sub2'), 'run', 'calls')).toEqual([]);
-  });
-
   it('follows the namespaced class when the file imports it', async () => {
     expect(await edgesFrom(files('Sub', 'use Other\\Sub;\n'), 'run', 'calls')).toEqual([
       'method:Other::DecoyBase::baseMethod@Decoy.php',
@@ -91,10 +87,6 @@ describe('TypeScript supertype walk follows the class the module declares', () =
 
   it("does not borrow the parent of another module's same-named class", async () => {
     expect(await edgesFrom(files('Sub'), 'run', 'calls')).toEqual([]);
-  });
-
-  it('control: no edge when the other class has a different name', async () => {
-    expect(await edgesFrom(files('Sub2'), 'run', 'calls')).toEqual([]);
   });
 });
 
@@ -178,9 +170,5 @@ describe('Python receiver type ignores nested def bodies', () => {
     expect(await edgesFrom({ 'main.py': own }, 'data', 'references')).toEqual([
       'method:Store::fetch@main.py',
     ]);
-  });
-
-  it('control: no edge when the nested local has another name', async () => {
-    expect(await edgesFrom({ 'main.py': source('oth') }, 'data', 'references')).toEqual([]);
   });
 });

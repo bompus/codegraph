@@ -175,13 +175,9 @@ impl KernelResolver {
                 return true;
             }
         }
-        if !path_name.contains('/')
+        !path_name.contains('/')
             && ext_tail_re().is_match(path_name)
             && self.known_name(path_name)
-        {
-            return true;
-        }
-        false
     }
 
     /// matchesAnyImport — `localName === name`, or the `localName.` prefix

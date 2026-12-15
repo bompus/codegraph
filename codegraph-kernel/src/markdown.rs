@@ -187,15 +187,6 @@ mod tests {
     }
 
     #[test]
-    fn a_scheme_prefixed_path_is_whatever_the_wasm_arm_makes_of_it() {
-        // Not asserted either way here on purpose. The candidate pattern can
-        // start inside a URL (at the `//`), so the `://` look-back does not
-        // always fire; the generic extractor defines the parity contract.
-        // `kernel-generic-extractor-tree` checks the torture fixtures instead.
-        let _ = markdown_path_refs("'https://example.com/a.md'", "src/x.ts");
-    }
-
-    #[test]
     fn keeps_a_bare_name_and_an_anchor() {
         let refs = markdown_path_refs("'README.md'", "src/x.ts");
         assert_eq!(refs[0].0, "README.md");

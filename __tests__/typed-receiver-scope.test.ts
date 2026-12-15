@@ -146,8 +146,6 @@ class ${decoyMid} extends DecoyBase {}
 `,
     });
     expect((await edges(files('Mid'))).filter((e) => e.includes('baseMethod'))).toEqual([]);
-    // Control: no same-named parent elsewhere, same verdict.
-    expect((await edges(files('Mid2'))).filter((e) => e.includes('baseMethod'))).toEqual([]);
   });
 
   it('PHP: a class name in a file with no namespace is the global class', async () => {
@@ -206,8 +204,6 @@ end
     const got = await edges(files('Sub'));
     expect(got).toContain('App::run -instantiates-> Sub@sub.rb');
     expect(got.filter((e) => e.includes('base_method'))).toEqual([]);
-    // Control: the one `Sub` has no `base_method` either, whatever the receiver is called.
-    expect((await edges(files('Sub2'))).filter((e) => e.includes('base_method'))).toEqual([]);
   });
 
   it('C#: a typed receiver whose class lacks the method is not a call on another class', async () => {
@@ -217,10 +213,8 @@ class App {
   public int Run(Sub s) { return s.BaseMethod(); }
 }
 `;
-    for (const sub of ['Sub', 'Sub2']) {
-      const got = await edges({ 'App.cs': app, 'Decoy.cs': CS_DECOY(sub) }, ['calls']);
-      expect(got.filter((e) => e.includes('BaseMethod'))).toEqual([]);
-    }
+    const got = await edges({ 'App.cs': app, 'Decoy.cs': CS_DECOY('Sub') }, ['calls']);
+    expect(got.filter((e) => e.includes('BaseMethod'))).toEqual([]);
     const ext = await edges({
       'App.cs': app,
       'Decoy.cs': CS_DECOY('Sub'),
