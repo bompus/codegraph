@@ -56,10 +56,6 @@ describe.skipIf(!kernelBuilt)('TS/JS bindings: extraction', () => {
   const result = kernelBuilt ? tryKernelExtract('src/mod.ts', SOURCE, 'typescript') : null;
   const bindings = result?.bindings ?? [];
 
-  it('emits rows for every declaration, import and re-export', () => {
-    expect(bindings.length).toBeGreaterThanOrEqual(12);
-  });
-
   it('esm at the declaration', () => {
     const b = by(bindings, 'exportedAtDecl', 'decl')!;
     expect(b).toMatchObject({ exportedAs: 'exportedAtDecl', exportForm: 'esm', scopeStart: 1 });

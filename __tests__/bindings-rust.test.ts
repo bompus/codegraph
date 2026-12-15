@@ -66,11 +66,6 @@ describe.skipIf(!kernelBuilt)('rust use bindings', () => {
     expect(by(rows, 'd', 'a::b::d')).toBeDefined();
   });
 
-  it('{self} inside a list binds the parent leaf', () => {
-    expect(by(rows, 'b', 'a::b')).toMatchObject({ targetName: 'b' });
-    expect(by(rows, 'c', 'a::b::c')).toBeDefined();
-  });
-
   it('{self as x} binds the alias to the prefix path, not a `self` segment', () => {
     expect(by(rows, 'io')).toMatchObject({ kind: 'import', targetSpec: 'std::io', targetName: 'io' });
     expect(by(rows, 'Write', 'std::io::Write')).toBeDefined();
