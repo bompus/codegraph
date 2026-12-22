@@ -2,7 +2,8 @@
 // MCP server bench on one corpus with a prebuilt index; prints one JSON line.
 // Usage: node mcp-bench.mjs <arm> <runtime> <build> <repo> <cgdir-name> <edit-file> <queries.json>
 // Measures: start to first explore answer, warm explore latency, 8 explores at
-// once, watcher sync of one edited file, then idle memory and CPU.
+// once, watcher sync of one edited file, then idle memory and CPU. Also records
+// how many characters each arm's answers hold.
 import { spawn, execFileSync } from 'node:child_process';
 import { performance } from 'node:perf_hooks';
 import fs from 'node:fs';
@@ -102,12 +103,20 @@ child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initia
 out.initMs = Math.round(performance.now() - t0);
 const first = await explore(QUERIES[0]);
 out.firstExploreMs = Math.round(first.ms);
+out.firstExploreChars = first.chars;
 out.coldToFirstAnswerMs = Math.round(performance.now() - t0);
 const pid = daemonPid();
 
 for (const q of QUERIES) await explore(q);
 const lat = [];
-for (const q of QUERIES) lat.push((await explore(q)).ms);
+// Characters each query returned, in query order: arms that answer with less text do less work.
+out.warmChars = [];
+for (const q of QUERIES) {
+  const { ms, chars } = await explore(q);
+  lat.push(ms);
+  out.warmChars.push(chars);
+}
+out.warmCharsTotal = out.warmChars.reduce((a, c) => a + c, 0);
 lat.sort((a, b) => a - b);
 out.warmMedianMs = Math.round(lat[Math.floor(lat.length / 2)]);
 out.warmP90Ms = Math.round(lat[Math.floor(lat.length * 0.9)]);
