@@ -74,5 +74,6 @@
 <text x="895.9" y="548" class="val good" text-anchor="start">2.63×</text>
 <text x="46" y="708" class="axis">Exact ratios; the tables mark which gaps clear the larger arm's run-to-run spread.</text>
 <text x="46" y="726" class="axis">Method, spreads, graph sizes, admission receipts: docs/benchmarks/fork-vs-upstream-2026-11-01.md</text>
+<text x="46" y="744" class="axis">Discourse sync is slower on later fork builds: 1.59 s at 671171d4 (2026-11-02) against upstream's 1.07 s here.</text>
 <text x="46" y="762" class="axis">CodeGraph fork · bompus/codegraph · measured under the host benchmark lock</text>
 </svg>
