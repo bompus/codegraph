@@ -40,7 +40,7 @@ Bun indexes faster on four of seven corpora where the gap clears the spread, by 
 
 Every corpus's one-file sync is faster on Bun, by 17% (supabase) to 31% (gin).
 
-Discourse's Node sync is slower than the day before: 1.592 s here at `671171d4` against 1.101 s at `8313e9a0` ([2026-11-01](fork-vs-upstream-2026-11-01.md#one-file-sync)). Upstream took 1.070 s in that run.
+Discourse's Node sync is slower than the day before: 1.592 s here at `671171d4` against 1.101 s at `8313e9a0` ([2026-11-01](fork-vs-upstream-2026-11-01.md#one-file-sync)). Upstream took 1.070 s in that run. The added time is the pass that types Ruby method parameters from their call sites, ported from upstream (`5afb903c`, upstream #3195); upstream's `cd04b21a` predates it.
 
 ## MCP
 
