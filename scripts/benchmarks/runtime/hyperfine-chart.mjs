@@ -3,7 +3,7 @@
 // directory produced by hyperfine-index-sync.sh.
 //
 // usage: node hyperfine-chart.mjs <results-dir> [--svg <path>] [--date YYYY-MM-DD]
-//          [--upstream <sha>] [--fork <sha>] [--arms <base>,<candidate>]
+//          --node <version> [--upstream <sha>] [--fork <sha>] [--arms <base>,<candidate>]
 //          [--base-label <label>] [--cand-label <label>]
 //          [--corpora <csv>] [--allow-missing]
 //          [--expect-index <n>] [--expect-sync <n>]
@@ -22,7 +22,7 @@ import { basename, join } from 'node:path';
 const args = process.argv.slice(2);
 const dir = args.shift();
 if (!dir || dir.startsWith('--')) {
-  console.error('usage: hyperfine-chart.mjs <results-dir> [--svg <path>] [--date YYYY-MM-DD] [--upstream <sha>] [--fork <sha>]');
+  console.error('usage: hyperfine-chart.mjs <results-dir> --node <version> [--svg <path>] [--date YYYY-MM-DD] [--upstream <sha>] [--fork <sha>]');
   process.exit(2);
 }
 const flag = (name) => {
@@ -35,6 +35,11 @@ const upstream = flag('--upstream') ?? 'upstream';
 const fork = flag('--fork') ?? 'fork';
 const baseLabel = flag('--base-label') ?? 'Upstream';
 const candLabel = flag('--cand-label') ?? 'Fork';
+const nodeVersion = flag('--node');
+if (!nodeVersion) {
+  console.error('--node <version> is required: the Node version both arms ran on');
+  process.exit(2);
+}
 const svgPath = flag('--svg') ?? 'assets/fork-vs-upstream-performance.svg';
 const arms = (flag('--arms') ?? 'upstream,fork').split(',').map((a) => a.trim()).filter(Boolean);
 if (arms.length !== 2) {
@@ -175,7 +180,7 @@ lines.push('<desc>Two panels: full index candidate/base ratios and one-file sync
 lines.push('<rect width="1000" height="780" fill="#0d1117"/>');
 lines.push('<style>text{font-family:Inter,Segoe UI,system-ui,sans-serif;fill:#e6edf3}.title{font-size:26px;font-weight:700}.sub{font-size:14px;fill:#9da7b3}.corpus{font-size:15px;font-weight:600}.val{font-size:14px;font-weight:700}.axis{font-size:12px;fill:#8b949e}.good{fill:#3fb950}.bad{fill:#f85149}.tie{fill:#8b949e}</style>');
 lines.push('<text x="46" y="56" class="title">Fork vs upstream on Node — seven corpora, ' + date + '</text>');
-lines.push('<text x="46" y="82" class="sub">' + baseLabel + ' ' + upstream + ' · ' + candLabel + ' ' + fork + ' · Node 24.22.2 · Hyperfine 2.0.0</text>');
+lines.push('<text x="46" y="82" class="sub">' + baseLabel + ' ' + upstream + ' · ' + candLabel + ' ' + fork + ' · Node ' + nodeVersion + ' · Hyperfine 2.0.0</text>');
 lines.push('<text x="46" y="104" class="sub">Index: median of ' + expectedIndex + ' runs, candidate / base (lower is better). Sync: median of ' + expectedSync + ' runs, base / candidate (higher is better).</text>');
 lines.push('<text x="46" y="140" style="font-size:17px;font-weight:700">Full index</text>');
 for (const [label, x, muted] of [['0.5×', 46.0, false], ['0.75×', 144.0, false], ['1×', indexX1, true], ['1.25×', 339.9, false], ['1.5×', 437.8, false]]) {
