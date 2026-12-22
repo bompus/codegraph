@@ -294,7 +294,7 @@ The [benchmark](#benchmark-results) and [speed](#built-for-speed--the-rust-kerne
 - **Larger database:** 11–20% bigger on six of the seven corpora above, and 31.5% on supabase, which has 1,978 Markdown files. It holds Markdown, binding rows and more nodes.
 - **Fewer edges on some projects:** 7% fewer on pretix and 1.7% fewer on CPython, because the fork declines links it cannot confirm. Some of those were correct links.
 - **More memory while indexing on the smaller projects:** in the 2026-11-01 comparison the fork's full index peaks higher on gin (+49%), Alamofire (+34%) and pretix (+16%) — the in-process resolver-pool workers used on small and mid-size projects — while it is lower on CPython (−20%), discourse (−8%), supabase (−1%) and n8n (−29%).
-- **MCP watcher sync:** the daemon's one-file re-index is 9% slower (766 ms against 702 ms) because it also runs the deferred synthesized-edge refresh; the CLI one-file sync is faster on six of the seven corpora (discourse is 3% slower).
+- **MCP watcher sync:** the daemon's one-file re-index on n8n is 11% slower (754 ms against 676 ms on 2026-11-01, two runs per side) because it also runs the deferred synthesized-edge refresh; the CLI one-file sync is faster on six of the seven corpora (discourse is 3% slower).
 
 ---
 
