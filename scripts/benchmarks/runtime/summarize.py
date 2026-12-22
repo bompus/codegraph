@@ -31,7 +31,7 @@ for c in corpora:
 mcp_path = os.path.join(sys.argv[1], 'mcp.jsonl')
 if os.path.exists(mcp_path):
     runs = [json.loads(l) for l in open(mcp_path) if l.strip()]
-    keys = ['initMs', 'coldToFirstAnswerMs', 'warmMedianMs', 'warmP90Ms', 'wave8Ms', 'busy_totalMB',
+    keys = ['initMs', 'coldToFirstAnswerMs', 'warmMedianMs', 'warmP90Ms', 'warmCharsTotal', 'wave8Ms', 'busy_totalMB',
             'watchSyncMs', 'idle_totalMB', 'idleCpuPct']
     m = collections.defaultdict(list)
     for r in runs:
@@ -39,6 +39,6 @@ if os.path.exists(mcp_path):
     print()
     print(' | '.join(['corpus', 'arm', 'runs'] + keys))
     for (c, a), rs in m.items():
-        # A watcher sync that times out is recorded as null.
-        vals = [[r[k] for r in rs if r[k] is not None] for k in keys]
+        # A watcher sync that times out is recorded as null, and older runs have no answer lengths.
+        vals = [[r[k] for r in rs if r.get(k) is not None] for k in keys]
         print(' | '.join([c, a, str(len(rs))] + [f"{st.median(v):g}" if v else 'n/a' for v in vals]))
