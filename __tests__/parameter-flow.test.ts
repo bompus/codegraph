@@ -759,6 +759,21 @@ end
       expect(addToCalls(cg)).toEqual(FLOWED);
     }, FRESH_TIMEOUT);
 
+    it('looks only at the change when a script gains, renames and loses a local variable', async () => {
+      const script = `count = 1\nputs count\n`;
+      const first = { ...WITH_CALLER, 'bin/run.rb': script };
+      for (const now of [`${script}_total = 2\n`, script.replaceAll('count', 'size'), 'puts 1\n']) {
+        const { cg, looked } = await synced(first, (root) => write(root, { 'bin/run.rb': now }));
+        expect(looked).toBe('the change');
+        expect(addToCalls(cg)).toEqual(FLOWED);
+      }
+    }, FRESH_TIMEOUT);
+
+    it('starts over when a file gains a constant', async () => {
+      const { looked } = await synced(WITH_CALLER, (root) => write(root, { 'lib/caller.rb': `LIMIT = 3\n${CALLER}` }));
+      expect(looked).toBe('the project');
+    }, FRESH_TIMEOUT);
+
     it('puts a flow back on an edit that lands its edges elsewhere', async () => {
       // The method and its edges are re-extracted, so they come back as guesses.
       const { cg, looked } = await synced(WITH_CALLER, (root) => write(root, { 'lib/reference.rb': `# a note\n${REFERENCE}` }));
