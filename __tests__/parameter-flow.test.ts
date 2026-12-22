@@ -769,6 +769,24 @@ end
       }
     }, FRESH_TIMEOUT);
 
+    it.each(['column', 'index'])('keeps the flow when a script gains, renames and loses a local named %s, as a method it reached', async (name) => {
+      const script = `${name} = 1\nputs ${name}\n`;
+      const other = script.replaceAll(name, 'size');
+      for (const [was, now] of [[other, script], [script, other], [script, 'puts 1\n']] as const) {
+        const { cg, looked } = await synced({ ...WITH_CALLER, 'bin/run.rb': was }, (root) => write(root, { 'bin/run.rb': now }));
+        expect(looked).toBe('the change');
+        expect(addToCalls(cg)).toEqual(FLOWED);
+      }
+    }, FRESH_TIMEOUT);
+
+    it('leaves a guess the flow ruled out when a script gains a local of that name', async () => {
+      const tables = TABLES.replace('  def index(name)\n    name\n  end\nend\n\nclass OtherDefinition', 'end\n\nclass OtherDefinition')
+        .replace('class TableDefinition\n', 'class TableDefinition\n  attr_reader :index\n\n');
+      const first = { ...WITH_CALLER, 'lib/tables.rb': tables, 'bin/run.rb': 'puts 1\n' };
+      const { cg } = await synced(first, (root) => write(root, { 'bin/run.rb': 'index = 1\nputs index\n' }));
+      expect(addToCalls(cg)).toEqual({ 'table.column': ['TableDefinition::column'] });
+    }, FRESH_TIMEOUT);
+
     it('starts over when a file gains a constant', async () => {
       const { looked } = await synced(WITH_CALLER, (root) => write(root, { 'lib/caller.rb': `LIMIT = 3\n${CALLER}` }));
       expect(looked).toBe('the project');
