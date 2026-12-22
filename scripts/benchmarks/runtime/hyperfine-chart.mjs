@@ -2,8 +2,8 @@
 // Render the README chart and a Markdown summary from a Hyperfine campaign
 // directory produced by hyperfine-index-sync.sh.
 //
-// usage: node hyperfine-chart.mjs <results-dir> [--svg <path>] [--date YYYY-MM-DD]
-//          --node <version> [--upstream <sha>] [--fork <sha>] [--arms <base>,<candidate>]
+// usage: node hyperfine-chart.mjs <results-dir> --node <version> [--svg <path>] [--date YYYY-MM-DD]
+//          [--upstream <sha>] [--fork <sha>] [--arms <base>,<candidate>]
 //          [--base-label <label>] [--cand-label <label>]
 //          [--corpora <csv>] [--allow-missing]
 //          [--expect-index <n>] [--expect-sync <n>]
