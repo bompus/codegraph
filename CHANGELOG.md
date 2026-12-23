@@ -33,7 +33,6 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### New Features
 
-- **The prompt hook answers from the project's running background server** when there is one, instead of reading the index from disk on every prompt. The server must first prove it runs as you: it answers a one-time challenge with a key only your user can read (`~/.codegraph/daemon.key`). If it can't, or can't start the search at once, the hook runs its own.
 - The instructions block `codegraph install` writes now also tells agents to query the CodeGraph tools before any Grep, Glob or Read; re-run `codegraph install` to rewrite an installed block.
 - `codegraph_sessions` and `codegraph sessions` take `full` / `--full` to return each hit's whole stored passage instead of a 24-token snippet, up to 16,000 bytes in all; hits past the budget keep their snippet and the answer says how many. Snippets stay the default.
 - `codegraph_sessions` and `codegraph sessions` take `context` / `--context <n>` (0 to 5, implies `full`) to return the passages either side of each hit from the same transcript. Neighbours spend the same byte budget after every hit's own passage, nearest first, and the answer says how many it left out. Passages are returned as stored, including any credentials a transcript holds.
@@ -121,6 +120,9 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixes
 
+- `codegraph impact` and `codegraph_impact` read each symbol's dependents faster, with the same results. (#3248)
+- `codegraph upgrade` run from your home folder no longer treats your agents' user-wide setup as a project's, so Cursor's server isn't pinned to your home folder and no CodeGraph section is written to `~/AGENTS.md`, `~/GEMINI.md` or `~/QWEN.md`. (#3234)
+- `codegraph init` in a project whose last index run was killed or failed now says the index is incomplete and to run `codegraph index`, instead of "Already initialized". (#3228)
 - In Ruby, a call on a method's parameter now links to the right class when every call of that method in the project passes a value of one class, though Ruby writes no types: rails' `table.foreign_key` in `add_to(table)` reaches `TableDefinition`, because the one caller passes `self`, not whichever class is called `Table`. When a caller can't be read, or anything in the project could call the method some other way (`send`, `&:name`, an alias, a subclass's `super`), the call stays as it was. Re-index Ruby projects after upgrading.
 - In a large Ruby project, `codegraph sync` and the file watcher no longer re-read every method in the project when an edit only adds, renames or removes a local variable in a script or config file.
 - The shared server's idle query workers now close their connections, run a garbage collection and exit by themselves when they are retired, instead of being terminated, and a worker still on its way out is waited for at shutdown: on Windows, ending a worker thread while V8 is still marking its heap could crash the whole server with no error. A worker that hasn't closed after five seconds is terminated as before. Thanks @danusha2345.
@@ -133,7 +135,6 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A search with a `path:` or `name:` filter, in `codegraph query`, the `codegraph_search` tool or the library's `searchNodes()`, now finds the symbols it asks for at any limit, and an offset pages through those symbols alone. Before, the filter was applied only after the results had been cut to the limit, so `codegraph query "authenticate path:src/api"` could find nothing while a much larger `--limit` showed the match. Thanks @rudycelekli.
 ### Security
 
-- **The background server no longer listens in a folder other users can write to**, such as `.codegraph/` where new files are group-writable by default; it uses its folder in the temporary directory instead.
 - CodeGraph's refusal to use a sensitive folder such as `~/.ssh`, `~/.config`, `/etc` or `C:\Windows` as a project can no longer be sidestepped: a link or junction that leads to one, a differently capitalized name on Windows and macOS, a `\\?\` spelling on Windows, and a path to a missing folder inside one are now refused like the folder itself. Before, any of these let an AI agent's query read the files inside. Thanks @mixxer for finding it.
 - The MCP server no longer uses a sensitive folder such as `~/.ssh`, `~/.config` or `/etc` as a session's default project, whether the folder came from your AI agent's workspace, the folder the server was started in, or `--path`. Before, only a folder an agent asked for by path was refused, so a session started in one that held an index answered from the files inside and kept it synced; now that session has no default project, and the agent can still query any other project by path.
 

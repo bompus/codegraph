@@ -12,6 +12,13 @@ Canonical project guidance for coding agents working in this repository (Codex/A
 
 **Branch roles:** `origin/main` is an exact mirror of `upstream/main`; never commit or merge fork work into it. `.github/workflows/sync-upstream-main.yml` maintains that mirror. Merge upstream updates into `fork/consolidated`, which is this fork's canonical/default development branch. Base focused upstream contributions on `upstream/main` so they do not include the consolidated branch's experimental history.
 
+**Sync by porting, with our Rust resolver as the base.** `codegraph-kernel/src/resolve/` is the fork's finished and only reference resolver; upstream still resolves references in TypeScript (`src/resolution/name-matcher.ts`) and keeps its own Rust route (`kernel-route.ts`) off by default. Never replace ours with either.
+
+- Rewrite upstream's reference-resolution changes in our Rust. Framework resolvers, synthesizers and parameter flow stay in TypeScript in `src/resolution/`; port upstream's changes to those there.
+- An upstream commit that moves its own code to Rust: leave out the move, and port every fix, edge case and test it carries.
+- Upstream's new tests are the checklist: each passes here or has a recorded reason.
+- When everything is ported, record upstream as merged while keeping our tree, as `070e3d34` did (`git merge -s ours <upstream commit>`). A plain merge would bring the TypeScript resolver back.
+
 ## Skills
 
 Conditional procedures live in `.claude/skills/<name>/SKILL.md`. Read the matching one before the work it covers, whether or not your harness loads skills on its own:
@@ -71,7 +78,7 @@ The public API surface is `src/index.ts`, which re-exports types and the `CodeGr
 
 Directory names say what each `src/` folder does; these are the parts they do not say.
 
-- `codegraph-kernel/` is the Rust (napi-rs) kernel. `src/<lang>/` holds each language's extraction walker; `src/resolve/` is the only reference resolver, entered at `mod.rs`. Files named `*_upstream.rs` port upstream's deleted TypeScript resolver (`src/resolution/name-matcher.ts` and friends); read the original with `git show upstream/main:<path>`. Kernel tests are `__tests__/kernel-*.test.ts`.
+- `codegraph-kernel/` is the Rust (napi-rs) kernel. `src/<lang>/` holds each language's extraction walker; `src/resolve/` is the only reference resolver, entered at `mod.rs`. Files named `*_upstream.rs` port upstream's TypeScript resolver (`src/resolution/name-matcher.ts` and friends), which this fork deleted; read the original with `git show upstream/main:<path>`. Kernel tests are `__tests__/kernel-*.test.ts`.
 - `src/resolution/parameter-flow.ts` is the last pass on `calls` edges: its SQL is `src/db/parameter-flow-queries.ts`, and `ruby-parameter-flow.ts` (with the Ruby scope helpers in `ruby-flow-scope.ts`) moves a call on a parameter to the method of the one class every call site passes. A sync looks only as far as what it changed reaches, from a record the last pass left in one metadata key, and whatever it can't settle from that falls back to a pass over the project.
 - `src/graph/` owns shared graph derivations. If more than one surface renders a derivation, put it here rather than in an individual handler.
 - The browser viewer is not released yet: `codegraph ui` / `web` are refused and hidden from `--help` unless `CODEGRAPH_UI=1` is set (`src/bin/viewer-gate.ts`). Viewer changelog entries wait in `docs/viewer-launch-changelog.md`, not under `[Unreleased]`.
