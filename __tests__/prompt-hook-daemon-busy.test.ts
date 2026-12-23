@@ -75,6 +75,7 @@ describe('QueryPool.tryRun — an idle warm worker or nothing (#3284)', () => {
 
   it('runs at once on an idle worker, and starts nothing while that worker is busy', async () => {
     const { pool, worker } = heldPool();
+    pool.warm(); // a pool with no default project starts its first worker on demand
     await new Promise((r) => setTimeout(r, 10));
     expect(pool.ready).toBe(true);
 
@@ -123,7 +124,7 @@ describe('ToolHandler.execute with startNow (#3284)', () => {
     const handler = await openHandler(root);
     void handler.closeAll();
 
-    expect(await handler.execute('codegraph_explore', { query: 'placeOrder' }, undefined, undefined, { startNow: true })).toBe(NOT_STARTED);
+    expect(await handler.execute('codegraph_explore', { query: 'placeOrder' }, undefined, undefined, undefined, undefined, { startNow: true })).toBe(NOT_STARTED);
     const plain = await handler.execute('codegraph_explore', { query: 'placeOrder' });
     expect(plain).not.toBe(NOT_STARTED);
     expect(plain.content[0]?.text).toMatch(/closing/i);
@@ -135,7 +136,7 @@ describe('ToolHandler.execute with startNow (#3284)', () => {
     handler.setCatchUpGate(new Promise<void>(() => { /* a catch-up that never ends */ }));
 
     const started = Date.now();
-    expect(await handler.execute('codegraph_explore', { query: 'placeOrder' }, undefined, undefined, { startNow: true })).toBe(NOT_STARTED);
+    expect(await handler.execute('codegraph_explore', { query: 'placeOrder' }, undefined, undefined, undefined, undefined, { startNow: true })).toBe(NOT_STARTED);
     expect(Date.now() - started).toBeLessThan(1_000);
   });
 
@@ -146,11 +147,12 @@ describe('ToolHandler.execute with startNow (#3284)', () => {
     handler.setQueryPool({
       healthy: true,
       ready: true,
+      warm: () => {},
       tryRun: () => null,
       run: (tool: string) => { queued.push(tool); return Promise.resolve(text('QUEUED')); },
     } as unknown as QueryPool);
 
-    expect(await handler.execute('codegraph_explore', { query: 'placeOrder' }, undefined, undefined, { startNow: true })).toBe(NOT_STARTED);
+    expect(await handler.execute('codegraph_explore', { query: 'placeOrder' }, undefined, undefined, undefined, undefined, { startNow: true })).toBe(NOT_STARTED);
     expect(queued).toEqual([]);
   });
 
@@ -160,11 +162,12 @@ describe('ToolHandler.execute with startNow (#3284)', () => {
     handler.setQueryPool({
       healthy: true,
       ready: true,
+      warm: () => {},
       tryRun: () => Promise.resolve(text('FROM A WORKER')),
       run: () => Promise.resolve(text('QUEUED')),
     } as unknown as QueryPool);
 
-    const result = await handler.execute('codegraph_explore', { query: 'placeOrder' }, undefined, undefined, { startNow: true });
+    const result = await handler.execute('codegraph_explore', { query: 'placeOrder' }, undefined, undefined, undefined, undefined, { startNow: true });
     expect(result.content[0]?.text).toContain('FROM A WORKER');
   });
 });
@@ -189,20 +192,22 @@ describe('the daemon answers the hook busy when it cannot start now (#3284)', ()
   it('answers { busy: true } for a NOT_STARTED explore, and the explore itself otherwise', async () => {
     let next: ToolResult = NOT_STARTED;
     const startNow: unknown[] = [];
+    const modes: unknown[] = [];
     const engine = {
       ensureInitialized: async () => { /* already initialized */ },
       hasDefaultCodeGraph: () => true,
       getProjectPath: () => '/project',
       retryInitializeSync: () => { /* already initialized */ },
       getToolHandler: () => ({
-        execute: async (_tool: string, _args: unknown, _s: unknown, _w: unknown, opts?: { startNow?: boolean }) => {
+        execute: async (_tool: string, _args: unknown, _s: unknown, mode: unknown, _a: unknown, _w: unknown, opts?: { startNow?: boolean }) => {
           startNow.push(opts?.startNow);
+          modes.push(mode);
           return next;
         },
       }),
     } as unknown as MCPEngine;
     const transport = fakeTransport();
-    new MCPSession(transport, engine).start();
+    new MCPSession(transport, engine, { exploreMode: 'snippets' }).start();
 
     await transport.deliver({ jsonrpc: '2.0', id: 1, method: PROMPT_EXPLORE_METHOD, params: { query: 'placeOrder' } });
     next = text('THE EXPLORE');
@@ -210,6 +215,8 @@ describe('the daemon answers the hook busy when it cannot start now (#3284)', ()
 
     expect(transport.results).toEqual([PROMPT_EXPLORE_BUSY, text('THE EXPLORE')]);
     expect(startNow).toEqual([true, true]);
+    // The hook's own explore mode, not the daemon's.
+    expect(modes).toEqual(['snippets', 'snippets']);
   });
 });
 

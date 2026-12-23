@@ -437,7 +437,7 @@ export class MCPSession {
     // Start now or say busy: the hook has its own explore to fall back on, so
     // it should never wait behind the catch-up, a queue of agent calls or a
     // daemon on its way out, nor inject what such a wait answers with.
-    const result = await this.engine.getToolHandler().execute('codegraph_explore', { query }, undefined, undefined, undefined, undefined, { startNow: true });
+    const result = await this.engine.getToolHandler().execute('codegraph_explore', { query }, undefined, this.exploreMode, undefined, undefined, { startNow: true });
     this.transport.sendResult(request.id, result === NOT_STARTED ? PROMPT_EXPLORE_BUSY : result);
   }
 

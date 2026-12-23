@@ -151,7 +151,10 @@ function connectProven(socketPath: string, timeoutMs: number): Promise<net.Socke
           // The daemon's hello. Another version gets no prompt: the hook explores itself.
           if (message.protocol !== 1 || message.codegraph !== CodeGraphPackageVersion) return finish(false);
           challenge = newDaemonChallenge();
-          socket.write(JSON.stringify({ codegraph_client: 1, pid: process.pid, hostPid: null, challenge }) + '\n');
+          // As the proxy does: this session's explore mode, or null for none, so
+          // the daemon does not answer in the mode of whoever started it.
+          const exploreMode = process.env.CODEGRAPH_EXPLORE_MODE?.trim() || null;
+          socket.write(JSON.stringify({ codegraph_client: 1, pid: process.pid, hostPid: null, challenge, exploreMode }) + '\n');
         } else {
           // Read after the proof arrives: a daemon answering the first challenge makes the key.
           const key = readDaemonKey();
