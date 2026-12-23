@@ -1191,6 +1191,7 @@ impl KernelResolver {
         let candidates = self.nearest_dart_members(candidates, r)?;
         let candidates = self.nearest_swift_members(candidates, r)?;
         let candidates = self.cpp_specialization_pool(candidates, r);
+        let candidates = self.ruby_constant_pool(candidates, r)?;
 
         // C/C++ call-site form.
         let Some(cpp_form) = self.apply_cpp_call_site_form(r, candidates)? else {
@@ -1206,7 +1207,9 @@ impl KernelResolver {
             return Ok(None);
         }
         if candidates.len() == 1 {
-            if !self.is_cross_file_reachable(&candidates[0], r)? {
+            // Another Ruby run's declaration is ruled out as the one picked, not
+            // from the candidates: that would leave a namesake alone to be taken.
+            if !self.is_cross_file_reachable(&candidates[0], r)? || super::ruby_suites::ruby_hidden(&candidates[0], r) {
                 return Ok(None);
             }
             if bare_js && !is_bare_call_target_kind(&candidates[0].kind) {
@@ -1233,13 +1236,19 @@ impl KernelResolver {
         let member = if self.is_js_super_call_site(r)? {
             None
         } else {
-            self.match_enclosing_scope_member(r, &candidates)?
+            match self.ruby_first_in_ancestry(&candidates, r)? {
+                Some(first) => Some(first),
+                None => self.match_enclosing_scope_member(r, &candidates)?,
+            }
         };
         // The scope names the member, not the overload: when the class
         // declares the name more than once, the one the arguments fit, else
         // the nearest, is chosen below — among those overloads only.
         let mut pool: Vec<Arc<KNode>> = candidates.to_vec();
         if let Some(member) = member {
+            if super::ruby_suites::ruby_hidden(&member, r) {
+                return Ok(None);
+            }
             let overloads: Vec<Arc<KNode>> = candidates
                 .iter()
                 .filter(|c| c.qualified_name == member.qualified_name && c.file_path == member.file_path)
@@ -1262,6 +1271,9 @@ impl KernelResolver {
         };
         let best = self.cpp_function_overload(best, &pool, r)?;
         if bare_js && !is_bare_call_target_kind(&best.kind) {
+            return Ok(None);
+        }
+        if super::ruby_suites::ruby_hidden(&best, r) {
             return Ok(None);
         }
         if self.is_cross_file_reachable(&best, r)? {
@@ -1975,7 +1987,8 @@ impl KernelResolver {
         let final_candidates = self.cpp_specialization_pool(final_candidates, r);
         if final_candidates.len() == 1 {
             let only = final_candidates[0].clone();
-            let reachable = self.is_lexically_reachable(&only, r)?
+            let reachable = !super::ruby_suites::ruby_hidden(&only, r)
+                && self.is_lexically_reachable(&only, r)?
                 && self.is_visible_across_files(&only, r)?
                 && self.is_cross_file_reachable(&only, r)?;
             let bare_decline = self.is_bare_js_call(r)?
@@ -2882,7 +2895,7 @@ enum ReceiverKind {
 
 /// sharedDirDepth (name-matcher.ts): leading directory segments two file
 /// paths share, uncapped.
-fn shared_dir_depth(file_path1: &str, file_path2: &str) -> usize {
+pub(super) fn shared_dir_depth(file_path1: &str, file_path2: &str) -> usize {
     let mut a: Vec<&str> = file_path1.split('/').collect();
     let mut b: Vec<&str> = file_path2.split('/').collect();
     a.pop();

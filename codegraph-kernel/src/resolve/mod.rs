@@ -629,6 +629,7 @@ mod lua_alias;
 mod member_scope;
 mod pascal_scope;
 mod ruby_paths;
+mod ruby_suites;
 mod vbnet;
 mod receivers;
 mod bound;
