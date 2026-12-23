@@ -66,6 +66,21 @@ impl<'t> Tokens<'t> {
         self.is_name(i) || matches!(self.kind(i), "self" | "super" | "crate" | "primitive_type")
     }
 
+    /// The token's keyword, whichever way the grammar writes it.
+    fn word(&self, i: usize) -> &'t str {
+        if self.kind(i) == "identifier" { self.text(i) } else { self.kind(i) }
+    }
+
+    /// Whether the token before `i` ends an operand, so that a `<` or `|` at `i` is an operator.
+    fn after_operand(&self, i: usize) -> bool {
+        i > 0 && (self.is_name(i - 1) || is_literal_receiver(self.kind(i - 1)) || matches!(self.kind(i - 1), "token_tree" | "self" | "?"))
+    }
+
+    /// A path's segments as `extract_call` spells them.
+    fn joined(&self, segments: &[usize]) -> String {
+        segments.iter().map(|&s| self.text(s)).collect::<Vec<_>>().join("::")
+    }
+
     /// Past the turbofish `<…>` that starts at `i`.
     fn past_angles(&self, i: usize) -> Option<usize> {
         let mut depth = 0;
@@ -84,6 +99,13 @@ impl<'t> Tokens<'t> {
             }
         }
         None
+    }
+
+    /// The path the tokens hold and nothing else, after an optional `*`.
+    fn only_path(&self) -> Option<String> {
+        let first = (self.kind(0) == "*") as usize;
+        let (segments, end) = self.is_segment(first).then(|| self.path(first))?;
+        (end == self.list.len() && self.is_name(segments[segments.len() - 1])).then(|| self.joined(&segments))
     }
 
     /// The path that starts at `i`, turbofishes dropped: its segments, and the index past it.
@@ -139,18 +161,40 @@ impl<'t> Scan<'t> {
         }
     }
 
-    /// `pattern`: the group is in a `matches!` pattern, which calls nothing.
+    /// `pattern`: the group is in a pattern, which calls nothing.
     /// `matches_args`: it is a `matches!`'s own arguments, whose pattern runs
     /// from the first comma to an `if` guard.
     fn group(&mut self, group: Node<'t>, mut matches_args: bool, mut pattern: bool) {
         stack_guard!();
         let tokens = Tokens::of(group, self.src);
+        let arms = (0..tokens.list.len()).any(|i| tokens.kind(i) == "=>");
+        pattern |= arms;
+        // The token that ends the pattern a `let`, a `for` or a closure's `|` began.
+        let mut until = "";
         let mut i = 0;
         while i < tokens.list.len() {
-            if matches_args && tokens.kind(i) == "," {
+            let word = tokens.word(i);
+            if matches_args && word == "," {
                 (matches_args, pattern) = (false, true);
-            } else if pattern && tokens.kind(i) == "if" {
+            } else if !until.is_empty() && word == until {
+                (until, pattern) = ("", false);
+            } else if until.is_empty() && pattern && word == "if" {
                 pattern = false;
+            } else if arms && word == "=>" {
+                // An arm whose body is a block needs no comma before the next pattern.
+                pattern = tokens.group(i + 1) == "{";
+                if pattern {
+                    i += 1;
+                    self.group(tokens.list[i], false, false);
+                }
+            } else if arms && word == "," {
+                pattern = true;
+            } else if !pattern && word == "let" {
+                (until, pattern) = ("=", true);
+            } else if !pattern && word == "for" && tokens.kind(i + 1) != "<" {
+                (until, pattern) = ("in", true);
+            } else if !pattern && word == "|" && !tokens.after_operand(i) {
+                (until, pattern) = ("|", true);
             } else {
                 i = self.expr(&tokens, i, pattern).max(i + 1);
                 continue;
@@ -164,7 +208,19 @@ impl<'t> Scan<'t> {
         let start = i;
         // What a `(` right after would call.
         let mut callee: Option<String> = None;
-        if !is_literal_receiver(tokens.kind(i)) && tokens.kind(i) != "token_tree" {
+        let qualified = (tokens.kind(i) == "<" && !tokens.after_operand(i)).then(|| tokens.past_angles(i)).flatten();
+        let wrapped = (tokens.group(i) == "(" && tokens.group(i + 1) == "(").then(|| Tokens::of(tokens.list[i], self.src).only_path()).flatten();
+        if let Some(past) = qualified.filter(|&past| tokens.kind(past) == "::" && tokens.is_segment(past + 1)) {
+            // `<Foo as Bar>::make()`
+            let (segments, end) = tokens.path(past + 1);
+            let owner = &self.src[tokens.list[i].start_byte()..tokens.list[past - 1].end_byte()];
+            callee = Some(format!("{owner}::{}", tokens.joined(&segments)));
+            i = end;
+        } else if let Some(path) = wrapped {
+            // `(helper)()`
+            callee = Some(path);
+            i += 1;
+        } else if !is_literal_receiver(tokens.kind(i)) && tokens.kind(i) != "token_tree" {
             let leading = tokens.kind(i) == "::";
             i += leading as usize;
             if !tokens.is_segment(i) || (tokens.kind(start) == "primitive_type" && tokens.kind(i + 1) != "::") {
@@ -177,8 +233,7 @@ impl<'t> Scan<'t> {
                 self.expression_macro(tokens.text(last), tokens.list[i + 1]);
                 i += 2;
             } else if leading || segments.len() > 1 {
-                let path: Vec<&str> = segments.iter().map(|&s| tokens.text(s)).collect();
-                callee = Some(format!("{}{}", if leading { "::" } else { "" }, path.join("::")));
+                callee = Some(format!("{}{}", if leading { "::" } else { "" }, tokens.joined(&segments)));
             } else if tokens.is_name(last) {
                 callee = Some(tokens.text(last).to_string());
             }

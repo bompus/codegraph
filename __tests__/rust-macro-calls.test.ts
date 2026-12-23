@@ -8,6 +8,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { CodeGraph } from '../src';
+import { tryKernelExtract } from '../src/extraction/kernel';
 
 let root = '';
 let cg: CodeGraph | undefined;
@@ -111,5 +112,38 @@ fn main() { let _ = guarded(None); untouched(); }
 `);
     expect(outOf(graph, 'guarded')).toEqual(['calls other']);
     expect(outOf(graph, 'untouched')).toEqual([]);
+  });
+
+  it('names a qualified path and a parenthesized callee as outside a macro', () => {
+    const calls = (body: string) => tryKernelExtract('a.rs', `fn f() { ${body} }`, 'rust')!.unresolvedReferences.map((r) => r.referenceName);
+    for (const call of ['<Foo as Bar>::make()', '(helper)()', '(*helper)(1)']) {
+      expect(calls(`assert_eq!(${call}, 1);`), call).toEqual(calls(`${call};`));
+    }
+    expect(calls('assert!(a < b && b > ::std::cmp::min(a, b));')).toEqual(['::std::cmp::min']);
+  });
+
+  it('links a macro in a trait constant to the trait', async () => {
+    const graph = await index(`pub trait Bar { const READY: bool = matches!(helper(), 1); }
+const fn helper() -> u8 { 1 }
+fn main() {}
+`);
+    expect(graph.getCallers(graph.getNodesByName('helper')[0]!.id).map((c) => c.node.name)).toEqual(['Bar']);
+  });
+
+  it('calls nothing in a pattern inside a block, an arm or a closure', async () => {
+    const graph = await index(`pub enum Mode { A(u8), B }
+fn label(v: u8) -> bool { v > 0 }
+fn mode() -> Mode { Mode::B }
+fn if_let() { assert!({ if let Mode::A(v) = mode() { label(v) } else { false } }); }
+fn arms() { assert!(match mode() { Mode::A(v) if label(v) => { label(1) } Mode::A(_) => label(2), Mode::B => false }); }
+fn closure(xs: Vec<Mode>) { println!("{}", xs.iter().filter(|Mode::A(v)| label(*v)).count()); }
+fn looped(xs: Vec<Mode>) { dbg!({ for Mode::A(v) in xs { label(v); } }); }
+fn main() {}
+`);
+    const calls = (fn: string) => [...new Set(outOf(graph, fn).filter((e) => e.startsWith('calls ')))];
+    expect(calls('if_let')).toEqual(['calls label', 'calls mode']);
+    expect(calls('arms')).toEqual(['calls label', 'calls mode']);
+    expect(calls('closure')).toEqual(['calls label']);
+    expect(calls('looped')).toEqual(['calls label']);
   });
 });
