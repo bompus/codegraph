@@ -120,7 +120,9 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixes
 
-- `codegraph status` now reports edits, new files and deletions in gitignored source that `include` in `codegraph.json` brings into the index, instead of calling the index up to date until a sync picked them up. (#3086)
+- `codegraph impact` and `codegraph_impact` read each symbol's dependents faster, with the same results. (#3248)
+- `codegraph upgrade` run from your home folder no longer treats your agents' user-wide setup as a project's, so Cursor's server isn't pinned to your home folder and no CodeGraph section is written to `~/AGENTS.md`, `~/GEMINI.md` or `~/QWEN.md`. (#3234)
+- `codegraph init` in a project whose last index run was killed or failed now says the index is incomplete and to run `codegraph index`, instead of "Already initialized". (#3228)
 - In Ruby, a call on a method's parameter now links to the right class when every call of that method in the project passes a value of one class, though Ruby writes no types: rails' `table.foreign_key` in `add_to(table)` reaches `TableDefinition`, because the one caller passes `self`, not whichever class is called `Table`. When a caller can't be read, or anything in the project could call the method some other way (`send`, `&:name`, an alias, a subclass's `super`), the call stays as it was. Re-index Ruby projects after upgrading.
 - In a large Ruby project, `codegraph sync` and the file watcher no longer re-read every method in the project when an edit only adds, renames or removes a local variable in a script or config file.
 - The shared server's idle query workers now close their connections, run a garbage collection and exit by themselves when they are retired, instead of being terminated, and a worker still on its way out is waited for at shutdown: on Windows, ending a worker thread while V8 is still marking its heap could crash the whole server with no error. A worker that hasn't closed after five seconds is terminated as before. Thanks @danusha2345.
