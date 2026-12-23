@@ -463,15 +463,25 @@ impl KernelResolver {
     /// The Java class a call's receiver names: a simple name as
     /// `java_class_in_scope` finds it, or one written with its package,
     /// `com.x.b.Util` or `com.x.c.Outer.Inner` (#3290), whose package is the
-    /// lowercase segments before the first capitalized one.
+    /// lowercase segments before the first capitalized one. In `Outer.Inner`
+    /// the outer class is looked up as a simple name, and the rest is nested in it.
     pub(super) fn java_receiver_class(&mut self, written: &str, r: &ResolveRefIn) -> Res<Option<Option<Arc<KNode>>>> {
         if re!(r"^[A-Z][\w$]*$").is_match(written) {
             return self.java_class_in_scope(written, &r.file_path);
         }
-        let Some(m) = re!(r"^([a-z_]\w*(?:\.[a-z_]\w*)*)\.([A-Z][\w$]*(?:\.[A-Z][\w$]*)*)$").captures(written) else {
+        let Some(m) = re!(r"^(?:([a-z_]\w*(?:\.[a-z_]\w*)*)\.)?([A-Z][\w$]*(?:\.[A-Z][\w$]*)*)$").captures(written) else {
             return Ok(None);
         };
-        let types = self.nodes_by_qualified_name(&format!("{}::{}", &m[1], m[2].replace('.', "::")))?;
+        let nested = m[2].replace('.', "::");
+        let qualified = match (m.get(1), nested.split_once("::")) {
+            (Some(package), _) => format!("{}::{nested}", package.as_str()),
+            (None, Some((outer, inner))) => match self.java_class_in_scope(outer, &r.file_path)? {
+                Some(Some(outer)) => format!("{}::{inner}", outer.qualified_name),
+                undecided => return Ok(undecided),
+            },
+            (None, None) => return Ok(None),
+        };
+        let types = self.nodes_by_qualified_name(&qualified)?;
         let mut types = types.iter().filter(|n| n.language == "java" && super::language_type_scope::visible_type(&n.kind));
         let first = types.next().cloned();
         Ok(first.filter(|_| types.next().is_none()).map(Some))

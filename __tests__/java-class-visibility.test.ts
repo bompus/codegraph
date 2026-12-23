@@ -55,8 +55,12 @@ public class Outer {
     public static class Inner {
         public static void ping() {}
     }
+    void go() { Outer.Inner.ping(); }
 }
 `,
+  // The same type written through its outer class's simple name.
+  'src/com/x/c/OuterSamePackage.java': main('com.x.c', 'OuterSamePackage', '', 'Outer.Inner.ping();'),
+  'src/com/x/m/OuterWildcard.java': main('com.x.m', 'OuterWildcard', 'import com.x.c.*;', 'Outer.Inner.ping();'),
   'src/com/x/d/Inner.java': `package com.x.d;
 public class Inner {
     public static void ping() {}
@@ -102,6 +106,12 @@ describe('a Java call reaches the class its file can see', () => {
     expect(calls('com.x.m', 'QualifiedBare')).toEqual(['com.x.b::Util::log']);
     expect(calls('com.x.m', 'QualifiedSingle')).toEqual(['com.x.b::Util::log']);
     expect(calls('com.x.m', 'Nested')).toEqual(['com.x.c::Outer::Inner::ping']);
+  });
+
+  it('a static call on a nested type written through its outer class', () => {
+    expect(calls('com.x.c', 'Outer')).toEqual(['com.x.c::Outer::Inner::ping']);
+    expect(calls('com.x.c', 'OuterSamePackage')).toEqual(['com.x.c::Outer::Inner::ping']);
+    expect(calls('com.x.m', 'OuterWildcard')).toEqual(['com.x.c::Outer::Inner::ping']);
   });
 
   it("follows javac's order: own package before a wildcard, a single-type import before both", () => {
