@@ -130,24 +130,66 @@ fn php_closing_paren(text: &str) -> Option<usize> {
     None
 }
 
-/// `(new Foo(…)).bar`, the way the extractor records `(new Foo(…))->bar()`:
-/// the class as written and the method. None for any other shape, such as a
-/// call further down a chain, or an anonymous class.
+/// `text` with each PHP comment outside a string as one space.
+fn php_without_comments(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut quote: Option<char> = None;
+    let mut chars = text.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        let rest = &text[i..];
+        if let Some(q) = quote {
+            out.push(c);
+            if c == '\\' {
+                out.extend(chars.next().map(|(_, escaped)| escaped));
+            } else if c == q {
+                quote = None;
+            }
+            continue;
+        }
+        let end = if rest.starts_with("/*") {
+            rest.find("*/").map_or(rest.len(), |at| at + 2)
+        } else if rest.starts_with("//") || (c == '#' && !rest.starts_with("#[")) {
+            rest.find('\n').unwrap_or(rest.len())
+        } else {
+            quote = matches!(c, '"' | '\'').then_some(c);
+            out.push(c);
+            continue;
+        };
+        while chars.peek().is_some_and(|&(at, _)| at < i + end) {
+            chars.next();
+        }
+        out.push(' ');
+    }
+    out
+}
+
+/// `(new Foo(…)).bar` or PHP 8.4's `new Foo(…).bar`, the way the extractor
+/// records a call on a new object: the class as written and the method. None
+/// for any other shape, such as a call further down a chain, or an anonymous
+/// class.
 fn php_new_receiver_shape(name: &str) -> Option<(String, String)> {
-    if !re!(r"(?i)^\(\s*new\s").is_match(name) {
+    if !re!(r"(?i)^(?:\(\s*)?new\b").is_match(name) {
         return None;
     }
-    let close = php_closing_paren(name)?;
-    let method = re!(r"^\.(\w+)$").captures(&name[close + 1..])?[1].to_string();
-    let inner = &name[1..close];
+    let name = php_without_comments(name);
+    let (built, method) = name.rsplit_once('.')?;
+    if !re!(r"^\w+$").is_match(method) {
+        return None;
+    }
+    let wrapped = built.starts_with('(');
+    let inner = if wrapped {
+        (php_closing_paren(built)? == built.len() - 1).then(|| &built[1..built.len() - 1])?
+    } else {
+        built
+    };
     let head = re!(r"(?i)^\s*new\s+(\\?[A-Za-z_]\w*(?:\\[A-Za-z_]\w*)*)\s*").captures(inner)?;
     if head[1].eq_ignore_ascii_case("class") {
         return None;
     }
     // Past the class name, only its argument list: `(new Foo($a) . 'x')` builds nothing to call.
     let args = inner[head[0].len()..].trim_end();
-    let only_args = args.is_empty() || (args.starts_with('(') && php_closing_paren(args) == Some(args.len() - 1));
-    only_args.then(|| (head[1].to_string(), method))
+    let only_args = (wrapped && args.is_empty()) || (args.starts_with('(') && php_closing_paren(args) == Some(args.len() - 1));
+    only_args.then(|| (head[1].to_string(), method.to_string()))
 }
 
 /// A method a Vue Options API component declares for itself
@@ -282,13 +324,15 @@ impl KernelResolver {
             if self.php_anonymous_class_at(r)?.is_some() {
                 return Ok(None);
             }
-            let Some(enclosing) = self.php_enclosing_type(r)? else { return Ok(Some(None)) };
+            // Inside a trait, they are whichever class uses it.
+            let Some(enclosing) = self.php_enclosing_type(r)?.filter(|e| e.kind == "class") else { return Ok(Some(None)) };
             if written.eq_ignore_ascii_case("parent") {
                 // The class it extends, past the traits it uses.
                 let mut parent = None;
                 for qn in self.php_supertype_qns(&enclosing)?.iter() {
-                    if self.nodes_by_qualified_name(qn)?.iter().any(|d| d.language == "php" && d.kind == "class") {
-                        parent = Some(qn.clone());
+                    let qn = self.php_declared_case(qn.clone())?;
+                    if self.nodes_by_qualified_name(&qn)?.iter().any(|d| d.language == "php" && d.kind == "class") {
+                        parent = Some(qn);
                         break;
                     }
                 }
@@ -298,7 +342,7 @@ impl KernelResolver {
                 enclosing.qualified_name.clone()
             }
         } else {
-            self.php_type_qn(&written, &r.file_path)
+            self.php_written_type_qn(&written, &r.file_path)?
         };
         let found = self.php_type_method(&qn, &method)?.flatten();
         Ok(Some(found.map(|node| KCand { node, confidence: 0.9, resolved_by: "instance-method" })))
@@ -434,6 +478,11 @@ impl KernelResolver {
     /// reads a type name without regard to case.
     fn php_written_type_qn(&mut self, name: &str, file: &str) -> Res<String> {
         let qn = self.php_type_qn(name, file);
+        self.php_declared_case(qn)
+    }
+
+    /// A type's qualified name as the project declares it, given in any letter case.
+    fn php_declared_case(&mut self, qn: String) -> Res<String> {
         let short = qn.rsplit("::").next().unwrap_or(&qn).to_lowercase();
         let declared = self.nodes_by_lower_name(&short)?;
         let declared = declared.iter().find(|n| n.language == "php" && is_php_type_kind(&n.kind) && n.qualified_name.eq_ignore_ascii_case(&qn));

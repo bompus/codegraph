@@ -128,8 +128,26 @@ class Edge
     public function outside() { return (new Outside())->getSet(1); }
     public function keywordCase() { return (NEW SettingClient ( ")" ))->getSet(1); }
     public function missing() { return (new SettingClient())->ping(); }
+    public function unwrapped() { return new Client\\SettingClient()->getSet(1); }
+    public function unwrappedArgs($x) { return new \\App\\C\\Client\\SettingClient($x, ")")->getSet(1); }
+    public function letterCase() { return (new settingclient())->GETSET(1); }
+    public function lineComment($x) { return (new SettingClient($x, // don't
+        1))->getSet(1); }
+    public function blockComment() { return (new /* ( */ SettingClient(/* ) */))->getSet(1); }
     public function nested() { return (new SettingClient((new \\App\\A\\Client\\ChildClient())->ping()))->getSet(1); }
 }
+`,
+  // Inside a trait, `self` and `static` are whichever class uses it.
+  'src/D/Hooks.php': `<?php
+namespace App\\D;
+trait Hooks
+{
+    public function hook() { return 1; }
+    public function runSelf() { return (new self())->hook(); }
+    public function runStatic() { return (new static())->hook(); }
+}
+class Hooked extends edgebase { use Hooks; public function hook() { return 2; } public function up() { return (new parent())->based(); } }
+class EdgeBase { public function based() { return 1; } }
 `,
 };
 
@@ -188,8 +206,19 @@ describe('a PHP call on a freshly built object (#3244)', () => {
     ['outside', []],
     ['keywordCase', ['App\\D::SettingClient::getSet']],
     ['missing', []],
+    ['unwrapped', ['App\\B\\Client::SettingClient::getSet']],
+    ['unwrappedArgs', ['App\\C\\Client::SettingClient::getSet']],
+    ['letterCase', ['App\\D::SettingClient::getSet']],
+    ['lineComment', ['App\\D::SettingClient::getSet']],
+    ['blockComment', ['App\\D::SettingClient::getSet']],
     ['nested', ['App\\A\\Client::BaseClient::ping', 'App\\D::SettingClient::getSet']],
   ])('reads the class as the file names it: %s', (name, reaches) => {
     expect(callees(`App\\D::Edge::${name}`)).toEqual(reaches);
+  });
+
+  it('takes no trait for the class it builds, and finds a parent in any letter case', () => {
+    expect(callees('App\\D::Hooks::runSelf')).toEqual([]);
+    expect(callees('App\\D::Hooks::runStatic')).toEqual([]);
+    expect(callees('App\\D::Hooked::up')).toEqual(['App\\D::EdgeBase::based']);
   });
 });
