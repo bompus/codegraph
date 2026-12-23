@@ -212,16 +212,22 @@ const CASES: Record<string, { uses?: string; head: string; body: string; reaches
   Partial: { uses: 'use Deep;', head: 'extends Deep\\Base', body: 'self::ping()', reaches: ['Deep::Base::ping'] },
   LetterCase: { uses: 'use deep\\base;', head: 'extends BASE', body: 'parent::ping()', reaches: ['Deep::Base::ping'] },
   Outside: { uses: 'use Vendor\\Base;', head: 'extends Base', body: 'parent::ping()', reaches: [] },
-  OutsideThis: { uses: 'use Vendor\\Base;', head: 'extends Base', body: '$this->ping()', reaches: [] },
+  OutsideThis: { uses: 'use Vendor\\Base;', head: 'extends Base', body: '$this->solo()', reaches: [] },
   Interface: { head: 'implements \\Countable', body: '$this->ping()', reaches: [] },
   Attribute: { head: 'extends /* { */ \\Deep\\Base', body: 'parent::ping()', reaches: ['Deep::Base::ping'] },
   TwoTraits: { head: '{ use \\Deep\\One, \\Deep\\Two;', body: '$this->both()', reaches: [] },
+  // `parent::` never means a trait the class itself uses.
+  ParentPastTrait: { head: 'extends \\Vendor\\Base { use \\Deep\\One;', body: 'parent::both()', reaches: [] },
+  ThisThenParent: { head: 'extends \\Deep\\Base { use \\Deep\\Pings;', body: '$this->ping() ?? parent::ping()', reaches: ['Deep::Base::ping', 'Deep::Pings::ping'] },
+  ParentThenThis: { head: 'extends \\Deep\\Base { use \\Deep\\Pings;', body: 'parent::ping() ?? $this->ping()', reaches: ['Deep::Base::ping', 'Deep::Pings::ping'] },
+  MethodLetterCase: { head: 'extends \\Deep\\Base { use \\Deep\\One;', body: 'parent::PING() . $this->BOTH()', reaches: ['Deep::Base::ping', 'Deep::One::both'] },
+  BareFunction: { head: 'extends \\Deep\\Base', body: 'ping() . parent::ping()', reaches: ['Deep::Base::ping'] },
   Nested: { head: 'extends \\Deep\\Base', body: '(new class extends \\Other\\Base { public function in() { return parent::ping(); } })->in() . parent::ping()', reaches: ['Deep::Base::ping', 'Other::Base::ping'] },
 };
-FILES['deep/odd-name.php'] = '<?php\nnamespace Deep;\n\nclass Base\n{\n    public static function ping() { return 1; }\n}\n\ntrait One\n{\n    public function both() { return 1; }\n}\n\ntrait Two\n{\n    public function both() { return 2; }\n}\n';
-FILES['deep/Base.php'] = '<?php\nnamespace Other;\n\nclass Base\n{\n    public static function ping() { return 2; }\n}\n';
+FILES['deep/odd-name.php'] = '<?php\nnamespace Deep;\n\nclass Base\n{\n    public static function ping() { return 1; }\n}\n\ntrait Pings\n{\n    public static function ping() { return 3; }\n}\n\ntrait One\n{\n    public function both() { return 1; }\n}\n\ntrait Two\n{\n    public function both() { return 2; }\n}\n';
+FILES['deep/Base.php'] = '<?php\nnamespace Other;\n\nclass Base\n{\n    public static function ping() { return 2; }\n    public function solo() { return 2; }\n}\n';
 for (const [name, c] of Object.entries(CASES)) {
-  const open = c.head.startsWith('{') ? c.head : `${c.head} {`;
+  const open = c.head.includes('{ use') ? c.head : `${c.head} {`;
   FILES[`cases/${name}.php`] = `<?php\nnamespace Cases;\n\n${c.uses ?? ''}\n\nclass ${name}\n{\n    public function make()\n    {\n        return new class ${open}\n            public function go() { return ${c.body}; }\n        };\n    }\n}\n`;
 }
 

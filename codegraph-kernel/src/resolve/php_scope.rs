@@ -140,6 +140,16 @@ impl KernelResolver {
         let Some(lines) = self.read_file(&r.file_path) else { return Ok(None) };
         let Some(line) = lines.get((r.line - 1) as usize) else { return Ok(None) };
         let name = &r.reference_name;
+        // The call starts at the reference's column, so another call of the
+        // name on the line (`$this->x() ?? parent::x()`) has no say.
+        let call = names::js_slice(line, r.column.max(0) as usize);
+        if let Some(m) = Self::cached_regex(&format!(
+            r"(?i)^(?:(\$this\s*\??->|(?:self|static)\s*::)|(parent\s*::))?\s*{name}\s*\("
+        ))?
+        .captures(call)
+        {
+            return Ok(m.get(1).map(|_| PhpVia::SelfClass).or(m.get(2).map(|_| PhpVia::Parent)));
+        }
         if Self::cached_regex(&format!(
             r"\$this\s*\??->\s*{name}\s*\(|(?-u:\b)(?:self|static)\s*::\s*{name}\s*\("
         ))?
@@ -163,7 +173,10 @@ impl KernelResolver {
         let owner = method.qualified_name[..cut].to_string();
         // Inside `new class … { … }` the class is that anonymous one.
         if let Some(anonymous) = self.php_anonymous_class_at(r)? {
-            let (up, leaves_repo) = self.php_ancestry(anonymous.traits.iter().chain(&anonymous.parent).cloned().collect())?;
+            // `parent::` starts past the traits the class itself uses.
+            let mut start = if via == PhpVia::Parent { Vec::new() } else { anonymous.traits.clone() };
+            start.extend(anonymous.parent.clone());
+            let (up, leaves_repo) = self.php_ancestry(start)?;
             if up.contains(&owner) {
                 return Ok(PhpScope::Bound);
             }
@@ -305,7 +318,7 @@ impl KernelResolver {
                 return Ok(Some(None));
             }
             for qn in &anonymous.traits {
-                match self.php_type_method(qn, name)? {
+                match self.php_type_method_any_case(qn, name)? {
                     Some(Some(method)) => from_traits.push(method),
                     Some(None) => {}
                     None => seen_all = false,
@@ -321,7 +334,7 @@ impl KernelResolver {
             }
         }
         let Some(parent) = &anonymous.parent else { return Ok(seen_all.then_some(None)) };
-        match self.php_type_method(parent, name)? {
+        match self.php_type_method_any_case(parent, name)? {
             Some(Some(method)) => hit(method),
             // A parent the project declares, through ancestors it declares too, lacks it.
             Some(None) if !self.php_ancestry(vec![parent.clone()])?.1 => Ok(Some(None)),
@@ -577,6 +590,29 @@ impl KernelResolver {
         }
         self.php_type_methods_memo.insert(key, found.clone());
         Ok(found)
+    }
+
+    /// `php_type_method`, for a method written in another letter case too: PHP
+    /// finds a method without regard to it.
+    fn php_type_method_any_case(&mut self, qn: &str, name: &str) -> Res<Option<Option<Arc<KNode>>>> {
+        let exact = self.php_type_method(qn, name)?;
+        if !matches!(exact, Some(None)) {
+            return Ok(exact);
+        }
+        let mut declared: Vec<String> = self
+            .nodes_by_lower_name(&name.to_lowercase())?
+            .iter()
+            .filter(|n| n.language == "php" && n.kind == "method" && n.name != name)
+            .map(|n| n.name.clone())
+            .collect();
+        declared.sort();
+        declared.dedup();
+        for spelling in declared {
+            if let Some(Some(method)) = self.php_type_method(qn, &spelling)? {
+                return Ok(Some(Some(method)));
+            }
+        }
+        Ok(exact)
     }
 
     /// Whether the PHP file names `cls` by its short name: its own namespace or
