@@ -3559,6 +3559,10 @@ export class ReferenceResolver {
     if (ref.referenceKind === 'imports') {
       const target = this.nodeById(result.targetNodeId);
       if (target?.kind === 'import' && target.filePath === ref.filePath) return null;
+      // The module a Python import statement names is a module, whatever a
+      // framework's naming says (`import router` is no FastAPI `router = …`).
+      if (target && ref.language === 'python' && target.kind !== 'file' && target.kind !== 'module' &&
+          (this.kernelResolver ?? this.liveKernel(1)).isPythonImportModule(this.pythonKernelRef(ref))) return null;
       return target && !isImportableKind(target.kind) ? null : result;
     }
 

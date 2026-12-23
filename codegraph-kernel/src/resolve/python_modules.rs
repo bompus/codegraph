@@ -813,16 +813,21 @@ impl KernelResolver {
     }
 }
 
+#[cfg_attr(feature = "addon", napi)]
 impl KernelResolver {
     /// Whether an `imports` ref names a module: the one of `from X import y`,
     /// or one an `import a, b as c` statement lists. The names a from-import
     /// takes may be any symbol.
-    pub(in crate::resolve) fn is_python_import_module(&mut self, r: &ResolveRefIn) -> bool {
+    #[cfg_attr(feature = "addon", napi)]
+    pub fn is_python_import_module(&mut self, r: ResolveRefIn) -> bool {
+        if r.language != "python" || r.reference_kind != "imports" {
+            return false;
+        }
         if self.is_python_from_import_module(r.clone()) {
             return true;
         }
         let Some(file) = self.read_file(&r.file_path) else { return false };
-        let Some(tree) = self.parsed_tree(&file, r) else { return false };
+        let Some(tree) = self.parsed_tree(&file, &r) else { return false };
         let mut node = crate::resolve::iteration::descendant_for_position(
             tree.root_node(),
             file.text(),

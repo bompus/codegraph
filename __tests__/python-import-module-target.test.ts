@@ -70,6 +70,16 @@ describe('the module a Python import statement names is never a symbol (#3239)',
     expect(importsOf('both.py')).toEqual([]);
   });
 
+  it("nor the variable a framework knows by that name", async () => {
+    await index({
+      'pyproject.toml': '[project]\nname = "api"\ndependencies = ["fastapi"]\n',
+      'main.py': 'from fastapi import FastAPI\nimport router\n\napp = FastAPI()\n',
+      'routers/items.py': 'from fastapi import APIRouter\n\nrouter = APIRouter()\n',
+      'routers/users.py': 'from fastapi import APIRouter\n\nrouter = APIRouter()\n',
+    });
+    expect(importsOf('main.py')).toEqual([]);
+  });
+
   it.each(['json', 'copy', 'random', 'logging'])('nor does `import %s`', async (name) => {
     await index({
       'helpers.py': `def ${name}():\n    return 0\n`,

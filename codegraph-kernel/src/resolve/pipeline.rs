@@ -727,7 +727,7 @@ if super::lang_scope::is_dart_member_read(r) {
         if r.reference_kind == "imports" {
             // The module an import statement names is a module, never a symbol.
             if r.language == "python" && !matches!(cand.node.kind.as_str(), "file" | "module")
-                && self.is_python_import_module(r) { return Ok(None); }
+                && self.is_python_import_module(r.clone()) { return Ok(None); }
             if cand.node.kind == "import" { return Ok(None); }
             if is_js_family(&r.language) {
                 let mapping = self.import_mappings(&r.file_path)?.iter().find(|m| m.local_name == r.reference_name).cloned();
