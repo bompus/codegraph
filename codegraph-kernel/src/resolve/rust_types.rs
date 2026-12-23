@@ -155,6 +155,16 @@ fn rust_named_call<'a>(
         cursor = cursor.parent()?;
     }
 }
+/// The path a function is passed through (`map(Graph::counts)`), at its name.
+fn rust_path_value_at<'a>(
+    at: tree_sitter::Node<'a>,
+    text: &str,
+    reference: &str,
+) -> Option<tree_sitter::Node<'a>> {
+    let path = at.parent().filter(|p| p.kind() == "scoped_identifier")?;
+    let called = path.parent().is_some_and(|p| p.child_by_field_name("function") == Some(path));
+    (!called && rust_text(path, text).split_whitespace().collect::<String>() == reference).then_some(path)
+}
 
 impl KernelResolver {
     pub(in super::super) fn rust_generic_traits(
@@ -228,6 +238,18 @@ impl KernelResolver {
             cursor = cursor.parent()?;
         }
     }
+    /// Whether a path's written head (`anyhow` of `anyhow::Error`) is no module
+    /// or crate of the project's: a dependency's, whether or not a manifest or
+    /// a `use` says so. False when the build chooses the module.
+    pub(super) fn rust_head_is_foreign(&mut self, head: &str, from: &RustModule) -> bool {
+        if matches!(head, "crate" | "self" | "super") || !head.starts_with(|c: char| c.is_ascii_lowercase()) {
+            return false;
+        }
+        let ambiguous = std::mem::replace(&mut self.rust_ambiguous_module, false);
+        let module = self.rust_walk_module(&[head.to_string()], from, 0);
+        let unread = std::mem::replace(&mut self.rust_ambiguous_module, ambiguous);
+        module.is_none() && !unread
+    }
     pub(super) fn rust_type_decls(&mut self, w: &Written) -> Res<Vec<Arc<KNode>>> {
         let (head, _, _) = type_head(&w.text);
         let leaf = head.rsplit("::").next().unwrap_or(&head);
@@ -279,6 +301,9 @@ impl KernelResolver {
             && (matches!(path[0].as_str(), "std" | "core" | "alloc")
                 || facts.external.contains(&path[0]))
         {
+            return Ok(Vec::new());
+        }
+        if path.len() > 1 && self.rust_head_is_foreign(&path[0], &from) {
             return Ok(Vec::new());
         }
         let candidates: Vec<_> = self
@@ -1819,11 +1844,16 @@ impl KernelResolver {
             return Ok(None);
         }
         let at = rust_at(&tree, text, r.line, r.column);
-        let Some(call) = rust_named_call(at, text, &r.reference_name) else {
-            return Ok(None);
-        };
-        let Some(mut function) = call.child_by_field_name("function") else {
-            return Ok(None);
+        let (call, mut function) = if let Some(path) = rust_path_value_at(at, text, &r.reference_name) {
+            (path, path)
+        } else {
+            let Some(call) = rust_named_call(at, text, &r.reference_name) else {
+                return Ok(None);
+            };
+            let Some(function) = call.child_by_field_name("function") else {
+                return Ok(None);
+            };
+            (call, function)
         };
         if function.kind() == "generic_function" {
             function = function.child_by_field_name("function").unwrap_or(function);

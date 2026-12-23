@@ -7,8 +7,11 @@ impl<'t> Walker<'t> {
     /// maybeCaptureFnRefs with RUST_SPEC's dispatch: arguments→args,
     /// assignment_expression→rhs(right), field_initializer→value(value),
     /// array_expression→list, static_item/let_declaration→varinit(value).
-    /// No layers/unwrap/special — only bare identifiers qualify (`&handler`
-    /// captures nothing). QUIRK: const_item is NOT in the dispatch.
+    /// A bare identifier qualifies, and a path to a function
+    /// (`Graph::counts`, `Self::helper`, `fs::default_sep`), kept whole for
+    /// the resolver to read as the same path's call; `&handler` captures
+    /// nothing. A capitalized last segment is a variant or a constant, and a
+    /// generic path (`Vec::<u8>::new`) is left alone. QUIRK: const_item is NOT in the dispatch.
     pub(super) fn maybe_capture_fn_refs(&mut self, node: Node<'t>) {
         enum Mode {
             Args,
@@ -88,6 +91,15 @@ impl<'t> Walker<'t> {
             if v.kind() == "identifier" {
                 let name = self.text(v).to_string();
                 self.fn_ref_cands.extend(Cand::at(from, name, v));
+            } else if v.kind() == "scoped_identifier" {
+                let Some(member) = v.child_by_field_name("name") else { continue };
+                let path: String = self.text(v).split_whitespace().collect();
+                if self.text(member).trim_start_matches("r#").starts_with(|c: char| c == '_' || c.is_ascii_lowercase())
+                    && path.starts_with(|c: char| c == '_' || c.is_ascii_alphabetic())
+                    && path.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b':' | b'#'))
+                {
+                    self.fn_ref_cands.extend(Cand::at(from, path, member));
+                }
             }
         }
     }

@@ -971,6 +971,10 @@ if super::lang_scope::is_dart_member_read(r) {
     }
 
     fn resolve_ref_scoped(&mut self, r: &ResolveRefIn) -> Res<ResolveOutcome> {
+        if r.language == "rust" && r.reference_kind == "function_ref" && r.reference_name.contains("::") {
+            let call = self.resolve_ref_scoped(&r.clone().naming(&r.reference_name, "calls"))?;
+            return self.rust_path_value(r, call);
+        }
         // A Python call on an element of a collection is the project's one
         // method of the name in a module the file has in hand, or nothing: the
         // collection's name says nothing of the element's class, and no name
