@@ -558,7 +558,12 @@ export class Daemon {
     // fails its daemon connect and then its in-process fallback until it closes.
     for (const socket of this.sockets) socket.destroy();
     this.sockets.clear();
-    if (this.server) {
+    // A daemon that took this project over has bound the same path. Closing a
+    // Unix socket's server removes whatever is at its path, so leave the server
+    // for the exit below, which does not.
+    const holder = this.lockHolder();
+    const socketTaken = process.platform !== 'win32' && holder !== undefined && holder !== process.pid;
+    if (this.server && !socketTaken) {
       await new Promise<void>((resolve) => this.server!.close(() => resolve()));
       this.server = null;
     }
@@ -567,7 +572,7 @@ export class Daemon {
     // Only this daemon's record: one that found another daemon serving its
     // project leaves that one's record in place (#3245).
     deregisterDaemon(this.projectRoot, process.pid);
-    if (process.platform !== 'win32') {
+    if (process.platform !== 'win32' && !socketTaken) {
       try { fs.unlinkSync(this.socketPath); } catch { /* may already be gone */ }
     }
     // POSIX exits here; Windows drains first (engine.stop() above began closing
@@ -815,6 +820,11 @@ export class Daemon {
       reaped++;
     }
     return reaped;
+  }
+
+  /** The process the project's lock file names, or undefined without a readable one. */
+  private lockHolder(): number | undefined {
+    try { return decodeLockInfo(fs.readFileSync(this.pidPath, 'utf8'))?.pid; } catch { return undefined; }
   }
 
   private cleanupLockfile(): void {

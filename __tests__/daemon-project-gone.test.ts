@@ -18,11 +18,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChildProcessWithoutNullStreams, spawn } from 'child_process';
 import * as fs from 'fs';
+import * as net from 'net';
 import * as os from 'os';
 import * as path from 'path';
 import { CodeGraph } from '../src';
 import { Daemon, projectGoneReason } from '../src/mcp/daemon';
-import { encodeLockInfo, getDaemonPidPath } from '../src/mcp/daemon-paths';
+import { decodeLockInfo, encodeLockInfo, getDaemonPidPath } from '../src/mcp/daemon-paths';
 import { deregisterDaemon, listDaemons, registerDaemon } from '../src/mcp/daemon-registry';
 
 const BIN = path.resolve(__dirname, '../dist/bin/codegraph.js');
@@ -177,7 +178,8 @@ describe('a running daemon exits once its project is deleted (#3245)', () => {
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   });
 
-  it('stops serving, closes the index and drops its registry record', async () => {
+  /** Start a daemon with short checks, and wait until it listens. */
+  async function startDaemon(): Promise<{ exited: Promise<number | null>; log: () => string }> {
     child = spawn(process.execPath, [BIN, 'serve', '--mcp', '--path', root], {
       cwd: os.tmpdir(),
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -197,6 +199,11 @@ describe('a running daemon exits once its project is deleted (#3245)', () => {
     const deadline = Date.now() + 30_000;
     while (!/Listening on/.test(log) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
     expect(log).toMatch(/Listening on/);
+    return { exited, log: () => log };
+  }
+
+  it('stops serving, closes the index and drops its registry record', async () => {
+    const { exited, log } = await startDaemon();
     expect(listDaemons({ prune: false }).some((r) => r.root === root && r.pid === child!.pid)).toBe(true);
 
     // The folder goes, as far as the OS lets it while the daemon runs: all of
@@ -205,10 +212,33 @@ describe('a running daemon exits once its project is deleted (#3245)', () => {
 
     const code = await Promise.race([exited, new Promise((r) => setTimeout(() => r('still running'), 20_000))]);
     expect(code).toBe(0);
-    expect(log).toMatch(/The project is gone/);
+    expect(log()).toMatch(/The project is gone/);
     expect(listDaemons({ prune: false }).some((r) => r.root === root)).toBe(false);
     // Nothing holds the rest any more: the delete completes.
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
     expect(fs.existsSync(root)).toBe(false);
   }, 90_000);
+
+  // A Windows pipe has no file to remove.
+  it.runIf(process.platform !== 'win32')('leaves the socket of the daemon that took its project over', async () => {
+    const { exited, log } = await startDaemon();
+    const pidPath = getDaemonPidPath(root);
+    const { socketPath } = decodeLockInfo(fs.readFileSync(pidPath, 'utf8'))!;
+    fs.unlinkSync(socketPath);
+    const successor = net.createServer((socket) => socket.end('successor'));
+    await new Promise<void>((resolve) => successor.listen(socketPath, resolve));
+    try {
+      fs.writeFileSync(pidPath, encodeLockInfo({ pid: process.pid, version: '0.0.0-test', socketPath, startedAt: Date.now() }));
+      expect(await exited).toBe(0);
+      expect(log()).toMatch(/now names pid/);
+      const answer = await new Promise<string>((resolve, reject) => {
+        const socket = net.connect(socketPath);
+        socket.once('data', (chunk) => resolve(chunk.toString()));
+        socket.once('error', reject);
+      });
+      expect(answer).toBe('successor');
+    } finally {
+      await new Promise((resolve) => successor.close(resolve));
+    }
+  }, 60_000);
 });
