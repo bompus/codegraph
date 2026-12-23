@@ -10,7 +10,7 @@ Canonical project guidance for coding agents working in this repository (Codex/A
 
 **Public repository:** never name private projects, their repositories, source paths or home directories in commits, docs, tests or fixtures; write "a private downstream project" instead.
 
-**Branch roles:** `origin/main` is an exact mirror of `upstream/main`; never commit or merge fork work into it. `.github/workflows/sync-upstream-main.yml` maintains that mirror. Merge upstream updates into `fork/consolidated`, which is this fork's canonical/default development branch. Base focused upstream contributions on `upstream/main` so they do not include the consolidated branch's experimental history.
+**Branch roles:** `origin/main` is an exact mirror of `upstream/main`; never commit or merge fork work into it. `.github/workflows/sync-upstream-main.yml` maintains that mirror. Merge upstream updates into `fork/consolidated`, which is this fork's canonical/default development branch. **Sync by porting, with our Rust resolver as the base:** `codegraph-kernel/src/resolve/` is the fork's finished, only resolver, while upstream still links in TypeScript (`src/resolution/name-matcher.ts`) and keeps its own Rust route off by default. Never replace ours with either. Rewrite upstream's linking changes in our Rust, skip upstream commits that only move its own code to Rust once checked for hidden fixes, use upstream's new tests as the checklist, and record the merge commit last. Base focused upstream contributions on `upstream/main` so they do not include the consolidated branch's experimental history.
 
 ## Skills
 
