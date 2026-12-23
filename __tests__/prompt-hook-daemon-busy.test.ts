@@ -170,6 +170,28 @@ describe('ToolHandler.execute with startNow (#3284)', () => {
     expect(queued).toEqual([]);
   });
 
+  it.each([
+    ['is still starting its first worker', { healthy: true, ready: false }],
+    ['has given up on its workers', { healthy: false, ready: true }],
+  ])('returns NOT_STARTED, and runs nothing on this thread, when the pool %s', async (_state, pool) => {
+    const root = await indexedProject();
+    const handler = await openHandler(root);
+    handler.setQueryPool({
+      ...pool, warm: () => {}, awaitReady: async () => false, tryRun: () => null, run: () => Promise.resolve(text('QUEUED')),
+    } as unknown as QueryPool);
+
+    expect(await handler.execute('codegraph_explore', { query: 'placeOrder' }, undefined, undefined, undefined, undefined, { startNow: true })).toBe(NOT_STARTED);
+    // A plain call still falls back to this thread.
+    const plain = await handler.execute('codegraph_explore', { query: 'placeOrder' });
+    expect(plain.content[0]?.text).toContain('chargeCard');
+  });
+
+  it('runs in-process when no pool is attached', async () => {
+    const handler = await openHandler(await indexedProject());
+    const result = await handler.execute('codegraph_explore', { query: 'placeOrder' }, undefined, undefined, undefined, undefined, { startNow: true });
+    expect(result.content[0]?.text).toContain('chargeCard');
+  });
+
   it('returns NOT_STARTED, not the busy notice, when the worker outlasts the pool\'s limit', async () => {
     const root = await indexedProject();
     const handler = await openHandler(root);
