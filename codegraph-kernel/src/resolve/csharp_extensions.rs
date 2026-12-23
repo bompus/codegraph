@@ -1,11 +1,14 @@
 //! C# calls whose target the receiver's type or the arguments pick: a call on
-//! what a bare call returns, and which of an extension method's overloads.
+//! what a bare call returns, an extension method by the type its `this`
+//! parameter takes, and which of its overloads.
 
 use super::*;
 
 /// A C# parameter as a call binds to it.
 struct CsharpParameter {
     name: String,
+    /// The type as written: empty for a `params` array.
+    ty: String,
     /// How an argument is passed: `out`, `ref`, `in`, `ref readonly`, empty by value.
     passing: &'static str,
     receiver: bool,
@@ -16,6 +19,7 @@ struct CsharpParameter {
 /// A C# method's modifiers and its parameters, `this` among them.
 struct CsharpSignature {
     modifiers: Vec<String>,
+    type_params: Vec<String>,
     params: Vec<CsharpParameter>,
 }
 
@@ -45,13 +49,14 @@ impl KernelResolver {
                 "," => in_array = false,
                 "identifier" if in_array => {
                     params.retain(|p: &CsharpParameter| !p.variadic);
-                    params.push(CsharpParameter { name: text(child), passing: "", receiver: false, optional: false, variadic: true });
+                    params.push(CsharpParameter { name: text(child), ty: String::new(), passing: "", receiver: false, optional: false, variadic: true });
                 }
                 "parameter" => {
                     let modifiers = modifiers_of(child);
                     let has = |m: &str| modifiers.iter().any(|x| x == m);
                     params.push(CsharpParameter {
                         name: child.child_by_field_name("name").map(text).unwrap_or_default(),
+                        ty: child.child_by_field_name("type").map(text).unwrap_or_default(),
                         passing: match () {
                             _ if has("out") => "out",
                             _ if has("ref") && has("readonly") => "ref readonly",
@@ -67,7 +72,14 @@ impl KernelResolver {
                 _ => {}
             }
         }
-        Some(CsharpSignature { modifiers: modifiers_of(node), params })
+        let type_params = node
+            .child_by_field_name("type_parameters")
+            .map(super::iteration::named_children)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|p| text(p.child_by_field_name("name").unwrap_or(p)))
+            .collect();
+        Some(CsharpSignature { modifiers: modifiers_of(node), type_params, params })
     }
 
     /// Whether a call of `count` arguments on a value can run the instance method.
@@ -78,7 +90,7 @@ impl KernelResolver {
         count: usize,
         r: &ResolveRefIn,
     ) -> Option<bool> {
-        let CsharpSignature { modifiers, params } = self.csharp_signature(method, r)?;
+        let CsharpSignature { modifiers, params, .. } = self.csharp_signature(method, r)?;
         let has = |m: &str| modifiers.iter().any(|x| x == m);
         if has("static") || has("private") || (!interface && !has("public") && !has("internal")) {
             return Some(false);
@@ -161,6 +173,88 @@ impl KernelResolver {
         }
     }
 
+    /// Whether the static class of an extension method is in a namespace the
+    /// call can see: the global one, one the file is in or around, or one a
+    /// `using` brings in.
+    fn csharp_extension_visible(&mut self, method: &KNode, r: &ResolveRefIn) -> Res<bool> {
+        let segments: Vec<&str> = method.qualified_name.split("::").collect();
+        // `using static` brings a class's extension methods in as well.
+        if segments.len() < 3 || self.csharp_static_usings(&r.file_path)?.contains(segments[segments.len() - 2]) {
+            return Ok(true);
+        }
+        let namespace = segments[..segments.len() - 2].join(".");
+        Ok(self.csharp_namespace_usings_at(r).contains(&namespace)
+            || self.csharp_namespaces_at(r).is_none_or(|own| own.iter().any(|o| *o == namespace || o.starts_with(&format!("{namespace}.")))))
+    }
+
+    /// The extension method a C# call means on a receiver of known type that
+    /// has no method of the name itself: of those the file can see and whose
+    /// parameters past `this` the arguments fit, the one that takes the type
+    /// itself, then one that takes a type it derives from, then one that takes
+    /// `object` or a type parameter of its own. An extension of a type the
+    /// index doesn't hold (`IEnumerable<T>`) is taken only when it is the only
+    /// one left. None when nothing fits: a keyword type's methods are .NET's.
+    pub(super) fn csharp_extension_call(&mut self, receiver_type: &str, method: &str, r: &ResolveRefIn) -> Res<Option<KCand>> {
+        if r.language != "csharp" {
+            return Ok(None);
+        }
+        let receiver = csharp_simple_type(receiver_type);
+        let named = csharp_keyword_alias(receiver).unwrap_or(receiver);
+        let ancestors = self.csharp_ancestor_names(receiver)?;
+        let args = self.call_arguments(r, method);
+        let mut tiers: [Vec<(bool, Arc<KNode>)>; 4] = Default::default();
+        for n in self.nodes_by_name(method)?.iter().filter(|n| n.kind == "method" && n.language == "csharp") {
+            if !self.is_csharp_extension_method(n) || !self.csharp_extension_visible(n, r)? {
+                continue;
+            }
+            let Some(CsharpSignature { type_params, params, .. }) = self.csharp_signature(n, r) else { continue };
+            let Some((this, rest)) = params.split_first() else { continue };
+            if this.ty.trim_end_matches('?').ends_with(']') || args.as_ref().is_some_and(|args| !arguments_fit(rest, args)) {
+                continue;
+            }
+            let ty = csharp_simple_type(&this.ty);
+            let own_type_parameter = !this.ty.contains('<') && type_params.iter().any(|p| p == ty);
+            let tier = match () {
+                _ if own_type_parameter || matches!(ty, "object" | "Object") => 2,
+                _ if csharp_keyword_alias(ty).unwrap_or(ty) == named => 0,
+                _ if ancestors.contains(ty) => 1,
+                _ if self.nodes_by_name(ty)?.iter().any(|d| d.language == "csharp" && super::member_scope::is_csharp_type_kind(&d.kind)) => continue,
+                // (`string` is no `IEnumerable<string>`: its `Contains(x, comparison)` is .NET's.)
+                _ if csharp_keyword_alias(receiver).is_some() => continue,
+                _ => 3,
+            };
+            // C# prefers an overload the arguments fill without defaults.
+            let exact = args.as_ref().is_none_or(|args| rest.iter().filter(|p| !p.optional && !p.variadic).count() == args.len());
+            tiers[tier].push((!exact, n.clone()));
+        }
+        let hit = |node: &Arc<KNode>, confidence| Ok(Some(KCand { node: node.clone(), confidence, resolved_by: "instance-method" }));
+        let Some(tier) = tiers.iter_mut().position(|t| !t.is_empty()) else { return Ok(None) };
+        let found = &mut tiers[tier];
+        if tier == 3 {
+            return if let [(_, only)] = found.as_slice() { hit(only, 0.7) } else { Ok(None) };
+        }
+        if found.iter().any(|(_, n)| n.qualified_name != found[0].1.qualified_name) {
+            return Ok(None);
+        }
+        // Copies of one class in several projects share its qualified name: the caller's own project's.
+        found.sort_by_key(|(inexact, n)| (n.file_path != r.file_path, std::cmp::Reverse(super::names::shared_dir_depth(&r.file_path, &n.file_path)), *inexact));
+        hit(&found[0].1, 0.85)
+    }
+
+    /// The simple names of the types a C# type derives from, as the project declares them.
+    fn csharp_ancestor_names(&mut self, type_name: &str) -> Res<HashSet<String>> {
+        let mut names = HashSet::new();
+        let mut queue = VecDeque::from([type_name.to_string()]);
+        while let Some(name) = queue.pop_front().filter(|_| names.len() < 40) {
+            for base in self.csharp_supertypes_of(&name)?.iter() {
+                if names.insert(base.clone()) {
+                    queue.push_back(base.clone());
+                }
+            }
+        }
+        Ok(names)
+    }
+
     /// `csharp_extension_overload` on a name match.
     pub(super) fn fit_csharp_extension(&mut self, hit: Option<KCand>, r: &ResolveRefIn) -> Res<Option<KCand>> {
         let Some(mut hit) = hit else { return Ok(None) };
@@ -168,6 +262,42 @@ impl KernelResolver {
         hit.node = node;
         Ok(Some(hit))
     }
+}
+
+/// A C# type's last name, without type arguments, nullability or namespace.
+fn csharp_simple_type(written: &str) -> &str {
+    let bare = written.split('<').next().unwrap_or(written).trim().trim_end_matches('?');
+    bare.rsplit(['.', ':']).next().unwrap_or(bare)
+}
+
+/// The .NET type a C# keyword type names.
+fn csharp_keyword_alias(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "string" => "String", "object" => "Object", "bool" => "Boolean", "char" => "Char", "byte" => "Byte", "sbyte" => "SByte",
+        "short" => "Int16", "ushort" => "UInt16", "int" => "Int32", "uint" => "UInt32", "long" => "Int64", "ulong" => "UInt64",
+        "nint" => "IntPtr", "nuint" => "UIntPtr", "float" => "Single", "double" => "Double", "decimal" => "Decimal",
+        _ => return None,
+    })
+}
+
+/// A C# call on a literal, `"hi".Shout`, `21.Twice`, `2.5m.Round`: the literal's keyword type and the method.
+pub(super) fn csharp_literal_call(name: &str) -> Option<(&'static str, &str)> {
+    let m = re!(r#"^(@?"(?:[^"\\]|\\.|"")*"|'(?:[^'\\]|\\.)+'|\d[\w.]*?|true|false)\.([A-Za-z_]\w*)$"#).captures(name)?;
+    let method = m.get(2)?.as_str();
+    let literal = m[1].to_ascii_lowercase().replace('_', "");
+    let ty = match literal.as_bytes()[0] {
+        b'"' | b'@' => "string",
+        b'\'' => "char",
+        b't' | b'f' => "bool",
+        _ if re!(r"^(?:0x[0-9a-f]+?|0b[01]+|[0-9]+)(?:ul|lu)$").is_match(&literal) => "ulong",
+        _ if re!(r"^(?:0x[0-9a-f]+|0b[01]+|[0-9]+)l$").is_match(&literal) => "long",
+        _ if re!(r"^(?:0x[0-9a-f]+|0b[01]+|[0-9]+)u$").is_match(&literal) => "uint",
+        _ if re!(r"^(?:0x[0-9a-f]+|0b[01]+|[0-9]+)$").is_match(&literal) => "int",
+        _ if literal.ends_with('f') => "float",
+        _ if literal.ends_with('m') => "decimal",
+        _ => "double",
+    };
+    Some((ty, method))
 }
 
 fn count_fits(params: &[CsharpParameter], count: usize) -> bool {
