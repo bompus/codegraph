@@ -83,6 +83,18 @@ namespace App.Library
     }
 }
 `,
+  'src/App/Aliased.cs': `using PE = App.Library.PathExtensions;
+
+namespace App.Host
+{
+    public class Aliased
+    {
+        public string Slash(string path) => PE.NormalizePath(path, '/');
+
+        public string Plain(string path) => PE.NormalizePath(path);
+    }
+}
+`,
   'src/Library/StreamExtensions.cs': `using System.Collections.Generic;
 using System.IO;
 using System.Text;
@@ -195,6 +207,11 @@ describe('a C# call of an overloaded extension method', () => {
   it('counts the `this` parameter when called through its class or bare in it', () => {
     expect(overloads('App.Library::Rules::Static', 'PathExtensions.NormalizePath')).toEqual([[19, 22]]);
     expect(overloads('App.Library::PathExtensions::Joined', 'NormalizePath')).toEqual([[29, 15], [29, 22]]);
+  });
+
+  it('counts it through a using alias of the class too', () => {
+    expect(overloads('App.Host::Aliased::Slash', 'PE.NormalizePath')).toEqual([[7, 22]]);
+    expect(overloads('App.Host::Aliased::Plain', 'PE.NormalizePath')).toEqual([[9, 9]]);
   });
 
   it('links nothing when the overloads the arguments fit leave out the one picked', () => {

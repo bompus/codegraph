@@ -108,10 +108,13 @@ impl KernelResolver {
         }
         let Some(args) = self.call_arguments(r, &picked.name) else { return Ok(Some(picked)) };
         let owner = picked.qualified_name.rsplit_once("::").map_or("", |(o, _)| o.rsplit([':', '.']).next().unwrap_or(o));
-        let through_value = r
-            .reference_name
-            .rsplit_once('.')
-            .is_some_and(|(receiver, _)| receiver.rsplit('.').next() != Some(owner));
+        // The receiver is written before the name, unless it is the class itself, by name or through a `using` alias.
+        let through_value = match r.reference_name.rsplit_once('.') {
+            Some((receiver, _)) if receiver.rsplit('.').next() != Some(owner) => {
+                !self.csharp_alias_at(receiver, r).is_some_and(|alias| alias.rsplit('.').next() == Some(owner))
+            }
+            _ => false,
+        };
         let mut fitting = Vec::new();
         for n in overloads {
             let Some(CsharpSignature { params, .. }) = self.csharp_signature(&n, r) else { return Ok(Some(picked)) };
