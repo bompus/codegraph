@@ -239,6 +239,22 @@ describe('C++ calls', () => {
     }
   });
 
+  it("takes a string literal only for a pointer to its own character type, an array parameter included", async () => {
+    const pick = async (literal: string, ...overloads: string[]) => {
+      const cg = await indexed({ 'take.cc': lines(...overloads.map((p) => `void Take(${p}) {}`), `void Run() { Take(${literal}); }`) });
+      try {
+        return reached(cg, 'Run', 'calls').map((r) => overloads[Number(r.split(' ')[0]!.split(':')[1]) - 1]);
+      } finally {
+        cg.close();
+      }
+    };
+    expect(await pick('"x"', 'const char16_t* wide', 'const std::string& text')).toEqual(['const std::string& text']);
+    expect(await pick('u"x"', 'const char* narrow', 'const std::u16string& text')).toEqual(['const std::u16string& text']);
+    expect(await pick('u"x"', 'const std::u16string& text', 'const char16_t* wide')).toEqual(['const char16_t* wide']);
+    expect(await pick('"x"', 'const void* data', 'const char text[]')).toEqual(['const char text[]']);
+    expect(await pick('"x"', 'const std::string& text', 'const void* __restrict data')).toEqual(['const void* __restrict data']);
+  });
+
   it("takes a string literal for a `const char*` ahead of a `const void*`", async () => {
     const cg = await indexed({
       'take.cc': lines(

@@ -752,9 +752,17 @@ impl KernelResolver {
             let category = super::cpp_overloads::cpp_type_category(&super::cpp_overloads::cpp_parameter_type(param));
             if wide_arg != wide_param && re!(r"string|char|Char|format").is_match(param) {
                 score -= 2;
-            } else if n.language == "cpp" && category == CppTypeCategory::CString {
-                score += 5;
-            } else if n.language == "cpp" && re!(r"^\s*(?:const\s+void|void\s+const)\s*\*\s*(?:const\s*)?\w*\s*(?:=|$)").is_match(param) {
+            } else if n.language == "cpp" && (category == CppTypeCategory::CString || (category == CppTypeCategory::Char && param.contains('['))) {
+                // A pointer to the literal's own character type, or the array that decays to one.
+                let own = match re!(r#"^(u8|u|U|L)?R?""#).captures(arg).and_then(|c| c.get(1)).map_or("", |m| m.as_str()) {
+                    "u" => re!(r"\bchar16_t\b"),
+                    "U" => re!(r"\bchar32_t\b"),
+                    "L" => re!(r"\bwchar_t\b"),
+                    "u8" => re!(r"\bchar(?:8_t)?\b"),
+                    _ => re!(r"\b[cC]har\b"),
+                };
+                score += if own.is_match(param) { 5 } else { -3 };
+            } else if n.language == "cpp" && re!(r"^\s*(?:const\s+void|void\s+const)\s*\*[\s\w]*(?:=|$)").is_match(param) {
                 // After `const char*` itself, and ahead of a class it converts to (`std::string`).
                 score += 4;
             } else if n.language == "cpp" && matches!(category, CppTypeCategory::Pointer | CppTypeCategory::Number | CppTypeCategory::Bool | CppTypeCategory::Char) {
