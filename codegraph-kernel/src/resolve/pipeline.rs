@@ -123,21 +123,12 @@ impl KernelResolver {
             return Ok(Some(ResolveOutcome::unresolved()));
         }
         let owner = owners[0].clone();
-        let member_qn = format!("{}::{}", owner.qualified_name, member);
-        let methods: Vec<Arc<KNode>> = self
-            .nodes_by_qualified_name(&member_qn)?
-            .iter()
-            .filter(|n| {
-                n.language == "php" && n.kind == "method" && n.file_path == owner.file_path
-            })
-            .cloned()
-            .collect();
-        if methods.len() != 1 {
+        let Some(method) = self.php_own_method(&owner, member)? else {
             return Ok(Some(ResolveOutcome::unresolved()));
-        }
+        };
         let gated = self.gate_language(
             Some(KCand {
-                node: methods[0].clone(),
+                node: method,
                 confidence: 0.95,
                 resolved_by: "import",
             }),
@@ -232,17 +223,11 @@ impl KernelResolver {
         let target = match member {
             None => owner,
             Some(member) => {
-                let methods: Vec<Arc<KNode>> = self
-                    .nodes_by_qualified_name(&format!("{}::{member}", owner.qualified_name))?
-                    .iter()
-                    .filter(|n| n.language == "php" && n.kind == "method" && n.file_path == owner.file_path)
-                    .cloned()
-                    .collect();
                 // A method the class inherits is left to the arms that walk supertypes.
-                if methods.len() != 1 {
+                let Some(method) = self.php_own_method(&owner, &member)? else {
                     return Ok(None);
-                }
-                methods[0].clone()
+                };
+                method
             }
         };
         let cand = KCand { node: target, confidence: 0.95, resolved_by: "import" };
@@ -334,6 +319,13 @@ if super::lang_scope::is_dart_member_read(r) {
                     None => Ok(ResolveOutcome::unresolved()),
                 };
             }
+        }
+        // `(new Foo())->bar()`: a method of the class built there, or nothing.
+        if let Some(constructed) = self.match_php_new_receiver_call(r)? {
+            return match self.gate_language(constructed, r) {
+                Some(c) => self.finish_pre_framework(r, c),
+                None => Ok(ResolveOutcome::unresolved()),
+            };
         }
         // A PHP class written with a namespace in it answers ahead of the
         // prefilter, which would drop most of them (#2256).
@@ -725,8 +717,9 @@ if super::lang_scope::is_dart_member_read(r) {
             cand.node = value;
         }
         if r.reference_kind == "imports" {
-            if r.language == "python" && self.is_python_from_import_module(r.clone())
-                && !matches!(cand.node.kind.as_str(), "file" | "module") { return Ok(None); }
+            // The module an import statement names is a module, never a symbol.
+            if r.language == "python" && !matches!(cand.node.kind.as_str(), "file" | "module")
+                && self.is_python_import_module(r.clone()) { return Ok(None); }
             if cand.node.kind == "import" { return Ok(None); }
             if is_js_family(&r.language) {
                 let mapping = self.import_mappings(&r.file_path)?.iter().find(|m| m.local_name == r.reference_name).cloned();

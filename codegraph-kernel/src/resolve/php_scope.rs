@@ -30,10 +30,12 @@ pub(super) fn collect_php_file_scope(text: &str) -> PhpFileScope {
         .unwrap_or(text.len());
     let mut uses = HashMap::new();
     // `use A\B [as C], D\E;` and the grouped `use A\{B, C as D};`.
-    for m in re!(r"(?m)^\s*use\s+(?:function\s+|const\s+)?([A-Za-z0-9_\\\s,{}]+?)\s*;")
-        .captures_iter(&text[..header_end])
-    {
+    // `use function` and `use const` name no class.
+    for m in re!(r"(?m)^\s*use\s+([A-Za-z0-9_\\\s,{}]+?)\s*;").captures_iter(&text[..header_end]) {
         let body = &m[1];
+        if re!(r"(?i)^(?:function|const)\s").is_match(body) {
+            continue;
+        }
         let (prefix, items) = match (body.find('{'), body.rfind('}')) {
             (Some(open), Some(close)) if open < close => (body[..open].trim(), &body[open + 1..close]),
             _ => ("", body),
@@ -94,6 +96,100 @@ pub(super) struct PhpAnonymousClass {
     parent: Option<String>,
     /// The methods its body declares, lowercased.
     own: HashSet<String>,
+}
+
+/// The index of the `)` closing the `(` that starts `text`, quoted strings
+/// skipped.
+fn php_closing_paren(text: &str) -> Option<usize> {
+    let mut depth = 0i32;
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for (i, c) in text.char_indices() {
+        if let Some(q) = quote {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == q {
+                quote = None;
+            }
+            continue;
+        }
+        match c {
+            '"' | '\'' => quote = Some(c),
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// `text` with each PHP comment outside a string as one space.
+fn php_without_comments(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut quote: Option<char> = None;
+    let mut chars = text.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        let rest = &text[i..];
+        if let Some(q) = quote {
+            out.push(c);
+            if c == '\\' {
+                out.extend(chars.next().map(|(_, escaped)| escaped));
+            } else if c == q {
+                quote = None;
+            }
+            continue;
+        }
+        let end = if rest.starts_with("/*") {
+            rest.find("*/").map_or(rest.len(), |at| at + 2)
+        } else if rest.starts_with("//") || (c == '#' && !rest.starts_with("#[")) {
+            rest.find('\n').unwrap_or(rest.len())
+        } else {
+            quote = matches!(c, '"' | '\'').then_some(c);
+            out.push(c);
+            continue;
+        };
+        while chars.peek().is_some_and(|&(at, _)| at < i + end) {
+            chars.next();
+        }
+        out.push(' ');
+    }
+    out
+}
+
+/// `(new Foo(…)).bar` or PHP 8.4's `new Foo(…).bar`, the way the extractor
+/// records a call on a new object: the class as written and the method. None
+/// for any other shape, such as a call further down a chain, or an anonymous
+/// class.
+fn php_new_receiver_shape(name: &str) -> Option<(String, String)> {
+    if !re!(r"(?i)^(?:\(\s*)?new\b").is_match(name) {
+        return None;
+    }
+    let name = php_without_comments(name);
+    let (built, method) = name.rsplit_once('.')?;
+    if !re!(r"^\w+$").is_match(method) {
+        return None;
+    }
+    let wrapped = built.starts_with('(');
+    let inner = if wrapped {
+        (php_closing_paren(built)? == built.len() - 1).then(|| &built[1..built.len() - 1])?
+    } else {
+        built
+    };
+    let head = re!(r"(?i)^\s*new\s+(\\?[A-Za-z_]\w*(?:\\[A-Za-z_]\w*)*)\s*").captures(inner)?;
+    if head[1].eq_ignore_ascii_case("class") {
+        return None;
+    }
+    // Past the class name, only its argument list: `(new Foo($a) . 'x')` builds nothing to call.
+    let args = inner[head[0].len()..].trim_end();
+    let only_args = (wrapped && args.is_empty()) || (args.starts_with('(') && php_closing_paren(args) == Some(args.len() - 1));
+    only_args.then(|| (head[1].to_string(), method.to_string()))
 }
 
 /// A method a Vue Options API component declares for itself
@@ -185,16 +281,7 @@ impl KernelResolver {
             }
             return Ok(PhpScope::Out);
         }
-        let mut enclosing: Option<Arc<KNode>> = None;
-        for n in self.nodes_in_file(&r.file_path)?.iter() {
-            if is_php_type_kind(&n.kind)
-                && n.start_line <= r.line
-                && n.end_line >= r.line
-                && enclosing.as_ref().is_none_or(|e| n.start_line > e.start_line)
-            {
-                enclosing = Some(n.clone());
-            }
-        }
+        let enclosing = self.php_enclosing_type(r)?;
         // Inside a trait, `$this` is whichever class uses it.
         let Some(enclosing) = enclosing.filter(|e| e.kind != "trait") else { return Ok(PhpScope::Bound) };
         let start = match via {
@@ -221,6 +308,107 @@ impl KernelResolver {
             return Ok(PhpScope::UnseenAncestor);
         }
         Ok(PhpScope::Out)
+    }
+
+    /// `(new SettingClient())->getSet(1)`: the method of the class the written
+    /// name means where the call is written, or of the class around the call
+    /// for `new self` / `new static`, its own or one it inherits. `Some(None)`
+    /// when that class has none or is from outside the project; `None` for any
+    /// other shape, and for those keywords inside an anonymous class.
+    pub(super) fn match_php_new_receiver_call(&mut self, r: &ResolveRefIn) -> Res<Option<Option<KCand>>> {
+        if r.language != "php" || r.reference_kind != "calls" {
+            return Ok(None);
+        }
+        let Some((written, method)) = php_new_receiver_shape(&r.reference_name) else { return Ok(None) };
+        let qn = if matches!(written.to_ascii_lowercase().as_str(), "self" | "static" | "parent") {
+            if self.php_anonymous_class_at(r)?.is_some() {
+                return Ok(None);
+            }
+            // Inside a trait, they are whichever class uses it.
+            let Some(enclosing) = self.php_enclosing_type(r)?.filter(|e| e.kind == "class") else { return Ok(Some(None)) };
+            if written.eq_ignore_ascii_case("parent") {
+                // The class it extends, past the traits it uses.
+                let mut parent = None;
+                for qn in self.php_supertype_qns(&enclosing)?.iter() {
+                    let qn = self.php_declared_case(qn.clone())?;
+                    if self.nodes_by_qualified_name(&qn)?.iter().any(|d| d.language == "php" && d.kind == "class") {
+                        parent = Some(qn);
+                        break;
+                    }
+                }
+                let Some(parent) = parent else { return Ok(Some(None)) };
+                parent
+            } else {
+                enclosing.qualified_name.clone()
+            }
+        } else {
+            self.php_written_type_qn(&written, &r.file_path)?
+        };
+        let found = self.php_type_method(&qn, &method)?.flatten();
+        Ok(Some(found.map(|node| KCand { node, confidence: 0.9, resolved_by: "instance-method" })))
+    }
+
+    /// The innermost named PHP type whose lines hold the reference.
+    fn php_enclosing_type(&mut self, r: &ResolveRefIn) -> Res<Option<Arc<KNode>>> {
+        let nodes = self.nodes_in_file(&r.file_path)?;
+        let holds = |n: &&Arc<KNode>| is_php_type_kind(&n.kind) && n.start_line <= r.line && n.end_line >= r.line;
+        Ok(nodes.iter().filter(holds).max_by_key(|n| n.start_line).cloned())
+    }
+
+    /// The project's declarations of the class a PHP file's `use` gives the
+    /// short name `name`: empty for a class from outside the project. None
+    /// when no `use` does, or it names a Laravel facade, whose name what it
+    /// hands out shares (`$validator = Validator::make(…)`).
+    pub(super) fn php_imported_class(&mut self, name: &str, file: &str) -> Res<Option<Vec<Arc<KNode>>>> {
+        let Some(source) = self.read_file(file) else { return Ok(None) };
+        let Some(fqn) = source.php_file_scope().uses.get(&name.to_lowercase()).cloned() else { return Ok(None) };
+        let qn = self.php_type_qn(&format!("\\{fqn}"), file);
+        // PHP reads a class name without regard to case.
+        let short = qn.rsplit("::").next().unwrap_or(&qn).to_lowercase();
+        let nodes: Vec<Arc<KNode>> = self
+            .nodes_by_lower_name(&short)?
+            .iter()
+            .filter(|n| n.language == "php" && is_php_type_kind(&n.kind) && n.qualified_name.eq_ignore_ascii_case(&qn))
+            .cloned()
+            .collect();
+        for node in nodes.iter().filter(|n| n.kind == "class") {
+            if self.php_supertype_qns(node)?.iter().any(|qn| qn.ends_with("::Facade")) {
+                return Ok(None);
+            }
+        }
+        Ok(Some(nodes))
+    }
+
+    /// The qualified names of every PHP type the project declares by a short
+    /// name, in any letter case.
+    pub(super) fn php_types_of_name(&mut self, name: &str) -> Res<Vec<String>> {
+        let named = self.nodes_by_lower_name(&name.to_lowercase())?;
+        Ok(named.iter().filter(|n| n.language == "php" && is_php_type_kind(&n.kind)).map(|n| n.qualified_name.clone()).collect())
+    }
+
+    /// Whether a PHP class declares `method` itself or takes it from a trait it
+    /// uses, directly or through another trait, rather than from a parent.
+    pub(super) fn php_declares_or_uses(&mut self, cls: &KNode, method: &KNode) -> Res<bool> {
+        let owner = method.qualified_name.rsplit_once("::").map_or("", |(owner, _)| owner);
+        if owner == cls.qualified_name {
+            return Ok(true);
+        }
+        let mut queue: Vec<String> = self.php_supertype_qns(cls)?.as_ref().clone();
+        let mut seen: HashSet<String> = HashSet::new();
+        while let Some(qn) = queue.pop() {
+            let traits: Vec<Arc<KNode>> =
+                self.nodes_by_qualified_name(&qn)?.iter().filter(|n| n.language == "php" && n.kind == "trait").cloned().collect();
+            if traits.is_empty() || !seen.insert(qn.clone()) {
+                continue;
+            }
+            if qn == owner {
+                return Ok(true);
+            }
+            for used in &traits {
+                queue.extend(self.php_supertype_qns(used)?.iter().cloned());
+            }
+        }
+        Ok(false)
     }
 
     /// The PHP anonymous class whose body holds the reference, the innermost;
@@ -290,6 +478,11 @@ impl KernelResolver {
     /// reads a type name without regard to case.
     fn php_written_type_qn(&mut self, name: &str, file: &str) -> Res<String> {
         let qn = self.php_type_qn(name, file);
+        self.php_declared_case(qn)
+    }
+
+    /// A type's qualified name as the project declares it, given in any letter case.
+    fn php_declared_case(&mut self, qn: String) -> Res<String> {
         let short = qn.rsplit("::").next().unwrap_or(&qn).to_lowercase();
         let declared = self.nodes_by_lower_name(&short)?;
         let declared = declared.iter().find(|n| n.language == "php" && is_php_type_kind(&n.kind) && n.qualified_name.eq_ignore_ascii_case(&qn));
@@ -318,7 +511,7 @@ impl KernelResolver {
                 return Ok(Some(None));
             }
             for qn in &anonymous.traits {
-                match self.php_type_method_any_case(qn, name)? {
+                match self.php_type_method(qn, name)? {
                     Some(Some(method)) => from_traits.push(method),
                     Some(None) => {}
                     None => seen_all = false,
@@ -334,7 +527,7 @@ impl KernelResolver {
             }
         }
         let Some(parent) = &anonymous.parent else { return Ok(seen_all.then_some(None)) };
-        match self.php_type_method_any_case(parent, name)? {
+        match self.php_type_method(parent, name)? {
             Some(Some(method)) => hit(method),
             // A parent the project declares, through ancestors it declares too, lacks it.
             Some(None) if !self.php_ancestry(vec![parent.clone()])?.1 => Ok(Some(None)),
@@ -520,13 +713,17 @@ impl KernelResolver {
         Ok(qns)
     }
 
-    /// The method `name` a PHP type declares itself, in its own file.
+    /// The method `name` a PHP type declares itself, in its own file. PHP finds
+    /// a method without regard to letter case.
     pub(super) fn php_own_method(&mut self, cls: &KNode, name: &str) -> Res<Option<Arc<KNode>>> {
-        let owner = format!("{}::{name}", cls.qualified_name);
         Ok(self
             .nodes_in_file(&cls.file_path)?
             .iter()
-            .find(|n| n.kind == "method" && n.name == name && n.qualified_name == owner)
+            .find(|n| {
+                n.kind == "method"
+                    && n.name.eq_ignore_ascii_case(name)
+                    && n.qualified_name.rsplit_once("::").is_some_and(|(owner, _)| owner == cls.qualified_name)
+            })
             .cloned())
     }
 
@@ -592,29 +789,6 @@ impl KernelResolver {
         Ok(found)
     }
 
-    /// `php_type_method`, for a method written in another letter case too: PHP
-    /// finds a method without regard to it.
-    fn php_type_method_any_case(&mut self, qn: &str, name: &str) -> Res<Option<Option<Arc<KNode>>>> {
-        let exact = self.php_type_method(qn, name)?;
-        if !matches!(exact, Some(None)) {
-            return Ok(exact);
-        }
-        let mut declared: Vec<String> = self
-            .nodes_by_lower_name(&name.to_lowercase())?
-            .iter()
-            .filter(|n| n.language == "php" && n.kind == "method" && n.name != name)
-            .map(|n| n.name.clone())
-            .collect();
-        declared.sort();
-        declared.dedup();
-        for spelling in declared {
-            if let Some(Some(method)) = self.php_type_method(qn, &spelling)? {
-                return Ok(Some(Some(method)));
-            }
-        }
-        Ok(exact)
-    }
-
     /// Whether the PHP file names `cls` by its short name: its own namespace or
     /// a `use` that imports it. A variable named after a class the file can't
     /// name is named after a word.
@@ -627,7 +801,8 @@ impl KernelResolver {
         } else {
             format!("{}\\{}", scope.namespace, cls.name).to_ascii_lowercase()
         };
-        if fqn == short {
+        // An import of the short name hides the namespace's own class.
+        if fqn == short && scope.uses.get(&cls.name.to_lowercase()).is_none_or(|used| used.eq_ignore_ascii_case(&fqn)) {
             return Ok(true);
         }
         Ok(scope.uses.values().any(|used| used.to_ascii_lowercase() == fqn))
@@ -674,7 +849,8 @@ impl KernelResolver {
     }
 
     /// Eloquent's static methods that hand back a model of the class they are
-    /// called on: `$post = PostStringPrimaryKey::query()->create([…])`.
+    /// called on: `$post = PostStringPrimaryKey::query()->create([…])`, through
+    /// Laravel's `tap(…)`, which hands back what it is given.
     pub(super) fn php_model_factory_local_type(&mut self, receiver: &str, r: &ResolveRefIn) -> Res<Option<String>> {
         if !re!(r"^\w+$").is_match(receiver) {
             return Ok(None);
@@ -684,7 +860,7 @@ impl KernelResolver {
         let to = ((r.line - 1).max(0) as usize).min(lines.len());
         let variable = format!("${receiver}");
         let pattern = Self::cached_regex(
-            r"^\s*(?:(?:\$\w+\s*=\s*)*)(\\?[A-Z][\w\\]*)::(?:query\(\)\s*->\s*)?(?:create|forceCreate|firstOrCreate|firstOrNew|updateOrCreate|find|findOrFail)\s*\(",
+            r"^\s*(?:(?:\$\w+\s*=\s*)*)(?:tap\s*\(\s*)?(\\?[A-Z][\w\\]*)::(?:query\(\)\s*->\s*)?(?:create|createQuietly|forceCreate|forceCreateQuietly|createOrFirst|firstOrCreate|firstOrNew|updateOrCreate|incrementOrCreate|find|findOrFail|findOrNew|findSole|firstOrFail|sole)\s*\(",
         )?;
         for i in (from..=to).rev() {
             let Some(line) = lines.get(i) else { continue };
