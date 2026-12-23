@@ -27,6 +27,14 @@ fn java_type_kind(kind: &str) -> bool {
     )
 }
 
+/// javac's last step in looking a simple type name up: the on-demand imports.
+const ON_DEMAND: u8 = 3;
+
+/// A Java type's fully qualified name, `com.x.b.Util` for `com.x.b::Util`.
+pub(super) fn java_type_fqn(n: &KNode) -> String {
+    n.qualified_name.replace("::", ".")
+}
+
 impl KernelResolver {
     /// `javaTypeName`: a Java type as written (`Foo`, `java.util.List<Foo>`,
     /// `Map.Entry<K, V>`, `play.api.mvc.BodyParser<B>`, `Foo[]`), type
@@ -342,11 +350,18 @@ impl KernelResolver {
         let pins: Vec<String> = if !pkg.is_empty() {
             vec![format!("{pkg}.{outer}")]
         } else {
-            self.import_mappings(file_path)?
+            let mut pins: Vec<String> = self
+                .import_mappings(file_path)?
                 .iter()
                 .filter(|i| i.local_name == outer)
                 .map(|i| i.source.clone())
-                .collect()
+                .collect();
+            // A class the file's own package or an on-demand import supplies,
+            // which the import mappings don't list (#3291).
+            if pins.is_empty() {
+                pins.extend(self.java_class_in_scope(outer, file_path)?.flatten().map(|n| java_type_fqn(&n)));
+            }
+            pins
         };
         if pins.is_empty() {
             let mut nameable = false;
@@ -398,6 +413,75 @@ impl KernelResolver {
             name,
             decl: Some(decl),
         }))
+    }
+
+    /// The project's Java class a simple type name means in `file_path`, the way
+    /// javac looks it up: a top-level type the file declares, a single-type
+    /// import, the file's own package, then the packages its on-demand (`.*`)
+    /// imports name (#2976, #3291). `Some(None)` when two on-demand packages
+    /// each supply one, which javac rejects as ambiguous. None when this
+    /// decides nothing: no project class of the name is in reach that way, a
+    /// nested type has the name (`language_type_visible` judges those), or one
+    /// step holds two classes of one fully qualified name (copies in two
+    /// modules).
+    pub(super) fn java_class_in_scope(&mut self, name: &str, file_path: &str) -> Res<Option<Option<Arc<KNode>>>> {
+        let here = self.language_file_scope(file_path, "java")?;
+        // The candidates of the first step that has any, with their packages.
+        let mut best = ON_DEMAND + 1;
+        let mut found: Vec<(String, Arc<KNode>)> = Vec::new();
+        for n in self.nodes_by_name(name)?.iter() {
+            if n.language != "java" || !super::language_type_scope::visible_type(&n.kind) {
+                continue;
+            }
+            let package = self.language_file_scope(&n.file_path, "java")?.package.clone();
+            let top_level = if package.is_empty() { name.to_string() } else { format!("{package}::{name}") };
+            if n.qualified_name != top_level {
+                return Ok(None);
+            }
+            let step = match () {
+                _ if n.file_path == file_path => 0,
+                _ if here.imports.contains(&java_type_fqn(n)) => 1,
+                _ if package == here.package => 2,
+                _ if here.demand.contains(&package) => ON_DEMAND,
+                _ => continue,
+            };
+            if step < best {
+                best = step;
+                found.clear();
+            }
+            if step == best {
+                found.push((package, n.clone()));
+            }
+        }
+        Ok(match found.as_slice() {
+            [(_, only)] => Some(Some(only.clone())),
+            [(first, _), rest @ ..] if best == ON_DEMAND && rest.iter().any(|(package, _)| package != first) => Some(None),
+            _ => None,
+        })
+    }
+
+    /// The Java class a call's receiver names: a simple name as
+    /// `java_class_in_scope` finds it, or one written with its package,
+    /// `com.x.b.Util` or `com.x.c.Outer.Inner` (#3290), whose package is the
+    /// lowercase segments before the first capitalized one.
+    pub(super) fn java_receiver_class(&mut self, written: &str, r: &ResolveRefIn) -> Res<Option<Option<Arc<KNode>>>> {
+        if re!(r"^[A-Z][\w$]*$").is_match(written) {
+            return self.java_class_in_scope(written, &r.file_path);
+        }
+        let Some(m) = re!(r"^([a-z_]\w*(?:\.[a-z_]\w*)*)\.([A-Z][\w$]*(?:\.[A-Z][\w$]*)*)$").captures(written) else {
+            return Ok(None);
+        };
+        let types = self.nodes_by_qualified_name(&format!("{}::{}", &m[1], m[2].replace('.', "::")))?;
+        let mut types = types.iter().filter(|n| n.language == "java" && super::language_type_scope::visible_type(&n.kind));
+        let first = types.next().cloned();
+        Ok(first.filter(|_| types.next().is_none()).map(Some))
+    }
+
+    /// A call on a Java class named at the call: the method it declares or inherits.
+    pub(super) fn java_class_member_call(&mut self, class: Arc<KNode>, method: &str, r: &ResolveRefIn) -> Res<Option<KCand>> {
+        let package = self.language_file_scope(&class.file_path, "java")?.package.clone();
+        let name = class.qualified_name.strip_prefix(&format!("{package}::")).unwrap_or(&class.qualified_name).to_string();
+        self.resolve_on_java_type(&JavaTypeRef { name, decl: Some(class) }, method, r)
     }
 
     /// isUndeclaredTypeName (name-matcher.ts): a capitalized name no project

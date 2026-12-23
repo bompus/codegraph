@@ -1169,6 +1169,20 @@ if inferred.is_none() && r.language == "dart" {
             }
         }
 
+        if r.language == "java" && dotted {
+            // A name two on-demand imports both supply is ambiguous, which
+            // javac rejects, so no class's method is meant.
+            match self.java_receiver_class(&object_or_class, r)? {
+                Some(None) => return Ok(None),
+                Some(Some(class)) => {
+                    if let Some(hit) = self.java_class_member_call(class, &method_name, r)? {
+                        return Ok(Some(hit));
+                    }
+                }
+                None => {}
+            }
+        }
+
         // Strategy 1 — under requireReceiverEvidence the first candidate
         // passing the binding filter returns matchBoundTypeMember(receiver).
         let owners = self.cpp_translation_unit_owners(self.nodes_by_name(&object_or_class)?.iter().cloned().collect(), r)?;
@@ -3039,7 +3053,8 @@ impl KernelResolver {
                 let path = fqn.replace('.', "/");
                 chosen = twins
                     .iter()
-                    .find(|n| n.file_path.strip_suffix(".java").unwrap_or(&n.file_path).ends_with(&format!("/{path}")))
+                    .find(|n| n.language == "java" && super::java_receiver_type::java_type_fqn(n) == fqn)
+                    .or_else(|| twins.iter().find(|n| n.file_path.strip_suffix(".java").unwrap_or(&n.file_path).ends_with(&format!("/{path}"))))
                     .cloned();
             } else {
                 let own_dir = dir_of(&r.file_path);
