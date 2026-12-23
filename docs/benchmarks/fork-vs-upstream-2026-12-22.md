@@ -1,6 +1,6 @@
 # Fork against upstream on Node, 2026-12-22
 
-Current fork against current upstream: full index, one-file sync and the MCP server. It supersedes [fork-vs-upstream-2026-11-01.md](fork-vs-upstream-2026-11-01.md). It was run because one-file sync on discourse had become about 1.5 times as slow as upstream in later fork builds; [#625](https://github.com/bompus/codegraph/pull/625) fixed the cause, and this run includes it.
+Current fork against current upstream: full index and one-file sync. It supersedes the index and sync results in [fork-vs-upstream-2026-11-01.md](fork-vs-upstream-2026-11-01.md); that page's MCP server results were not re-run. It was run because one-file sync on discourse had become about 1.5 times as slow as upstream in later fork builds; [#625](https://github.com/bompus/codegraph/pull/625) fixed the cause, and this run includes it.
 
 - Upstream: `6b9839fe` (`upstream/main` on 2026-12-22).
 - Fork: `83b03569` (`fork/consolidated` with #625).
@@ -62,11 +62,13 @@ Every run of a build made the same graph.
 
 On pretix, upstream has 2,922 more JavaScript methods and 557 more JavaScript classes, with the calls that reach them. On discourse it has 4,125 more JavaScript functions and about 36,000 more edges, mostly calls matched by name and function references. How many of those extra links are right was not graded. On supabase it has 11,886 more JavaScript nodes, which the fork's 21,158 Markdown nodes hide in the total. The fork's extra nodes on gin, Alamofire and n8n are Markdown.
 
-MCP_SECTION
+## MCP server: not re-run
+
+This campaign also planned nine MCP server runs and eight watcher runs on n8n. None was completed: they waited behind other benchmarks on the shared host until the campaign's time limit. Two attempts at the first run were rejected for disk stalls while the server read its index, and their results are not used. The latest MCP and watcher figures are therefore still those in [fork-vs-upstream-2026-11-01.md](fork-vs-upstream-2026-11-01.md), for fork `8313e9a0` and upstream `cd04b21a`. They do not describe the two builds on this page: since then the fork's `codegraph_explore` has changed to answer with a compact map by default ([#615](https://github.com/bompus/codegraph/pull/615)).
 
 ## Reproduce
 
-The runner is [`hyperfine-index-sync.sh`](../../scripts/benchmarks/runtime/hyperfine-index-sync.sh), run once per corpus and pass; [`hyperfine-chart.mjs`](../../scripts/benchmarks/runtime/hyperfine-chart.mjs) checks the run counts and draws the README chart; [`mcp-bench.mjs`](../../scripts/benchmarks/runtime/mcp-bench.mjs) measures the server. Combine the JSON of both passes into one directory, then:
+The runner is [`hyperfine-index-sync.sh`](../../scripts/benchmarks/runtime/hyperfine-index-sync.sh), run once per corpus and pass; [`hyperfine-chart.mjs`](../../scripts/benchmarks/runtime/hyperfine-chart.mjs) checks the run counts and draws the README chart. Combine the JSON of both passes into one directory, then:
 
 ```bash
 node scripts/benchmarks/runtime/hyperfine-chart.mjs <combined-dir> --node 24.24.0 \
@@ -82,6 +84,6 @@ node scripts/benchmarks/runtime/hyperfine-chart.mjs <combined-dir> --node 24.24.
 | CPython | `1e8ff18a` | `Lib/__future__.py` |
 | discourse | `ae5ba2c4` | `config/boot.rb` |
 | supabase | `36371de1` | `apps/studio/lib/base64url.ts` |
-| n8n | `7cc0450a` | `packages/cli/src/abstract-server.ts`; MCP: `packages/@n8n/agents/src/index.ts` |
+| n8n | `7cc0450a` | `packages/cli/src/abstract-server.ts` |
 
 Every corpus and pass was one hold of the host's benchmark lock, with a 10-second check before it (at most 4 busy cores on average, 8 GiB free, limits on memory and I/O stalls) and a monitor for the whole unit. Two of the 14 index and sync units were rejected and repeated: CPython in pass 1, because other work averaged 5.08 busy cores, and supabase in pass 2, for a disk stall on the host. Two more were refused by the check before they started and ran later. No rejected result is in the tables.
