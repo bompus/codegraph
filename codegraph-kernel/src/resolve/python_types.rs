@@ -388,6 +388,14 @@ impl KernelResolver {
         awaited: bool,
     ) -> Res<Answer> {
         read.insert(factory.file_path.clone());
+        // The first `@overload` stub speaks for the function, unless the return
+        // type declared below the stubs leaves out what that stub returns.
+        let returned = |n: &KNode| n.signature.as_deref().and_then(|s| s.rsplit_once(") -> ")).map(|(_, ty)| ty.trim().to_string());
+        let implementation = self.python_implementation(factory.clone(), site)?;
+        let factory = match (returned(factory), returned(&implementation)) {
+            (Some(stub), Some(whole)) if !whole.contains(&stub) => &implementation,
+            _ => factory,
+        };
         let fs = site.clone().at(factory);
         let Some(file) = self.read_file(&factory.file_path) else {
             return Ok(Answer::Unknown);
@@ -616,6 +624,7 @@ impl KernelResolver {
         };
         let mut read = HashSet::new();
         let mut strict_local = false;
+        let mut bound_local = false;
         let answer = if let Some(callee) = receiver.strip_suffix("()") {
             if !simple_name(callee) {
                 return Ok(result);
@@ -667,16 +676,18 @@ impl KernelResolver {
             // settle only through the strict scope evidence read; a name it
             // cannot type, or whose evidence contests, stays refused rather
             // than name-guessed. A `self`/`cls` receiver or a builtin type
-            // name keeps the ordinary paths.
+            // name keeps the ordinary paths. Any other method name is settled
+            // here when that read gives the local one class (#3038, #3240), and
+            // left to the ordinary paths when it can't.
             if !re!(r"^[A-Za-z_]\w*$").is_match(receiver)
-                || !PYTHON_BUILT_IN_METHODS.contains(method)
                 || PYTHON_BUILT_IN_TYPES.contains(receiver)
                 || receiver == "self"
                 || receiver == "cls"
             {
                 return Ok(result);
             }
-            strict_local = true;
+            strict_local = PYTHON_BUILT_IN_METHODS.contains(method);
+            bound_local = !strict_local;
             // A receiver that names a class declared here is a static-style
             // call (`File.write(f, "x")`), which the ordinary paths resolve;
             // the strict read is for a local or a parameter.
@@ -691,7 +702,7 @@ impl KernelResolver {
             // A binding a branch, loop or `try` may not run leaves no single
             // value in effect; claim it and link nothing.
             if self.python_conditional_bindings(receiver, r)? {
-                result.claimed = true;
+                result.claimed = strict_local;
                 return Ok(result);
             }
             // A lambda body reads its captured cell when invoked, and a name
@@ -699,7 +710,7 @@ impl KernelResolver {
             // unresolved there, as the fork's receiver-scope rules hold.
             let future = self.receiver_binding(receiver, r)?.is_some_and(|b| b.line > r.line);
             if future && self.python_in_lambda_body(r)? {
-                result.claimed = true;
+                result.claimed = strict_local;
                 return Ok(result);
             }
             // `None` is upstream's `undefined`: no enclosing def binds the
@@ -707,6 +718,9 @@ impl KernelResolver {
             let Some(answer) = self.python_local_class(receiver, r, &mut read)? else {
                 return Ok(result);
             };
+            if bound_local && matches!(answer, Answer::Unknown | Answer::Absent) {
+                return Ok(result);
+            }
             result.claimed = true;
             answer
         };
@@ -740,6 +754,11 @@ impl KernelResolver {
                 };
                 if let Some(one) = one.filter(|n| !self.is_python_property(n)) {
                     result.target_node_id = Some(one.id.clone());
+                }
+                // The ordinary paths know a base this read can't follow, and
+                // which of several inherited methods comes first.
+                if bound_local && result.target_node_id.is_none() {
+                    return Ok(PythonAttributeResult { claimed: false, target_node_id: None, type_from: Vec::new() });
                 }
             }
             _ => {}
@@ -905,6 +924,15 @@ impl KernelResolver {
             evidence.push(ev);
         }
         for b in &bindings {
+            if let PyBinding::With { value, is_async, line } = b {
+                let entered = self.python_entered_answer(value, *is_async, r, read)?;
+                if matches!(entered, Answer::Unknown) {
+                    return Ok(Some(Answer::Unknown));
+                }
+                lines.push((evidence.len(), *line, true));
+                evidence.push(entered);
+                continue;
+            }
             let PyBinding::Assign { ty, value, line } = b else {
                 return Ok(Some(Answer::Unknown));
             };
@@ -1032,6 +1060,27 @@ impl KernelResolver {
         Ok(Some(agree(evidence)))
     }
 
+    /// What `with value as name` gives `name`: what the class's `__enter__`
+    /// (`__aenter__`) returns, which is the instance unless the project's own
+    /// method, the class's or a base's, returns anything but `self` (`with
+    /// Pool() as conn` hands out a connection). A `with` on anything but a
+    /// project class says nothing.
+    fn python_entered_answer(&mut self, value: &str, is_async: bool, r: &ResolveRefIn, read: &mut HashSet<String>) -> Res<Answer> {
+        let Answer::Class(class) = self.python_value_text_answer(value, r, read, 0)? else { return Ok(Answer::Unknown) };
+        let enter = if is_async { "__aenter__" } else { "__enter__" };
+        let members = self.python_strict_members(&class, enter, r, &mut HashSet::new())?;
+        for method in &members {
+            let Some(file) = self.read_file(&method.file_path) else { return Ok(Answer::Unknown) };
+            let from = (method.start_line - 1).max(0) as usize;
+            let body = file.get(from..(method.end_line.max(0) as usize).min(file.len())).unwrap_or_default();
+            let mut returns = body.iter().filter_map(|l| re!(r"(?:^|[:;])\s*return\b(.*)$").captures(&python_blank_strings(l)).map(|m| m[1].trim().to_string())).peekable();
+            if returns.peek().is_none() || !returns.all(|value| value == "self") {
+                return Ok(Answer::Unknown);
+            }
+        }
+        Ok(Answer::Class(class))
+    }
+
     /// pythonFindMethod's member walk for the strict local path: `member` on
     /// `cls` itself, else on a base the class's file declares — resolved
     /// through that file's imports (`python_bases`), never through the
@@ -1089,7 +1138,8 @@ impl KernelResolver {
             t = cap[1].trim().trim_matches(['\'', '"']).trim().to_string();
         }
         let head = t.split('[').next().unwrap_or("").trim().trim_start_matches("typing.");
-        if PYTHON_RUNTIME_TYPES.contains(head) {
+        // A project class can share a container's name (`Counter`, `Sequence`).
+        if PYTHON_RUNTIME_TYPES.contains(head) && self.python_ref_class(head, site)?.is_none() {
             return Ok(Answer::Runtime);
         }
         if t.contains('[') || !re!(r"^[A-Za-z_][\w.]*$").is_match(&t) || head == "Any" {
@@ -1133,7 +1183,7 @@ impl KernelResolver {
         }
         if let Some(cap) = re!(r"^([A-Za-z_][\w.]*) ?\(\)$").captures(&shape) {
             let callee = cap[1].to_string();
-            if PYTHON_RUNTIME_TYPES.contains(callee.as_str()) {
+            if PYTHON_RUNTIME_TYPES.contains(callee.as_str()) && self.python_ref_class(&callee, site)?.is_none() {
                 return Ok(if awaited { Answer::Unknown } else { Answer::Runtime });
             }
             if callee
