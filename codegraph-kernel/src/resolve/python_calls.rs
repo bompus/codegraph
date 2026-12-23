@@ -1,4 +1,5 @@
-//! What a Python call by name runs: the def below `typing.overload` stubs.
+//! What a Python name means at a call: the def that runs below
+//! `typing.overload` stubs, or a builtin.
 
 use super::iteration::{descendant_for_position, named_children};
 use super::*;
@@ -73,5 +74,27 @@ impl KernelResolver {
                 },
             }
         }))
+    }
+
+    /// Whether a builtin's name can only mean the builtin (#3232): written
+    /// bare, in a file that defines nothing of the name, imports nothing under
+    /// it and star-imports no module that might export it.
+    pub(super) fn python_unbound_builtin(&mut self, r: &ResolveRefIn) -> Res<bool> {
+        if !PYTHON_BUILTIN_NAMES.contains(r.reference_name.as_str()) {
+            return Ok(false);
+        }
+        let Some(file) = self.read_file(&r.file_path) else { return Ok(false) };
+        let Some(line) = file.line((r.line - 1).max(0) as usize) else { return Ok(false) };
+        let at = super::names::js_unit_to_byte(line, r.column.max(0) as usize);
+        if !line[at..].starts_with(&r.reference_name) || line[..at].trim_end().ends_with('.') {
+            return Ok(false);
+        }
+        let star = file
+            .lines_containing("*")
+            .iter()
+            .any(|i| file.line(*i as usize).is_some_and(|l| re!(r"^[ \t]*from[ \t]+[\w.]+[ \t]+import[ \t(]*\*").is_match(l)));
+        Ok(!star
+            && !self.nodes_in_file(&r.file_path)?.iter().any(|n| n.name == r.reference_name)
+            && !self.import_mappings(&r.file_path)?.iter().any(|m| m.local_name == r.reference_name))
     }
 }
