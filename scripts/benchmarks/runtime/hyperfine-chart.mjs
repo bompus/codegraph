@@ -139,10 +139,9 @@ for (const corpus of corpora) {
 
 const fmt = (n, digits = 2) => n.toFixed(digits);
 const pct = (n) => `${(Math.abs(n) * 100).toFixed(0)}%`;
-function verdict(displayRatio, a, b, higherIsBetter = false) {
-  // displayRatio is candidate/base for index and base/candidate for sync. The
-  // qualification gap is always the elapsed-time ratio fork/base.
-  const elapsedRatio = higherIsBetter ? 1 / displayRatio : displayRatio;
+// One rule for the table and the chart: the elapsed-time gap, candidate against base.
+function verdict(a, b) {
+  const elapsedRatio = b.median / a.median;
   const spread = Math.max(a.spread, b.spread);
   const gap = Math.abs(elapsedRatio - 1);
   if (gap <= spread) return 'no clear change';
@@ -160,8 +159,8 @@ for (const corpus of corpora) {
   const ir = ci.median / bi.median;
   const sr = bs.median / cs.median;
   console.log(
-    `| ${corpus} | ${fmt(bi.median, 3)} s | ${fmt(ci.median, 3)} s | ${fmt(ir, 3)} | ${verdict(ir, bi, ci)} | ` +
-      `${fmt(bs.median, 3)} s | ${fmt(cs.median, 3)} s | ${fmt(sr, 3)} | ${verdict(sr, bs, cs, true)} |`,
+    `| ${corpus} | ${fmt(bi.median, 3)} s | ${fmt(ci.median, 3)} s | ${fmt(ir, 3)} | ${verdict(bi, ci)} | ` +
+      `${fmt(bs.median, 3)} s | ${fmt(cs.median, 3)} s | ${fmt(sr, 3)} | ${verdict(bs, cs)} |`,
   );
 }
 
@@ -187,7 +186,7 @@ const cells = PANELS.map(({ kind }) => corpora.map((corpus) => {
     console.error(`${corpus} ${kind} is ${fmt(speed)}x, outside the chart's ${axis.low}x-${axis.high}x axis; widen it`);
     process.exit(1);
   }
-  const text = verdict(cand.median / base.median, base, cand);
+  const text = verdict(base, cand);
   if (text.endsWith('faster')) return { speed, cls: 'good', label: `${fmt(speed)}×` };
   if (text.endsWith('slower')) return { speed, cls: 'bad', label: text };
   return { speed, cls: 'tie', label: 'no clear change' };
