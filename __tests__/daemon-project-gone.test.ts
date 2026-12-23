@@ -120,6 +120,26 @@ describe('Daemon.checkProject (#3245)', () => {
   });
 });
 
+// A Windows pipe has no file to remove.
+it.runIf(process.platform !== 'win32')('a daemon taken over while it closes its index leaves the new socket (#3245)', async () => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cg-project-gone-late-')));
+  fs.mkdirSync(path.join(root, '.codegraph'));
+  writeLock(root, process.pid);
+  const d = new Daemon(root, { idleTimeoutMs: 0 }) as any;
+  d.socketPath = path.join(root, 'daemon.sock');
+  d.engine = { stop: async () => { writeLock(root, 4343); fs.writeFileSync(d.socketPath, 'successor'); } };
+  const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as unknown as typeof process.exit);
+  const errors = vi.spyOn(process.stderr, 'write').mockImplementation((() => true) as typeof process.stderr.write);
+  try {
+    await d.stop('project removed');
+    expect(fs.existsSync(d.socketPath)).toBe(true);
+  } finally {
+    exit.mockRestore();
+    errors.mockRestore();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 describe('deregisterDaemon with a pid (#3245)', () => {
   it('removes this daemon\'s record and leaves one that names another daemon', () => {
     const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cg-project-gone-registry-')));
