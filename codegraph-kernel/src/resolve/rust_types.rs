@@ -37,9 +37,9 @@ fn split_types(text: &str, separator: char) -> Vec<String> {
     }
     parts
 }
-fn type_head(text: &str) -> (String, Vec<String>, bool) {
+/// A written type without its reference: `&'a mut Foo<T>` is `Foo<T>`.
+fn type_behind_ref(text: &str) -> &str {
     let mut text = text.trim();
-    let by_ref = text.starts_with('&');
     while let Some(rest) = text.strip_prefix('&') {
         text = rest.trim_start();
         if text.starts_with('\'') {
@@ -50,7 +50,11 @@ fn type_head(text: &str) -> (String, Vec<String>, bool) {
         }
         text = text.strip_prefix("mut ").unwrap_or(text).trim_start();
     }
-    let text = text.strip_prefix("mut ").unwrap_or(text);
+    text.strip_prefix("mut ").unwrap_or(text)
+}
+fn type_head(text: &str) -> (String, Vec<String>, bool) {
+    let by_ref = text.trim_start().starts_with('&');
+    let text = type_behind_ref(text);
     if let Some(open) = text.find('<') {
         let end = text.rfind('>').unwrap_or(text.len());
         return (
@@ -573,7 +577,7 @@ impl KernelResolver {
         loop {
             let (head, args, _) = type_head(&core);
             match args.first() {
-                Some(inner) if matches!(head.as_str(), "Pin" | "Box" | "Rc" | "Arc") => core = inner.clone(),
+                Some(inner) if matches!(head.rsplit("::").next(), Some("Pin" | "Box" | "Rc" | "Arc")) => core = inner.clone(),
                 _ => {
                     core = head;
                     break;
@@ -867,7 +871,7 @@ impl KernelResolver {
                     let leaf = head.rsplit("::").next().unwrap_or(&head);
                     if name == "project" && leaf == "Pin" {
                         if let Some(inner) = type_args.first() {
-                            return Ok(Some(w.with(format!("$project${}", inner.trim_start_matches('&').trim_start_matches("mut ")))));
+                            return Ok(Some(w.with(format!("$project${}", type_behind_ref(inner)))));
                         }
                     }
                     if matches!(name, "as_mut" | "as_ref") && !self.rust_project_named(leaf)? {

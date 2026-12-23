@@ -20,7 +20,7 @@ beforeAll(async () => {
   root = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-rust-pinned-bounds-'));
   const files: Record<string, string> = {
     'Cargo.toml': '[package]\nname = "rt"\nversion = "0.1.0"\n',
-    'src/lib.rs': 'pub mod buf_writer;\npub mod copy;\npub mod seek;\npub mod write;\n',
+    'src/lib.rs': 'pub mod buf_writer;\npub mod cache;\npub mod copy;\npub mod seek;\npub mod write;\n',
     'src/seek.rs': [
       'use std::ops::DerefMut;',
       'use std::pin::Pin;',
@@ -91,6 +91,37 @@ beforeAll(async () => {
       '    }',
       '}',
       '',
+      'impl<W: AsyncSeek> BufWriter<W> {',
+      "    fn rewind<'a>(self: Pin<&'a mut Self>) -> u8 {",
+      '        self.project().inner.as_mut().start_seek(0)',
+      '    }',
+      '}',
+      '',
+      "fn rewind_all<'a, W: AsyncSeek>(writer: Pin<&'a mut BufWriter<W>>) -> u8 {",
+      '    writer.project().inner.as_mut().start_seek(0)',
+      '}',
+      '',
+    ].join('\n'),
+    'src/cache.rs': [
+      'pub trait Load { fn load(&self) -> u8; }',
+      'pub struct Cache<S> { store: S, boxed: Box<S> }',
+      'impl<S: Load> Cache<S> {',
+      '    pub fn get(&self) -> u8 { self.store.load() }',
+      '    pub fn get_boxed(&self) -> u8 { self.boxed.load() }',
+      '}',
+      'impl<T: Load> Cache<T> { pub fn renamed(&self) -> u8 { self.store.load() } }',
+      'pub trait Save { fn load(&self) -> u8; }',
+      'impl<S: Load + Save> Cache<S> { pub fn both(&self) -> u8 { self.store.load() } }',
+      'pub struct Disk;',
+      'impl Load for Disk { fn load(&self) -> u8 { 1 } }',
+      'impl Cache<Disk> { pub fn disk(&self) -> u8 { self.store.load() } }',
+      'pub struct Paths<S> { a: std::boxed::Box<S>, b: std::sync::Arc<S>, c: std::pin::Pin<Box<S>> }',
+      'impl<S: Load> Paths<S> {',
+      '    pub fn a(&self) -> u8 { self.a.load() }',
+      '    pub fn b(&self) -> u8 { self.b.load() }',
+      '    pub fn c(&self) -> u8 { self.c.load() }',
+      '}',
+      '',
     ].join('\n'),
     'src/copy.rs': [
       'use std::pin::Pin;',
@@ -157,5 +188,23 @@ describe('a Rust call through a Pin onto a type parameter', () => {
   it('is nothing with no bound declaring it, or two that both do', () => {
     expect(callsAt('src/copy.rs', 17)).toEqual([]);
     expect(callsAt('src/copy.rs', 21)).toEqual([]);
+  });
+
+  it('is the method of the value\'s own impl for a plain or boxed field too', () => {
+    expect(callsAt('src/cache.rs', 4)).toEqual(['Load::load@src/cache.rs:1']);
+    expect(callsAt('src/cache.rs', 5)).toEqual(['Load::load@src/cache.rs:1']);
+    // Another name for the parameter in the impl, two bounds that both declare it, and a concrete type.
+    expect(callsAt('src/cache.rs', 7)).toEqual(['Load::load@src/cache.rs:1']);
+    expect(callsAt('src/cache.rs', 9)).toEqual([]);
+    expect(callsAt('src/cache.rs', 12)).toEqual(['Disk::load@src/cache.rs:11']);
+  });
+
+  it('is the same through a Pin with a lifetime written out', () => {
+    expect(callsAt('src/buf_writer.rs', 28)).toEqual(['AsyncSeek::start_seek@src/seek.rs:5']);
+    expect(callsAt('src/buf_writer.rs', 33)).toEqual(['AsyncSeek::start_seek@src/seek.rs:5']);
+  });
+
+  it('is the same through a smart pointer written by its path', () => {
+    for (const line of [15, 16, 17]) expect(callsAt('src/cache.rs', line), `line ${line}`).toEqual(['Load::load@src/cache.rs:1']);
   });
 });
