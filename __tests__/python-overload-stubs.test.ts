@@ -7,11 +7,12 @@
  * library's `overload` (plum's), whose bodies all run, is left alone, and a
  * sync moves the callers when an implementation is added or removed.
  */
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import CodeGraph from '../src/index';
+import { QueryBuilder } from '../src/db/queries';
 
 let tempDir: string | undefined;
 let cg: CodeGraph | null = null;
@@ -213,5 +214,32 @@ describe('a sync of a Python overload set (#2963)', () => {
     write({ 'lib.py': STUBS });
     await cg!.sync();
     expect(callers()).toEqual(before);
+  });
+
+  it('sees no change in a set when a body, or a signature, is all that was edited', async () => {
+    const lib = (body: string, param: string) => `from typing import overload
+from deco import traced
+
+
+@overload
+def go(x: int) -> int: ...
+
+
+@traced
+def go(${param}):
+    ${body}
+`;
+    await index({
+      'deco.py': 'def traced(f):\n    return f\n',
+      'lib.py': lib('return x', 'x'),
+      'use.py': 'from lib import go\n\n\ndef main():\n    return go(1)\n',
+    });
+    const seen = vi.spyOn(QueryBuilder.prototype, 'getNodeNamePairsByFiles');
+    write({ 'lib.py': lib('return x or 1', 'x=None') });
+    await cg!.sync();
+    const sets = seen.mock.results.map((r) => [...(r.value as Set<string>)].sort());
+    seen.mockRestore();
+    expect(sets.length).toBe(2);
+    expect(sets[1]).toEqual(sets[0]);
   });
 });
