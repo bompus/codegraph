@@ -31,8 +31,8 @@ function phpStaticIncludePath(node: SyntaxNode, source: string): string | null {
 function phpLiteralText(arg: SyntaxNode, source: string): string | null {
   if (arg.type !== 'string' && arg.type !== 'encapsed_string') return null;
   const parts = arg.namedChildren;
-  if (parts.length === 0 || parts.some((c) => c.type !== 'string_content')) return null;
-  return getNodeText(parts[0]!, source);
+  if (parts.some((c) => c.type !== 'string_content')) return null;
+  return parts[0] ? getNodeText(parts[0], source) : '';
 }
 
 /**
@@ -60,8 +60,9 @@ function phpDirectoryIncludePath(expr: SyntaxNode, source: string): string | nul
     else if (getNodeText(part, source).replace(/^\\+/, '') === 'DIRECTORY_SEPARATOR') appended += '/';
     else return null;
   }
-  if (!appended.startsWith('/') || appended.slice(1).split('/').some((segment) => segment === '')) return null;
-  return (up === 0 ? './' : '../'.repeat(up)) + appended.slice(1);
+  if (!appended.startsWith('/') || appended.endsWith('/')) return null;
+  // PHP reads `//` as `/`.
+  return (up === 0 ? './' : '../'.repeat(up)) + appended.split('/').filter(Boolean).join('/');
 }
 
 /**

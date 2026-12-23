@@ -122,6 +122,18 @@ describe('PHP includes built from the including file\'s directory', () => {
     expect(importsOf(graph, 'app/web/index.php')).toEqual(['app/b.php', 'app/web/c.php', 'app/web/inc/e.php']);
   });
 
+  it('reads doubled separators and an empty piece as PHP does', async () => {
+    const files = { 'inc/a.php': fn('a_fn') };
+    for (const appended of ["'/inc//a.php'", "'/inc/' . DIRECTORY_SEPARATOR . 'a.php'", "DIRECTORY_SEPARATOR . '/inc/a.php'", "'' . '/inc/a.php'"]) {
+      const graph = await index({ ...files, 'index.php': `<?php\nrequire __DIR__ . ${appended};\n` });
+      expect(importsOf(graph, 'index.php'), appended).toEqual(['inc/a.php']);
+      graph.close();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+    // A directory is no file to load.
+    expect(importsOf(await index({ ...files, 'index.php': "<?php\nrequire __DIR__ . '/inc/a.php/';\n" }), 'index.php')).toEqual([]);
+  });
+
   it('links exactly the path written, never one with .php guessed onto it', async () => {
     const graph = await index({
       'app/index.php': [

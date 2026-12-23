@@ -35,7 +35,7 @@ impl<'t> Walker<'t> {
         if !matches!(arg.kind(), "string" | "encapsed_string") || named_kids(arg).any(|c| c.kind() != "string_content") {
             return None;
         }
-        arg.named_child(0).map(|c| self.text(c))
+        Some(arg.named_child(0).map_or("", |c| self.text(c)))
     }
 
     /// `__DIR__ . '/inc/' . 'a.php'` or `dirname(__FILE__, 2) . '/a.php'`, with
@@ -61,10 +61,11 @@ impl<'t> Walker<'t> {
                 None => return None,
             }
         }
-        let path = path.strip_prefix('/')?;
-        if path.split('/').any(str::is_empty) {
+        if !path.starts_with('/') || path.ends_with('/') {
             return None;
         }
+        // PHP reads `//` as `/`.
+        let path = path.split('/').filter(|s| !s.is_empty()).collect::<Vec<_>>().join("/");
         Some(if up == 0 { format!("./{path}") } else { format!("{}{path}", "../".repeat(up)) })
     }
 

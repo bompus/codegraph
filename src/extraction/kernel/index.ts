@@ -14,6 +14,7 @@
 
 import type { Binding, ExtractionResult, Language, Node } from '../../types';
 import { commonJsRequireRefs } from '../commonjs-requires';
+import { indexParseBudgetMs, noteParseTimeout, parseTimeoutResult, timedOutBudgetMs } from '../parse-timeout';
 import { EXTRACTORS } from '../languages';
 import { getKernel, kernelSupports } from './loader';
 import { decodeExtractBuffers } from './decode';
@@ -249,11 +250,13 @@ export function tryKernelExtractRaw(
   const kernel = getKernel();
   if (!kernel) return null;
   if (takeDeferredPreParse(filePath, source, language) !== null) return null; // already deferred
+  if (timedOutBudgetMs(source, language) !== null) return null; // the decoded path records it
   const pre = preParsedSource(filePath, source, language);
   // Its signatures come from the source as written, which needs the decoded path.
   if (keepsReExportsAsWritten(source, pre, language)) return null;
+  const budgetMs = indexParseBudgetMs(pre.length);
   try {
-    const buffers = kernel.extractFile(filePath, pre, language);
+    const buffers = kernel.extractFile(filePath, pre, language, budgetMs);
     const meta = buffers.meta;
     if (meta.readUInt8(LAYOUT_META.version) !== LAYOUT_ABI) {
       throw new Error(`kernel buffer ABI ${meta.readUInt8(0)} != expected ${LAYOUT_ABI}`);
@@ -278,6 +281,10 @@ export function tryKernelExtractRaw(
     // file (parse_tree is iterative). Silent by design.
     if (message.includes('defer:')) {
       deferSlot = { filePath, source, language, pre };
+      return null;
+    }
+    if (message.includes('timeout:')) {
+      noteParseTimeout(source, language, budgetMs);
       return null;
     }
     if (!warned.has(language)) {
@@ -337,10 +344,13 @@ export function tryKernelExtract(
   const kernel = getKernel();
   if (!kernel) return null;
   if (takeDeferredPreParse(filePath, source, language) !== null) return null; // already deferred
+  const timedOut = timedOutBudgetMs(source, language);
+  if (timedOut !== null) return parseTimeoutResult(filePath, timedOut);
   const t0 = Date.now();
   const pre = preParsedSource(filePath, source, language);
+  const budgetMs = indexParseBudgetMs(pre.length);
   try {
-    const buffers = kernel.extractFile(filePath, pre, language);
+    const buffers = kernel.extractFile(filePath, pre, language, budgetMs);
     const result = decodeExtractBuffers(buffers, filePath, language);
     if (keepsReExportsAsWritten(source, pre, language)) restoreReExportSignatures(result, source);
     POST_PASSES[language]?.(result, source);
@@ -365,6 +375,12 @@ export function tryKernelExtract(
     if (message.includes('defer:')) {
       deferSlot = { filePath, source, language, pre };
       return null;
+    }
+    // The generic extractor parses with the same tree-sitter: a parse that ran
+    // past its budget is the file's result, not a reason to try again.
+    if (message.includes('timeout:')) {
+      noteParseTimeout(source, language, budgetMs);
+      return parseTimeoutResult(filePath, budgetMs);
     }
     if (!warned.has(language)) {
       warned.add(language);
@@ -392,7 +408,7 @@ export function tryKernelBindings(filePath: string, source: string, language: La
   try {
     // The same offset-preserving pre-parse the walker sees (C/C++ macro
     // blanking, C# directives), so both paths read one tree.
-    const buffers = kernel.bindingsFile(filePath, preParsedSource(filePath, source, language), language);
+    const buffers = kernel.bindingsFile(filePath, preParsedSource(filePath, source, language), language, indexParseBudgetMs(source.length));
     return decodeExtractBuffers(buffers, filePath, language).bindings ?? [];
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
