@@ -262,68 +262,6 @@ impl KernelResolver {
         Ok(true)
     }
 
-    fn csharp_instance_accepts_arity(
-        &mut self,
-        method: &KNode,
-        interface: bool,
-        count: usize,
-        r: &ResolveRefIn,
-    ) -> Option<bool> {
-        let source = self.read_file(&method.file_path)?;
-        let site = r.clone().at(method);
-        let tree = self.parsed_tree(&source, &site)?;
-        let line = source.get((method.start_line - 1).max(0) as usize)?;
-        let point = tree_sitter::Point::new(
-            (method.start_line - 1).max(0) as usize,
-            super::names::js_unit_to_byte(line, method.start_column.max(0) as usize),
-        );
-        let mut current = tree.root_node().descendant_for_point_range(point, point);
-        while let Some(node) = current {
-            if node.kind() == "method_declaration" {
-                let children = super::iteration::named_children(node);
-                let modifiers: Vec<_> = children
-                    .iter()
-                    .filter(|child| child.kind() == "modifier")
-                    .map(|child| &source.text()[child.start_byte()..child.end_byte()])
-                    .collect();
-                if modifiers.contains(&"static")
-                    || modifiers.contains(&"private")
-                    || (!interface
-                        && !modifiers.contains(&"public")
-                        && !modifiers.contains(&"internal"))
-                {
-                    return Some(false);
-                }
-                let parameters = node.child_by_field_name("parameters")?;
-                let parameters: Vec<_> = super::iteration::named_children(parameters)
-                    .into_iter()
-                    .filter(|parameter| parameter.kind() == "parameter")
-                    .collect();
-                let mut required = 0;
-                let mut variadic = false;
-                for parameter in &parameters {
-                    let mut cursor = parameter.walk();
-                    let optional = parameter
-                        .children(&mut cursor)
-                        .any(|child| child.kind() == "=");
-                    let params = super::iteration::named_children(*parameter)
-                        .iter()
-                        .any(|child| {
-                            child.kind() == "modifier"
-                                && &source.text()[child.start_byte()..child.end_byte()] == "params"
-                        });
-                    variadic |= params;
-                    if !optional && !params {
-                        required += 1;
-                    }
-                }
-                return Some(required <= count && (variadic || count <= parameters.len()));
-            }
-            current = node.parent();
-        }
-        None
-    }
-
     /// The br:factory tail of matchBoundReceiverCall's ESM arm — receiver's
     /// initializer ends in a call/new-factory expression whose return type
     /// carries the method.
@@ -2015,6 +1953,12 @@ if inferred.is_none() && r.language == "dart" {
                     } else if score == best_score { tied.push(m.clone()); }
                 }
                 if r.language == "vbnet" && best_score >= 2 && tied.len() > 1 { best = self.vb_break_tie(tied, r); }
+                // The arguments pick a C# extension method's overload before the caller is
+                // ruled out: inside one overload, the call can run another.
+                if let Some(bm) = best.take().filter(|_| best_score >= 2) {
+                    let Some(chosen) = self.csharp_extension_overload(bm, r)? else { return Ok(None) };
+                    best = Some(chosen);
+                }
                 if let Some(bm) = best {
                     if best_score >= 2 && (bm.id != r.from_node_id || self.same_owner_receiver_proven(&bm,r)) {
                         return Ok(Some(KCand {
@@ -2081,7 +2025,11 @@ if inferred.is_none() && r.language == "dart" {
         ty.map(|t| t.trim_end_matches('?').to_string())
     }
 
-    /// The one C# extension method (`static T M(this Owner o)`) named    /// The one C# extension method (`static T M(this Owner o)`) named
+    pub(super) fn is_csharp_extension_method(&mut self, method: &KNode) -> bool {
+        self.csharp_this_parameter_type(method).is_some()
+    }
+
+    /// The one C# extension method (`static T M(this Owner o)`) named
     /// `method` whose `this` parameter can hold a `receiver_type`: that type,
     /// one of its project supertypes, or a type the project does not
     /// declare (a generic `T`, `object`, a framework interface). None
@@ -2116,20 +2064,27 @@ if inferred.is_none() && r.language == "dart" {
             accepts.insert(n.name.clone());
             pending.extend(self.supertype_nodes(&n.id)?);
         }
-        let mut extensions = Vec::new();
+        // The ones whose `this` type is known to hold the receiver, and those of a type the index doesn't hold.
+        let (mut known, mut possible) = (Vec::new(), Vec::new());
         for n in named {
             let Some(this_type) = self.csharp_this_parameter_type(&n) else { continue };
             let this_type = simple(&this_type);
-            let declared = self
-                .nodes_by_name(&this_type)?
-                .iter()
-                .any(|d| d.language == "csharp" && is_class_like(&d.kind));
-            if accepts.contains(&this_type) || !declared {
-                extensions.push(n);
+            if accepts.contains(&this_type) {
+                known.push((this_type != receiver, n));
+            } else if !self.nodes_by_name(&this_type)?.iter().any(|d| d.language == "csharp" && is_class_like(&d.kind)) {
+                possible.push(n);
             }
         }
-        Ok(match extensions.as_slice() {
-            [only] => Some(KCand { node: only.clone(), confidence: 0.7, resolved_by: "instance-method" }),
+        let hit = |node: &Arc<KNode>| Some(KCand { node: node.clone(), confidence: 0.7, resolved_by: "instance-method" });
+        Ok(match (known.as_slice(), possible.as_slice()) {
+            ([(_, only)], []) | ([], [only]) => hit(only),
+            // Overloads of one class: the receiver's own type first, then the
+            // call's arguments decide (csharp_extension_overload).
+            ([(_, first), rest @ ..], _)
+                if rest.iter().all(|(_, n)| n.qualified_name == first.qualified_name && n.file_path == first.file_path) =>
+            {
+                known.iter().min_by_key(|(inherited, _)| *inherited).and_then(|(_, n)| hit(n))
+            }
             _ => None,
         })
     }
