@@ -13,6 +13,7 @@ import * as os from 'os';
 import * as path from 'path';
 import CodeGraph from '../src/index';
 import { tryKernelExtract } from '../src/extraction/kernel';
+import { TreeSitterExtractor } from '../src/extraction/tree-sitter';
 
 const CONSUMER = `public class Mailer
 {
@@ -60,6 +61,15 @@ describe('C# null-conditional receivers are recorded with plain dots (#2906)', (
       'this._maybe.Send',
     ]);
   });
+});
+
+it('reads every spelling as the plain dot, in the kernel and the generic extractor alike', () => {
+  for (const call of ['p!!.Force()', 'p! .Force()', 'p!!?.Force()', 'p?.Force()', 'p!?.Force()']) {
+    const source = `class C { void M() { ${call}; } }\n`;
+    for (const result of [tryKernelExtract('C.cs', source, 'csharp')!, new TreeSitterExtractor('C.cs', source, 'csharp').extract()]) {
+      expect(result.unresolvedReferences.map((r) => r.referenceName.replace(/\s/g, '')), call).toEqual(['p.Force']);
+    }
+  }
 });
 
 describe('C# null-conditional calls link the receiver type\'s method', () => {

@@ -46,8 +46,8 @@ impl<'t> Walker<'t> {
 
         // `_maybe?.Send` and `_maybe!.Send` call what `_maybe.Send` does, and
         // no receiver rule reads a `?` or `!` (#2906). `?[` stays as written.
-        if callee_name.contains("?.") || callee_name.contains("!.") {
-            callee_name = callee_name.replace("!?.", ".").replace("?.", ".").replace("!.", ".");
+        if callee_name.contains(['?', '!']) {
+            callee_name = null_operator_re().replace_all(&callee_name, "$1").into_owned();
         }
 
         // Shared parenthesized-conversion normalization — the one shared

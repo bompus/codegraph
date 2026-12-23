@@ -6661,7 +6661,7 @@ export class TreeSitterExtractor {
 
     // C# `_maybe?.Send` and `_maybe!.Send` call what `_maybe.Send` does, and no
     // receiver rule reads a `?` or `!` (#2906). Mirrored in the kernel's csharp/calls.rs.
-    if (this.language === 'csharp') calleeName = calleeName.replace(/!?\?\.|!\./g, '.');
+    if (this.language === 'csharp') calleeName = calleeName.replace(/[?!]+(\s*\.)/g, '$1');
 
     // Parenthesized type conversions — Go `(*T)(x)` / `(T)(x)` (and a
     // parenthesized callee generally) parse as a call whose "function" is a
