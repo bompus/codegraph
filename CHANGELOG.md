@@ -120,6 +120,8 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixes
 
+- On Linux and macOS, when the system kills CodeGraph with a signal, such as when it runs out of memory during `codegraph index`, the npm-installed command now names the signal and exits as a shell would (137 for SIGKILL), instead of exiting 1 with no message. (#3277)
+- An MCP server started in a folder with no index no longer starts its separate watchdog process until the session calls a tool or opens a project, so sessions that only list the tools use less memory. (#3250)
 - In Ruby, a call on a method's parameter now links to the right class when every call of that method in the project passes a value of one class, though Ruby writes no types: rails' `table.foreign_key` in `add_to(table)` reaches `TableDefinition`, because the one caller passes `self`, not whichever class is called `Table`. When a caller can't be read, or anything in the project could call the method some other way (`send`, `&:name`, an alias, a subclass's `super`), the call stays as it was. Re-index Ruby projects after upgrading.
 - In a large Ruby project, `codegraph sync` and the file watcher no longer re-read every method in the project when an edit only adds, renames or removes a local variable in a script or config file.
 - The shared server's idle query workers now close their connections, run a garbage collection and exit by themselves when they are retired, instead of being terminated, and a worker still on its way out is waited for at shutdown: on Windows, ending a worker thread while V8 is still marking its heap could crash the whole server with no error. A worker that hasn't closed after five seconds is terminated as before. Thanks @danusha2345.
