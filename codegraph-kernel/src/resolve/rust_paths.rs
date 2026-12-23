@@ -18,9 +18,8 @@ pub(in super::super) struct RustModule {
 }
 
 pub(in super::super) fn rust_children(n: tree_sitter::Node<'_>) -> Vec<tree_sitter::Node<'_>> {
-    (0..n.named_child_count())
-        .filter_map(|i| n.named_child(i))
-        .collect()
+    // A cursor steps between siblings; `named_child(i)` counts from the first each time.
+    n.named_children(&mut n.walk()).collect()
 }
 pub(in super::super) fn rust_text<'a>(n: tree_sitter::Node<'_>, text: &'a str) -> &'a str {
     &text[n.byte_range()]
@@ -752,14 +751,13 @@ impl KernelResolver {
         }
         // Tree-sitter leaves a macro's use statements inside a token_tree; parse
         // that token text separately while retaining the same module identity.
+        // A leaf's local name is written in its `use`, so text without `name` has none.
         if own.is_empty() {
-            let text = rust_text(body, source.text());
-            for captures in re!(r"(?m)\b(pub(?:\([^)]*\))?\s+)?use\s+([^;]+);").captures_iter(text)
-            {
-                if public_only && captures.get(1).is_none() {
+            for (public, uses) in self.rust_use_texts(m, &source, rust_text(body, source.text())).iter() {
+                if public_only && !public || !uses.contains(name) {
                     continue;
                 }
-                let snippet = format!("use {};", &captures[2]);
+                let snippet = format!("use {uses};");
                 if let Ok(t) = crate::tree::parse_with_cached_parser(&snippet, "rust") {
                     let mut leaves = Vec::new();
                     for n in rust_children(t.root_node()) {
@@ -778,6 +776,23 @@ impl KernelResolver {
         own.sort_by(|a, b| a.id.cmp(&b.id));
         own.dedup_by(|a, b| a.id == b.id);
         Ok(own)
+    }
+    /// What each `use …;` in a module body's text names, and whether it is `pub`.
+    fn rust_use_texts(&mut self, m: &RustModule, source: &Rc<SourceFile>, body: &str) -> Rc<Vec<(bool, String)>> {
+        let key = format!("{}\0{}", m.file, m.inline.join("::"));
+        if let Some((cached, uses)) = self.rust_use_texts.get(&key) {
+            if Rc::ptr_eq(cached, source) {
+                return uses.clone();
+            }
+        }
+        let uses = Rc::new(
+            re!(r"(?m)\b(pub(?:\([^)]*\))?\s+)?use\s+([^;]+);")
+                .captures_iter(body)
+                .map(|c| (c.get(1).is_some(), c[2].to_string()))
+                .collect::<Vec<_>>(),
+        );
+        self.rust_use_texts.put(key, (source.clone(), uses.clone()));
+        uses
     }
     /// A name a `#[cfg]` alternative module holds: the one alternative that
     /// holds it answers; two that disagree are the build's choice, so the
