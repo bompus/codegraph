@@ -140,6 +140,20 @@ describe('ToolHandler.execute with startNow (#3284)', () => {
     expect(Date.now() - started).toBeLessThan(1_000);
   });
 
+  it('returns NOT_STARTED at once while an interrupted run\'s indexes are being restored, and starts that', async () => {
+    const root = await indexedProject();
+    const handler = await openHandler(root);
+    const cg = (handler as unknown as { cg: CodeGraph }).cg;
+    cg.hasPendingIndexRecovery = () => true;
+    let recoveries = 0;
+    cg.recoverIndexes = () => { recoveries++; return new Promise<never>(() => { /* a restore that never ends */ }); };
+
+    const started = Date.now();
+    expect(await handler.execute('codegraph_explore', { query: 'placeOrder' }, undefined, undefined, undefined, undefined, { startNow: true })).toBe(NOT_STARTED);
+    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(recoveries).toBe(1);
+  });
+
   it('returns NOT_STARTED when no warm worker is idle, and leaves nothing queued', async () => {
     const root = await indexedProject();
     const handler = await openHandler(root);
@@ -217,6 +231,25 @@ describe('the daemon answers the hook busy when it cannot start now (#3284)', ()
     expect(startNow).toEqual([true, true]);
     // The hook's own explore mode, not the daemon's.
     expect(modes).toEqual(['snippets', 'snippets']);
+  });
+});
+
+describe('the daemon answers the hook busy while its project is not open (#3284)', () => {
+  it('neither opens the project a second time nor runs the explore', async () => {
+    const calls: string[] = [];
+    const engine = {
+      ensureInitialized: async () => { calls.push('ensureInitialized'); },
+      hasDefaultCodeGraph: () => false,
+      getProjectPath: () => '/project',
+      retryInitializeSync: () => { calls.push('retryInitializeSync'); },
+      getToolHandler: () => ({ execute: async () => { calls.push('execute'); return text('NO'); } }),
+    } as unknown as MCPEngine;
+    const transport = fakeTransport();
+    new MCPSession(transport, engine, { explicitProjectPath: '/project' }).start();
+
+    await transport.deliver({ jsonrpc: '2.0', id: 1, method: PROMPT_EXPLORE_METHOD, params: { query: 'placeOrder' } });
+    expect(transport.results).toEqual([PROMPT_EXPLORE_BUSY]);
+    expect(calls).toEqual([]);
   });
 });
 
