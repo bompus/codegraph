@@ -191,7 +191,7 @@ const DAEMON_CONNECT_RETRY_DELAY_MS = 25;
 
 /**
  * Probe the daemon's socket candidates in order (the in-project path first);
- * the first that answers wins. With a `deadline`, no hello wait runs past it.
+ * the first that gives a session wins. With a `deadline`, no hello wait runs past it.
  * The connect and the clock are injectable for tests.
  */
 export async function connectAnyDaemonCandidate(
@@ -200,16 +200,19 @@ export async function connectAnyDaemonCandidate(
   connect: typeof connectWithHello = connectWithHello,
   now: () => number = Date.now,
 ): Promise<Awaited<ReturnType<typeof connectWithHello>>> {
+  // An answer that is no session (another version, or no proof) says something
+  // listens, so the caller replaces it or serves in-process instead of spawning
+  // and polling for 6s. It settles nothing about the other candidates: another
+  // user's stand-in on the first must not hide this user's daemon on the next.
+  let refused: Exclude<Awaited<ReturnType<typeof connectWithHello>>, object> = null;
   for (const candidate of candidates) {
     const left = deadline - now();
-    if (left <= 0) return null;
+    if (left <= 0) break;
     const s = await connect(candidate, CodeGraphPackageVersion, Math.min(DAEMON_HELLO_TIMEOUT_MS, left));
-    // A wrong-version daemon IS up — definitive; propagate so the caller
-    // replaces it (an older release) or serves in-process instead of
-    // spawning + polling for 6s. Don't keep probing fallbacks past it.
-    if (s) return s;
+    if (s !== null && typeof s !== 'string') return s;
+    refused ??= s;
   }
-  return null;
+  return refused;
 }
 
 /**
