@@ -119,7 +119,13 @@ fn main() { let _ = guarded(None); untouched(); }
     for (const call of ['<Foo as Bar>::make()', '(helper)()', '(*helper)(1)']) {
       expect(calls(`assert_eq!(${call}, 1);`), call).toEqual(calls(`${call};`));
     }
+    for (const call of ['foo::<{ SIZE }>()', 'Foo::<{ SIZE }>::bar()']) {
+      expect(calls(`assert_eq!(${call}, 1);`), call).toEqual(calls(`${call};`));
+    }
     expect(calls('assert!(a < b && b > ::std::cmp::min(a, b));')).toEqual(['::std::cmp::min']);
+    // What a cast or an await ends is an operand: the `|` or `<` after it opens nothing.
+    expect(calls('assert_eq!(flags as u32 | build_mask(), 9);')).toEqual(['build_mask']);
+    expect(calls('assert!(ready().await < limit && limit > ::std::cmp::min(a, b));')).toEqual(['ready', '::std::cmp::min']);
   });
 
   it('links a macro in a trait constant to the trait', async () => {
@@ -136,6 +142,7 @@ fn label(v: u8) -> bool { v > 0 }
 fn mode() -> Mode { Mode::B }
 fn if_let() { assert!({ if let Mode::A(v) = mode() { label(v) } else { false } }); }
 fn arms() { assert!(match mode() { Mode::A(v) if label(v) => { label(1) } Mode::A(_) => label(2), Mode::B => false }); }
+fn blocks() { assert!(match mode() { Mode::A(v) => unsafe { label(v) } Mode::A(_) => if label(1) { true } else { label(2) } Mode::A(3) => false }); }
 fn closure(xs: Vec<Mode>) { println!("{}", xs.iter().filter(|Mode::A(v)| label(*v)).count()); }
 fn looped(xs: Vec<Mode>) { dbg!({ for Mode::A(v) in xs { label(v); } }); }
 fn main() {}
@@ -143,6 +150,7 @@ fn main() {}
     const calls = (fn: string) => [...new Set(outOf(graph, fn).filter((e) => e.startsWith('calls ')))];
     expect(calls('if_let')).toEqual(['calls label', 'calls mode']);
     expect(calls('arms')).toEqual(['calls label', 'calls mode']);
+    expect(calls('blocks')).toEqual(['calls label', 'calls mode']);
     expect(calls('closure')).toEqual(['calls label']);
     expect(calls('looped')).toEqual(['calls label']);
   });

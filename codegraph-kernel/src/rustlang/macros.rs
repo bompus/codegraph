@@ -73,7 +73,15 @@ impl<'t> Tokens<'t> {
 
     /// Whether the token before `i` ends an operand, so that a `<` or `|` at `i` is an operator.
     fn after_operand(&self, i: usize) -> bool {
-        i > 0 && (self.is_name(i - 1) || is_literal_receiver(self.kind(i - 1)) || matches!(self.kind(i - 1), "token_tree" | "self" | "?"))
+        i > 0 && (self.is_name(i - 1) || is_literal_receiver(self.kind(i - 1)) || matches!(self.kind(i - 1), "token_tree" | "self" | "?" | "await" | "primitive_type"))
+    }
+
+    /// Whether a match arm's body at `i` may end without a comma: a block, or
+    /// what ends in one.
+    fn is_block_like(&self, i: usize) -> bool {
+        matches!(self.word(i), "unsafe" | "async" | "const" | "loop" | "if" | "match" | "while" | "for")
+            || self.group(i) == "{"
+            || (self.kind(i + 1) == "!" && self.group(i + 2) == "{")
     }
 
     /// A path's segments as `extract_call` spells them.
@@ -91,7 +99,6 @@ impl<'t> Tokens<'t> {
                 ">" => -1,
                 ">>" => -2,
                 ";" => return None,
-                _ if self.group(j) == "{" => return None,
                 _ => 0,
             };
             if depth <= 0 {
@@ -171,6 +178,7 @@ impl<'t> Scan<'t> {
         pattern |= arms;
         // The token that ends the pattern a `let`, a `for` or a closure's `|` began.
         let mut until = "";
+        let mut block_body = false;
         let mut i = 0;
         while i < tokens.list.len() {
             let word = tokens.word(i);
@@ -181,12 +189,7 @@ impl<'t> Scan<'t> {
             } else if until.is_empty() && pattern && word == "if" {
                 pattern = false;
             } else if arms && word == "=>" {
-                // An arm whose body is a block needs no comma before the next pattern.
-                pattern = tokens.group(i + 1) == "{";
-                if pattern {
-                    i += 1;
-                    self.group(tokens.list[i], false, false);
-                }
+                (pattern, block_body) = (false, tokens.is_block_like(i + 1));
             } else if arms && word == "," {
                 pattern = true;
             } else if !pattern && word == "let" {
@@ -197,6 +200,9 @@ impl<'t> Scan<'t> {
                 (until, pattern) = ("|", true);
             } else {
                 i = self.expr(&tokens, i, pattern).max(i + 1);
+                if block_body && !pattern && tokens.group(i - 1) == "{" && tokens.word(i) != "else" {
+                    (block_body, pattern) = (false, true);
+                }
                 continue;
             }
             i += 1;
