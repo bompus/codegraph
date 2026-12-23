@@ -98,6 +98,58 @@ pub(super) struct PhpAnonymousClass {
     own: HashSet<String>,
 }
 
+/// The index of the `)` closing the `(` that starts `text`, quoted strings
+/// skipped.
+fn php_closing_paren(text: &str) -> Option<usize> {
+    let mut depth = 0i32;
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for (i, c) in text.char_indices() {
+        if let Some(q) = quote {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == q {
+                quote = None;
+            }
+            continue;
+        }
+        match c {
+            '"' | '\'' => quote = Some(c),
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// `(new Foo(…)).bar`, the way the extractor records `(new Foo(…))->bar()`:
+/// the class as written and the method. None for any other shape, such as a
+/// call further down a chain, or an anonymous class.
+fn php_new_receiver_shape(name: &str) -> Option<(String, String)> {
+    if !re!(r"(?i)^\(\s*new\s").is_match(name) {
+        return None;
+    }
+    let close = php_closing_paren(name)?;
+    let method = re!(r"^\.(\w+)$").captures(&name[close + 1..])?[1].to_string();
+    let inner = &name[1..close];
+    let head = re!(r"(?i)^\s*new\s+(\\?[A-Za-z_]\w*(?:\\[A-Za-z_]\w*)*)\s*").captures(inner)?;
+    if head[1].eq_ignore_ascii_case("class") {
+        return None;
+    }
+    // Past the class name, only its argument list: `(new Foo($a) . 'x')` builds nothing to call.
+    let args = inner[head[0].len()..].trim_end();
+    let only_args = args.is_empty() || (args.starts_with('(') && php_closing_paren(args) == Some(args.len() - 1));
+    only_args.then(|| (head[1].to_string(), method))
+}
+
 /// A method a Vue Options API component declares for itself
 /// (`index::handleLogin` in `index.vue`).
 pub(super) fn is_vue_component_method(n: &KNode) -> bool {
@@ -187,16 +239,7 @@ impl KernelResolver {
             }
             return Ok(PhpScope::Out);
         }
-        let mut enclosing: Option<Arc<KNode>> = None;
-        for n in self.nodes_in_file(&r.file_path)?.iter() {
-            if is_php_type_kind(&n.kind)
-                && n.start_line <= r.line
-                && n.end_line >= r.line
-                && enclosing.as_ref().is_none_or(|e| n.start_line > e.start_line)
-            {
-                enclosing = Some(n.clone());
-            }
-        }
+        let enclosing = self.php_enclosing_type(r)?;
         // Inside a trait, `$this` is whichever class uses it.
         let Some(enclosing) = enclosing.filter(|e| e.kind != "trait") else { return Ok(PhpScope::Bound) };
         let start = match via {
@@ -223,6 +266,49 @@ impl KernelResolver {
             return Ok(PhpScope::UnseenAncestor);
         }
         Ok(PhpScope::Out)
+    }
+
+    /// `(new SettingClient())->getSet(1)`: the method of the class the written
+    /// name means where the call is written, or of the class around the call
+    /// for `new self` / `new static`, its own or one it inherits. `Some(None)`
+    /// when that class has none or is from outside the project; `None` for any
+    /// other shape, and for those keywords inside an anonymous class.
+    pub(super) fn match_php_new_receiver_call(&mut self, r: &ResolveRefIn) -> Res<Option<Option<KCand>>> {
+        if r.language != "php" || r.reference_kind != "calls" {
+            return Ok(None);
+        }
+        let Some((written, method)) = php_new_receiver_shape(&r.reference_name) else { return Ok(None) };
+        let qn = if matches!(written.to_ascii_lowercase().as_str(), "self" | "static" | "parent") {
+            if self.php_anonymous_class_at(r)?.is_some() {
+                return Ok(None);
+            }
+            let Some(enclosing) = self.php_enclosing_type(r)? else { return Ok(Some(None)) };
+            if written.eq_ignore_ascii_case("parent") {
+                // The class it extends, past the traits it uses.
+                let mut parent = None;
+                for qn in self.php_supertype_qns(&enclosing)?.iter() {
+                    if self.nodes_by_qualified_name(qn)?.iter().any(|d| d.language == "php" && d.kind == "class") {
+                        parent = Some(qn.clone());
+                        break;
+                    }
+                }
+                let Some(parent) = parent else { return Ok(Some(None)) };
+                parent
+            } else {
+                enclosing.qualified_name.clone()
+            }
+        } else {
+            self.php_type_qn(&written, &r.file_path)
+        };
+        let found = self.php_type_method(&qn, &method)?.flatten();
+        Ok(Some(found.map(|node| KCand { node, confidence: 0.9, resolved_by: "instance-method" })))
+    }
+
+    /// The innermost named PHP type whose lines hold the reference.
+    fn php_enclosing_type(&mut self, r: &ResolveRefIn) -> Res<Option<Arc<KNode>>> {
+        let nodes = self.nodes_in_file(&r.file_path)?;
+        let holds = |n: &&Arc<KNode>| is_php_type_kind(&n.kind) && n.start_line <= r.line && n.end_line >= r.line;
+        Ok(nodes.iter().filter(holds).max_by_key(|n| n.start_line).cloned())
     }
 
     /// The project's declarations of the class a PHP file's `use` gives the
