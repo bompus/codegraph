@@ -1146,13 +1146,17 @@ impl KernelResolver {
         }
         // PHP include/require: the literal path resolves against the including
         // file's directory (php.ini `include_path` isn't modeled), with `.php`
-        // tried when the literal omits it. A path that names no indexed file
-        // is a dead end, never a name match.
+        // tried when the literal omits it. A path anchored to that directory
+        // (`./x`, `../x`, which is how the extractor writes `__DIR__ . '/x'`)
+        // is loaded exactly as written: PHP adds no extension (#3298). A path
+        // that names no indexed file is a dead end, never a name match.
         if is_php_include_path_ref(r) {
             let from_dir = pos_dirname(&pos_join(&self.root_abs, &r.file_path)).to_string();
             let rel = pos_relative(&self.root_abs, &pos_resolve(&from_dir, &r.reference_name));
             let resolved = if self.file_exists(&rel) {
                 Some(rel)
+            } else if r.reference_name.starts_with("./") || r.reference_name.starts_with("../") {
+                None
             } else {
                 let with_ext = format!("{rel}.php");
                 self.file_exists(&with_ext).then_some(with_ext)

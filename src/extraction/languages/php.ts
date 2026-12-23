@@ -13,24 +13,60 @@ const PHP_INCLUDE_TYPES = new Set([
 ]);
 
 /**
- * Extract a static string-literal path from a PHP include/require expression.
- *
- * Returns null for dynamic forms (`include $var`, `require __DIR__ . '/x'`,
- * interpolated strings) — they have no resolvable compile-time path, which
- * matches the issue's "static string literals (the common case)" scope.
+ * Extract the path a PHP include/require names without running code: a string
+ * literal, or literals appended to the including file's own directory (#3298).
+ * Null for `include $var`, an interpolated string or
+ * `$_SERVER['DOCUMENT_ROOT'] . '/x'`. Mirrored in the kernel's php/imports.rs.
  */
 function phpStaticIncludePath(node: SyntaxNode, source: string): string | null {
   // The path argument is the expression's first named child; the call-style
   // form `require("x")` wraps it in a parenthesized_expression.
   let arg: SyntaxNode | null = node.namedChild(0);
   if (arg?.type === 'parenthesized_expression') arg = arg.namedChild(0);
-  if (!arg || (arg.type !== 'string' && arg.type !== 'encapsed_string')) return null;
-  // Pure literal only: any non-`string_content` child (interpolated variable,
-  // escape sequence, …) means the value isn't a static path.
+  if (!arg) return null;
+  return arg.type === 'binary_expression' ? phpDirectoryIncludePath(arg, source) : phpLiteralText(arg, source);
+}
+
+/** A string's text, or null when it holds an interpolation or an escape. */
+function phpLiteralText(arg: SyntaxNode, source: string): string | null {
+  if (arg.type !== 'string' && arg.type !== 'encapsed_string') return null;
   const parts = arg.namedChildren;
-  if (parts.some((c: SyntaxNode) => c.type !== 'string_content')) return null;
-  const content = parts.find((c: SyntaxNode) => c.type === 'string_content');
-  return content ? getNodeText(content, source) : null;
+  if (parts.length === 0 || parts.some((c) => c.type !== 'string_content')) return null;
+  return getNodeText(parts[0]!, source);
+}
+
+/**
+ * `__DIR__ . '/inc/' . 'a.php'`, with `DIRECTORY_SEPARATOR` read as `/`,
+ * written relative to the including file: `./inc/a.php`. The appended text must
+ * start with `/`, or the two run together, and name a file.
+ */
+function phpDirectoryIncludePath(expr: SyntaxNode, source: string): string | null {
+  // `a . b . c` nests to the left.
+  const parts: SyntaxNode[] = [];
+  let head: SyntaxNode | null = expr;
+  while (head?.type === 'binary_expression') {
+    const operator = getChildByField(head, 'operator');
+    const right = getChildByField(head, 'right');
+    if (!operator || getNodeText(operator, source) !== '.' || !right) return null;
+    parts.unshift(right);
+    head = getChildByField(head, 'left');
+  }
+  const up = head ? phpOwnDirectory(getNodeText(head, source)) : null;
+  if (up === null) return null;
+  let appended = '';
+  for (const part of parts) {
+    const literal = phpLiteralText(part, source);
+    if (literal !== null) appended += literal;
+    else if (getNodeText(part, source).replace(/^\\+/, '') === 'DIRECTORY_SEPARATOR') appended += '/';
+    else return null;
+  }
+  if (!appended.startsWith('/') || appended.slice(1).split('/').some((segment) => segment === '')) return null;
+  return (up === 0 ? './' : '../'.repeat(up)) + appended.slice(1);
+}
+
+/** How many directories above the including file's own `head` names, or null. */
+function phpOwnDirectory(head: string): number | null {
+  return /^__DIR__$/i.test(head) ? 0 : null;
 }
 
 /** PHP built-in return types that can't be a method receiver (so no class to chain on). */
