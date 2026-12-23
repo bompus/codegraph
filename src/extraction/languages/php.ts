@@ -124,6 +124,13 @@ function phpCodeOnly(source: string): string {
 }
 
 /**
+ * What a PHP 8.4 property's hook block holds, `$name{ get => …; }`: optional
+ * attributes, `final` and `&`, then `get`, or `set` with or without a
+ * parameter. A call in an offset, `$s{set($v)}`, has no `=>` or `{` after it.
+ */
+const PHP_HOOK_BLOCK = /^\s*(?:#\[[^\]]*\]\s*)*(?:final\b\s*)?&?\s*(?:get|set)\s*(?:=>|[{;]|\([^)]*\)\s*(?:=>|\{))/i;
+
+/**
  * PHP before 8.0 also wrote a string offset with braces, `$code{0}` or
  * `$this->name{0}`. The grammar knows only brackets, and its recovery could
  * drop the whole function around such an offset (#3299). Outside strings,
@@ -144,7 +151,7 @@ function phpBraceOffsetsAsBrackets(source: string): string {
       if (code[k] === '{') depth++;
       else if (code[k] === '}' && --depth === 0) { close = k; break; }
     }
-    if (close < 0) continue;
+    if (close < 0 || PHP_HOOK_BLOCK.test(code.slice(open + 1, close))) continue;
     out ??= source.split('');
     out[open] = '[';
     out[close] = ']';

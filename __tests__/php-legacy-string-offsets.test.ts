@@ -35,6 +35,20 @@ function after()
 }
 `;
 
+const HOOKED = `<?php
+class Hooked
+{
+    public string $name{ get => $this->raw; }
+    public string $both{
+        /** Doc. */
+        #[Attr] final &get { return $this->raw; }
+        set(string $value) => $this->tidy($value);
+    }
+    public int $plain{ set; get; }
+    public function tidy(string $v): string { return $v{0} . $v{set($v)}; }
+}
+`;
+
 const SHAPES = `<?php
 class Name
 {
@@ -57,6 +71,7 @@ beforeAll(async () => {
   root = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-php-curly-offsets-'));
   fs.writeFileSync(path.join(root, 'curly.php'), CURLY);
   fs.writeFileSync(path.join(root, 'shapes.php'), SHAPES);
+  fs.writeFileSync(path.join(root, 'hooked.php'), HOOKED);
   cg = await CodeGraph.init(root, { index: true });
 });
 
@@ -88,6 +103,12 @@ describe('PHP legacy brace string offsets (#3299)', () => {
     expect(calls).toContainEqual({ s: 'Name::initial', t: 'Name::tail' });
     expect(query<{ n: string }>("SELECT name n FROM nodes WHERE kind = 'method' AND file_path = 'shapes.php' ORDER BY n").map((r) => r.n))
       .toEqual(['initial', 'tail']);
+  });
+
+  it('leaves the braces of a PHP 8.4 property hook alone, so the property and its class stay', () => {
+    expect(query<{ n: string }>("SELECT kind || ' ' || name n FROM nodes WHERE file_path = 'hooked.php' AND kind IN ('class', 'field', 'property', 'method') ORDER BY start_line").map((r) => r.n))
+      .toEqual(['class Hooked', 'field name', 'field both', 'field plain', 'method tidy']);
+    expect(phpExtractor.preParse!(HOOKED)).toBe(HOOKED.replace('$v{0} . $v{set($v)}', '$v[0] . $v[set($v)]'));
   });
 
   it('rewrites only offset braces, at the same offsets', () => {
