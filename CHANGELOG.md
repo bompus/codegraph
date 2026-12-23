@@ -33,6 +33,8 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### New Features
 
+- **The MCP server costs an agent about 900 tokens per request instead of 4,700.** The server instructions and tool descriptions are a sixth of their former length, and the instructions block `codegraph install` writes is shorter. They no longer mention `mode: "source"`: told about it, agents asked for it on most calls and got back six times the text of the compact map. The argument still works.
+- **`codegraph_sessions` is no longer listed to agents by default**, because its definition went out with every request. Set `CODEGRAPH_MCP_TOOLS=explore,node,sessions` to list it; `codegraph sessions` in a shell is unchanged.
 - The instructions block `codegraph install` writes now also tells agents to query the CodeGraph tools before any Grep, Glob or Read; re-run `codegraph install` to rewrite an installed block.
 - `codegraph_sessions` and `codegraph sessions` take `full` / `--full` to return each hit's whole stored passage instead of a 24-token snippet, up to 16,000 bytes in all; hits past the budget keep their snippet and the answer says how many. Snippets stay the default.
 - `codegraph_sessions` and `codegraph sessions` take `context` / `--context <n>` (0 to 5, implies `full`) to return the passages either side of each hit from the same transcript. Neighbours spend the same byte budget after every hit's own passage, nearest first, and the answer says how many it left out. Passages are returned as stored, including any credentials a transcript holds.
