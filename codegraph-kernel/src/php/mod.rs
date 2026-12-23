@@ -208,7 +208,7 @@ impl<'t> Walker<'t> {
             node_ids: Vec::new(),
             defined_fn_names: HashSet::new(),
             imported_names: HashSet::new(),
-        dirname_shadowed: std::cell::OnceCell::new(),
+            dirname_shadowed: std::cell::OnceCell::new(),
             fn_ref_cands: Vec::new(),
             fs_values: HashMap::new(),
             value_scopes: Vec::new(),

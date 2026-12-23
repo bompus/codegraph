@@ -255,7 +255,7 @@ function load() {
 `,
       paths: [
         './inc/a.php', './inc/b.php', './inc/c.php', '../../shared/d.php', '../../e.php', './f.php',
-        './g.php', `${up15}sixteen.php`, 'plain.php', './dot.php', './in_function.php',
+        './g.php', './inc/double.php', `${up15}sixteen.php`, 'plain.php', './dot.php', './in_function.php',
       ],
     },
     {
