@@ -58,6 +58,18 @@ describe('the module a Python import statement names is never a symbol (#3239)',
     expect(cg!.getIncomingEdges(time.id).filter((e) => e.kind !== 'contains').map((e) => e.kind)).toEqual([]);
   });
 
+  it('nor in a project with a framework, whose resolvers answer beside the kernel', async () => {
+    await index({
+      'pyproject.toml': '[project]\nname = "site"\ndependencies = ["django"]\n',
+      'manage.py': 'import django\n',
+      'clock.py': CLOCK,
+      'use.py': 'import time\n\n\ndef wait():\n    return time.monotonic()\n',
+      'both.py': 'from time import sleep\n\n\ndef rest():\n    return sleep(1)\n',
+    });
+    expect(importsOf('use.py')).toEqual([]);
+    expect(importsOf('both.py')).toEqual([]);
+  });
+
   it.each(['json', 'copy', 'random', 'logging'])('nor does `import %s`', async (name) => {
     await index({
       'helpers.py': `def ${name}():\n    return 0\n`,
