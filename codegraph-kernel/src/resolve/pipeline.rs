@@ -1138,6 +1138,9 @@ if super::lang_scope::is_dart_member_read(r) {
         {
             return Ok(ResolveOutcome::unresolved());
         }
+        if let Some(result) = self.match_go_builtin_receiver_call(r)? {
+            return match result { Some(candidate) => self.finish_pre_framework(r, candidate), None => Ok(ResolveOutcome::unresolved()) };
+        }
         if self.python_receiver_uncertain(r)? { return Ok(ResolveOutcome::unresolved()); }
         if let Some(outcome) = self.resolve_dart_written(r)? { return Ok(outcome); }
         if let Some(outcome) = self.resolve_vb_explicit(r)? { return Ok(outcome); }
