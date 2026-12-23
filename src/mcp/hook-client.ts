@@ -90,6 +90,15 @@ const MAX_ANSWER_CHARS = 8 * 1024 * 1024;
 
 const REQUEST_ID = 1;
 
+/** The root as the daemon spells it: its proof covers the socket path it bound, links resolved. */
+function realRoot(projectRoot: string): string {
+  try {
+    return fs.realpathSync(projectRoot);
+  } catch {
+    return projectRoot;
+  }
+}
+
 /** Walks the candidates until `deadlineAt`: a connect still open past it would keep the hook alive. */
 async function connectToDaemon(projectRoot: string, deadlineAt: number): Promise<net.Socket | null> {
   for (const socketPath of getDaemonSocketCandidates(projectRoot)) {
@@ -219,7 +228,7 @@ export async function exploreViaDaemon(projectRoot: string, query: string, deadl
   let timer: NodeJS.Timeout | undefined;
   const deadlineAt = Date.now() + deadlineMs;
   const asked = (async (): Promise<DaemonExplore> => {
-    socket = await connectToDaemon(projectRoot, deadlineAt);
+    socket = await connectToDaemon(realRoot(projectRoot), deadlineAt);
     // A handshake cut off by the deadline is the deadline's to report.
     if (!socket) return deadlineAt - Date.now() <= 1 ? { status: 'timed-out' } : UNAVAILABLE;
     // The deadline passed while this was still connecting.
