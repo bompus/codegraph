@@ -1259,7 +1259,11 @@ impl KernelResolver {
             if self.python_expression_binds(root, r) {
                 return Ok(None);
             }
-            match self.receiver_binding(root, r)? {
+            let binding = match self.receiver_binding(root, r)? {
+                Some(binding) if binding.kind != "import" => Some(self.python_import_behind_none(&binding, r)?.unwrap_or(binding)),
+                binding => binding,
+            };
+            match binding {
                 Some(binding) if binding.kind == "import" => {
                     // Unaliased imports share the package object across scopes,
                     // so retain its file-wide submodule catalog. An explicit
