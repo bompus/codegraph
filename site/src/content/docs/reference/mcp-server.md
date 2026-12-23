@@ -45,6 +45,8 @@ The launcher can replace a daemon from an older release when its hello confirms 
 
 `CODEGRAPH_DAEMON_INSTALL_CHECK_MS` sets the installation-check interval in milliseconds. It defaults to `30000`; `0` disables the check.
 
+The shared server also exits once its project has been gone for 30 seconds: the project folder or `.codegraph/` was deleted, or another server took the project over. `CODEGRAPH_DAEMON_ROOT_CHECK_MS` sets how often it looks (default `5000`; `0` disables the check) and `CODEGRAPH_DAEMON_ROOT_GRACE_MS` how long the project must stay gone (default `30000`).
+
 ## Concurrent reads
 
 Read-heavy tool calls run on a pool of worker threads inside the server, each with its own SQLite read connection, so a burst of concurrent calls serves in parallel instead of starving the transport. The pool keeps a few workers warm ahead of demand and grows to `clamp(cores − 1, 1, 16)` under load. `CODEGRAPH_QUERY_POOL_SIZE` sets the cap (`0` serves every read on the server's own thread), `CODEGRAPH_QUERY_POOL_WARM` sets the warm floor (`0` grows only on demand), and `CODEGRAPH_QUERY_IDLE_RETIRE_MS` sets how long an idle worker lives before it is retired down to one (`0` never retires; default 60 seconds).
