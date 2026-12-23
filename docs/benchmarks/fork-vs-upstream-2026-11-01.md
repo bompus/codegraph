@@ -1,6 +1,6 @@
 # Fork against upstream on Node, 2026-11-01, after the Markdown node-model work
 
-> Index and sync results superseded by [fork-vs-upstream-2026-12-22.md](fork-vs-upstream-2026-12-22.md). The MCP server results were not re-run and are still the latest. Kept with its original date and commits.
+> Index and sync results superseded by [fork-vs-upstream-2026-12-22.md](fork-vs-upstream-2026-12-22.md). The MCP server results are still the latest comparison with upstream; the [2026-11-02 run](fork-vs-upstream-node-bun-2026-11-02.md) has later figures for the fork alone. Kept with its original date and commits.
 
 A Node-only comparison at the fork head that lands the Markdown node-model work (#612 and #613). It supersedes [fork-vs-upstream-2026-10-31b.md](fork-vs-upstream-2026-10-31b.md) for every figure it covers. The runner changed from the hand-written `/usr/bin/time` loop to Hyperfine 2.0.0, so every arm was re-run here; figures are not directly comparable to the earlier run.
 

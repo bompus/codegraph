@@ -42,13 +42,13 @@ Most of the change since 2026-11-01 is upstream's:
 | supabase | 7.263 s | 3.440 s | 2.11× | **53% less time** (1.4% / 2.3%) |
 | n8n | 12.890 s | 4.503 s | 2.86× | **65% less time** (1.2% / 1.8%) |
 
-The fork syncs faster on all seven.
+The fork syncs faster on all seven. The timed edit appends a comment and a line of the form `name = 1` to one file. That is not valid Go at the top level of a file, so the gin figures time an edit with a syntax error, on both sides.
 
 **Discourse.** Both builds run a pass that types Ruby method parameters from their call sites; the fork ported it from upstream ([colbymchenry/codegraph#3195](https://github.com/colbymchenry/codegraph/pull/3195)). It read the whole project again whenever an edit added, renamed or removed a top-level variable, as this benchmark's edit does. That took the fork's sync from 1.10 s at `8313e9a0` to 1.59 s at `671171d4`. #625 leaves local variables out of that check. Upstream still has the full re-read; its own time rose from 1.07 s at `cd04b21a`, which predates the pass, to 1.60 s.
 
 ## Graph
 
-Every run of a build made the same graph.
+Every fresh index of a build had the same node and edge counts.
 
 | Corpus | Upstream nodes / edges | Fork nodes / edges | Fork database |
 |---|---:|---:|---:|
@@ -64,7 +64,7 @@ On pretix, upstream has 2,922 more JavaScript methods and 557 more JavaScript cl
 
 ## MCP server: not re-run
 
-This campaign also planned nine MCP server runs and eight watcher runs on n8n. None was completed: they waited behind other benchmarks on the shared host until the campaign's time limit. Two attempts at the first run were rejected for disk stalls while the server read its index, and their results are not used. The latest MCP and watcher figures are therefore still those in [fork-vs-upstream-2026-11-01.md](fork-vs-upstream-2026-11-01.md), for fork `8313e9a0` and upstream `cd04b21a`. They do not describe the two builds on this page: since then the fork's `codegraph_explore` has changed to answer with a compact map by default ([#615](https://github.com/bompus/codegraph/pull/615)).
+This campaign also planned nine MCP server runs and eight watcher runs on n8n. None was completed: they waited behind other benchmarks on the shared host until the campaign's time limit. Two attempts at the first run were rejected for disk stalls while the server read its index, and their results are not used. The latest MCP and watcher comparison with upstream is therefore still the one in [fork-vs-upstream-2026-11-01.md](fork-vs-upstream-2026-11-01.md), for fork `8313e9a0` and upstream `cd04b21a`. The [2026-11-02 run](fork-vs-upstream-node-bun-2026-11-02.md) has later figures for the fork alone, at `671171d4`. They do not describe the two builds on this page: since then the fork's `codegraph_explore` has changed to answer with a compact map by default ([#615](https://github.com/bompus/codegraph/pull/615)).
 
 ## Reproduce
 
