@@ -750,22 +750,29 @@ impl KernelResolver {
             // no pointer to anything else (rocksdb's `std::string* value`), number or character
             // takes it, which counts for more than a class of another name.
             let category = super::cpp_overloads::cpp_type_category(&super::cpp_overloads::cpp_parameter_type(param));
+            let pointee = super::cpp_overloads::cpp_literal_pointee(param);
+            // Only literals, side by side or with macros between them (`"%" PRIu64`): not `"x" + y`.
+            let plain = re!(r#"^(?s:\s*(?:(?:u8|u|U|L)?(?:R"[^(]*\(.*\)[^")]*"|"(?:[^"\\]|\\.)*")|\b[A-Z]\w*\b))+\s*$"#).is_match(arg);
+            // `"x"s`, `"x"_sv`: what the operator returns, a string more likely than a pointer.
+            let suffixed = re!(r#""(?:s|sv|_\w+)$"#).is_match(arg);
             if wide_arg != wide_param && re!(r"string|char|Char|format").is_match(param) {
                 score -= 2;
-            } else if n.language == "cpp" && (category == CppTypeCategory::CString || (category == CppTypeCategory::Char && param.contains('['))) {
-                // A pointer to the literal's own character type, or the array that decays to one.
-                let own = match re!(r#"^(u8|u|U|L)?R?""#).captures(arg).and_then(|c| c.get(1)).map_or("", |m| m.as_str()) {
-                    "u" => re!(r"\bchar16_t\b"),
-                    "U" => re!(r"\bchar32_t\b"),
-                    "L" => re!(r"\bwchar_t\b"),
-                    "u8" => re!(r"\bchar(?:8_t)?\b"),
-                    _ => re!(r"\b[cC]har\b"),
-                };
-                score += if own.is_match(param) { 5 } else { -3 };
-            } else if n.language == "cpp" && re!(r"^\s*(?:const\s+void|void\s+const)\s*\*[\s\w]*(?:=|$)").is_match(param) {
+            } else if n.language == "cpp" && suffixed && category == CppTypeCategory::CString {
+                score -= 3;
+            } else if n.language == "cpp" && plain && pointee.as_deref() == Some("void") {
                 // After `const char*` itself, and ahead of a class it converts to (`std::string`).
                 score += 4;
-            } else if n.language == "cpp" && matches!(category, CppTypeCategory::Pointer | CppTypeCategory::Number | CppTypeCategory::Bool | CppTypeCategory::Char) {
+            } else if let Some(pointee) = pointee.filter(|_| n.language == "cpp" && plain) {
+                // The literal's own character type, or a template's.
+                let own = match re!(r#"^(u8|u|U|L)?R?""#).captures(arg).and_then(|c| c.get(1)).map_or("", |m| m.as_str()) {
+                    "u" => re!(r"^(?:char16_t|Char|CharT)$"),
+                    "U" => re!(r"^(?:char32_t|Char|CharT)$"),
+                    "L" => re!(r"^(?:wchar_t|Char|CharT)$"),
+                    "u8" => re!(r"^(?:char(?:8_t)?|Char|CharT)$"),
+                    _ => re!(r"^(?:char|Char|CharT)$"),
+                };
+                score += if own.is_match(&pointee) { 5 } else { -3 };
+            } else if n.language == "cpp" && plain && matches!(category, CppTypeCategory::CString | CppTypeCategory::Pointer | CppTypeCategory::Number | CppTypeCategory::Bool | CppTypeCategory::Char) {
                 score -= 3;
             } else {
                 score += if re!(r"string|char|Char|\bstr\b").is_match(param) {
