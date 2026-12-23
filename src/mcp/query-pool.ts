@@ -207,10 +207,18 @@ function resolveBusyTimeoutMs(): number {
   return Math.floor(n);
 }
 
+/** The pool's own "busy" answers, told apart by identity so no marker reaches a client. */
+const busyAnswers = new WeakSet<ToolResult>();
+
+/** Whether `result` is the pool saying it is busy, not a tool's answer. */
+export function isBusyAnswer(result: ToolResult): boolean {
+  return busyAnswers.has(result);
+}
+
 /** Success-shaped overload guidance (NEVER isError — see the abandonment rule). */
 function busyGuidance(waitedMs: number): ToolResult {
   const secs = Math.max(1, Math.round(waitedMs / 1000));
-  return {
+  const result: ToolResult = {
     content: [{
       type: 'text',
       text:
@@ -219,6 +227,8 @@ function busyGuidance(waitedMs: number): ToolResult {
         `If you can't wait, use your built-in tools for just this one step.`,
     }],
   };
+  busyAnswers.add(result);
+  return result;
 }
 
 export class QueryPool {

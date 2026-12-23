@@ -5,7 +5,7 @@
  */
 
 import type CodeGraph from '../index';
-import type { QueryPool } from './query-pool';
+import { isBusyAnswer, type QueryPool } from './query-pool';
 import { CodeGraphPackageVersion } from './version';
 import { extractCodeTokens, findNearestCodeGraphRoot, isSameIndexRoot } from '../directory';
 import { WslSharedIndexError } from '../db/wsl-shared-index';
@@ -3989,6 +3989,8 @@ export class ToolHandler {
         const started = opts.startNow ? this.queryPool!.tryRun(toolName, call) : this.queryPool!.run(toolName, call);
         if (!started) return NOT_STARTED;
         raw = await started;
+        // Started, but not done within the pool's own limit: still no answer.
+        if (opts.startNow && isBusyAnswer(raw)) return NOT_STARTED;
       } else {
         raw = await this.executeReadTool(toolName, dispatchArgs);
       }

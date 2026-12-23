@@ -178,6 +178,21 @@ describe('exploreViaDaemon — the hook asking a running daemon (#3284)', () => 
     expect(seen).toEqual([]);
   });
 
+  it.runIf(process.platform !== 'win32')('reaches the daemon when the project is named through a link', async () => {
+    const root = await indexedProject();
+    fs.chmodSync(path.join(root, '.codegraph'), 0o755); // so the daemon listens in the project, whose path the link respells
+    await fakeDaemon(root, CodeGraphPackageVersion, answer('FROM THE DAEMON'));
+    expect(fs.existsSync(path.join(root, '.codegraph', 'daemon.sock'))).toBe(true);
+    const link = `${root}-link`;
+    fs.symlinkSync(root, link);
+    try {
+      await expect(exploreViaDaemon(link, 'how does placeOrder work', 5_000))
+        .resolves.toEqual({ status: 'answered', text: 'FROM THE DAEMON' });
+    } finally {
+      fs.unlinkSync(link);
+    }
+  });
+
   // A daemon of the same version string that predates this request, like a
   // build from main before it landed, answers "method not found".
   it('is unavailable when the daemon does not know the request', async () => {

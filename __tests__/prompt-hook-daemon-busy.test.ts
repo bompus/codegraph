@@ -170,6 +170,20 @@ describe('ToolHandler.execute with startNow (#3284)', () => {
     expect(queued).toEqual([]);
   });
 
+  it('returns NOT_STARTED, not the busy notice, when the worker outlasts the pool\'s limit', async () => {
+    const root = await indexedProject();
+    const handler = await openHandler(root);
+    const pool = new QueryPool({ root: null, size: 1, idleShrinkMs: 0, softTimeoutMs: 50, createWorker: () => new HeldWorker() });
+    cleanups.push(() => pool.destroy());
+    pool.warm();
+    await new Promise((r) => setTimeout(r, 10));
+    handler.setQueryPool(pool);
+
+    expect(await handler.execute('codegraph_explore', { query: 'placeOrder' }, undefined, undefined, undefined, undefined, { startNow: true })).toBe(NOT_STARTED);
+    const plain = await handler.execute('codegraph_explore', { query: 'placeOrder' });
+    expect(plain.content[0]?.text).toContain('CodeGraph is busy');
+  });
+
   it('answers from an idle worker as a plain call would', async () => {
     const root = await indexedProject();
     const handler = await openHandler(root);
