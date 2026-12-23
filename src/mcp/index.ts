@@ -210,7 +210,8 @@ export async function connectAnyDaemonCandidate(
     if (left <= 0) break;
     const s = await connect(candidate, CodeGraphPackageVersion, Math.min(DAEMON_HELLO_TIMEOUT_MS, left));
     if (s !== null && typeof s !== 'string') return s;
-    refused ??= s;
+    // No proof says least: it must not hide an older server the caller replaces.
+    if (refused === null || refused === 'unproven') refused = s ?? refused;
   }
   return refused;
 }

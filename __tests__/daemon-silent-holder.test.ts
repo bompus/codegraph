@@ -115,6 +115,9 @@ describe('the probe of the socket candidates', () => {
       expect(await connectAnyDaemonCandidate(['first', 'second'], undefined, answers(socket))).toBe(socket);
       expect(await connectAnyDaemonCandidate(['first', 'second'], undefined, answers(null))).toBe(refusal);
     }
+    // A stand-in does not hide this user's older server, which the caller replaces.
+    const older = async (where: string) => (where === 'first' ? 'unproven' as const : 'older-version' as const);
+    expect(await connectAnyDaemonCandidate(['first', 'second'], undefined, older)).toBe('older-version');
   });
 });
 
