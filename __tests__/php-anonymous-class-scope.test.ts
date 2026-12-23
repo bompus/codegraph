@@ -221,10 +221,12 @@ const CASES: Record<string, { uses?: string; head: string; body: string; reaches
   ThisThenParent: { head: 'extends \\Deep\\Base { use \\Deep\\Pings;', body: '$this->ping() ?? parent::ping()', reaches: ['Deep::Base::ping', 'Deep::Pings::ping'] },
   ParentThenThis: { head: 'extends \\Deep\\Base { use \\Deep\\Pings;', body: 'parent::ping() ?? $this->ping()', reaches: ['Deep::Base::ping', 'Deep::Pings::ping'] },
   MethodLetterCase: { head: 'extends \\Deep\\Base { use \\Deep\\One;', body: 'parent::PING() . $this->BOTH()', reaches: ['Deep::Base::ping', 'Deep::One::both'] },
+  // The nearest declaration wins, whichever case a farther one is written in.
+  NearerLetterCase: { head: 'extends \\Deep\\Near', body: 'parent::PONG()', reaches: ['Deep::Near::pong'] },
   BareFunction: { head: 'extends \\Deep\\Base', body: 'ping() . parent::ping()', reaches: ['Deep::Base::ping'] },
   Nested: { head: 'extends \\Deep\\Base', body: '(new class extends \\Other\\Base { public function in() { return parent::ping(); } })->in() . parent::ping()', reaches: ['Deep::Base::ping', 'Other::Base::ping'] },
 };
-FILES['deep/odd-name.php'] = '<?php\nnamespace Deep;\n\nclass Base\n{\n    public static function ping() { return 1; }\n}\n\ntrait Pings\n{\n    public static function ping() { return 3; }\n}\n\ntrait One\n{\n    public function both() { return 1; }\n}\n\ntrait Two\n{\n    public function both() { return 2; }\n}\n';
+FILES['deep/odd-name.php'] = '<?php\nnamespace Deep;\n\nclass Base\n{\n    public static function ping() { return 1; }\n}\n\nclass Far\n{\n    public function PONG() { return 1; }\n}\n\nclass Near extends Far\n{\n    public function pong() { return 2; }\n}\n\ntrait Pings\n{\n    public static function ping() { return 3; }\n}\n\ntrait One\n{\n    public function both() { return 1; }\n}\n\ntrait Two\n{\n    public function both() { return 2; }\n}\n';
 FILES['deep/Base.php'] = '<?php\nnamespace Other;\n\nclass Base\n{\n    public static function ping() { return 2; }\n    public function solo() { return 2; }\n}\n';
 for (const [name, c] of Object.entries(CASES)) {
   const open = c.head.includes('{ use') ? c.head : `${c.head} {`;
