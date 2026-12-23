@@ -309,7 +309,7 @@ pub fn is_literal_receiver(kind: &str) -> bool {
             | "float_literal" | "int_literal" | "decimal_integer_literal" | "real_literal"
             | "char_literal" | "character_literal" | "rune_literal" | "regex" | "regex_literal"
             | "true" | "false" | "boolean_literal" | "bool_literal" | "none" | "null" | "nil"
-            | "null_literal" | "undefined"
+            | "nil_literal" | "null_literal" | "undefined"
             | "list" | "list_literal" | "array" | "array_literal" | "array_creation_expression"
             | "dictionary" | "dict_literal" | "object" | "tuple" | "set"
     )
