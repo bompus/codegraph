@@ -27,7 +27,13 @@ if (!dir || dir.startsWith('--')) {
 }
 const flag = (name) => {
   const i = args.indexOf(name);
-  return i >= 0 ? args[i + 1] : undefined;
+  if (i < 0) return undefined;
+  const value = args[i + 1];
+  if (value === undefined || value.startsWith('--')) {
+    console.error(`${name} needs a value${value ? `, got the option ${value}` : ''}`);
+    process.exit(2);
+  }
+  return value;
 };
 const has = (name) => args.includes(name);
 const date = flag('--date') ?? new Date().toISOString().slice(0, 10);
@@ -181,7 +187,7 @@ const cells = PANELS.map(({ kind }) => corpora.map((corpus) => {
     console.error(`${corpus} ${kind} is ${fmt(speed)}x, outside the chart's ${axis.low}x-${axis.high}x axis; widen it`);
     process.exit(1);
   }
-  const text = verdict(1 / speed, base, cand);
+  const text = verdict(cand.median / base.median, base, cand);
   if (text.endsWith('faster')) return { speed, cls: 'good', label: `${fmt(speed)}×` };
   if (text.endsWith('slower')) return { speed, cls: 'bad', label: text };
   return { speed, cls: 'tie', label: 'no clear change' };

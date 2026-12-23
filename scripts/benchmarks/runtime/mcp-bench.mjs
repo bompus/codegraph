@@ -4,8 +4,6 @@
 // Measures: start to first explore answer, warm explore latency, 8 explores at
 // once, watcher sync of one edited file, then idle memory and CPU. Also records
 // how many characters each arm's answers hold.
-// MCP_BENCH_WATCH_EDITS=<n> times n watcher syncs, one edit each (watchSyncMsAll), skipping
-// the idle phase; without it one sync is timed.
 import { spawn, execFileSync } from 'node:child_process';
 import { performance } from 'node:perf_hooks';
 import fs from 'node:fs';
@@ -13,11 +11,6 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 
 const [, , arm, runtime, build, repoRaw, cgName, EDIT, queriesFile] = process.argv;
-const watchEdits = Number(process.env.MCP_BENCH_WATCH_EDITS || 0);
-if (!Number.isInteger(watchEdits) || watchEdits < 0) {
-  console.error(`MCP_BENCH_WATCH_EDITS is "${process.env.MCP_BENCH_WATCH_EDITS}"; give a whole number of edits, or unset it`);
-  process.exit(2);
-}
 if (!queriesFile) throw new Error('usage: mcp-bench.mjs <arm> <runtime> <build> <repo> <cgdir-name> <edit-file> <queries.json>');
 const repo = path.resolve(repoRaw);
 // The daemon's pid and socket live under the bench-specific index dir. Without
@@ -136,30 +129,22 @@ Object.assign(out, Object.fromEntries(Object.entries(snapshot(pid)).map(([k, v])
 
 const file = path.join(repo, EDIT);
 const orig = fs.readFileSync(file, 'utf8');
-const watchMs = [];
-for (let n = 0; n < Math.max(1, watchEdits); n++) {
-  if (n > 0) await sleep(5000); // Let the work a sync defers finish before the next edit.
-  const before = indexedAt();
-  const ts = performance.now();
-  fs.writeFileSync(file, orig + `\nexport function benchProbe${Date.now()}() { return 1; }\n`);
-  watchMs.push(Math.round(await waitReindexed(before, ts)));
-  const mid = indexedAt();
-  fs.writeFileSync(file, orig);
-  await waitReindexed(mid, performance.now());
-}
-out.watchSyncMs = [...watchMs].sort((a, b) => a - b)[Math.floor(watchMs.length / 2)];
-if (watchEdits > 0) out.watchSyncMsAll = watchMs;
+const before = indexedAt();
+const ts = performance.now();
+fs.writeFileSync(file, orig + `\nexport function benchProbe${Date.now()}() { return 1; }\n`);
+out.watchSyncMs = Math.round(await waitReindexed(before, ts));
+const mid = indexedAt();
+fs.writeFileSync(file, orig);
+await waitReindexed(mid, performance.now());
 
-if (watchEdits === 0) {
-  // Idle: wait past the fork's 60 s worker-retire window, then sample RSS and CPU over 60 s.
-  await sleep(70000);
-  Object.assign(out, Object.fromEntries(Object.entries(snapshot(pid)).map(([k, v]) => [`idle_${k}`, v])));
-  const pids = tree([child.pid, pid]);
-  const c0 = ticks(pids); const i0 = performance.now();
-  await sleep(60000);
-  const c1 = ticks(tree([child.pid, pid]));
-  out.idleCpuPct = Number((((c1 - c0) * 10) / (performance.now() - i0) * 100).toFixed(3));
-}
+// Idle: wait past the fork's 60 s worker-retire window, then sample RSS and CPU over 60 s.
+await sleep(70000);
+Object.assign(out, Object.fromEntries(Object.entries(snapshot(pid)).map(([k, v]) => [`idle_${k}`, v])));
+const pids = tree([child.pid, pid]);
+const c0 = ticks(pids); const i0 = performance.now();
+await sleep(60000);
+const c1 = ticks(tree([child.pid, pid]));
+out.idleCpuPct = Number((((c1 - c0) * 10) / (performance.now() - i0) * 100).toFixed(3));
 
 child.stdin.end();
 child.kill();
