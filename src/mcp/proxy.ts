@@ -152,7 +152,7 @@ export async function runProxy(
  * rather than send it tool calls and put its answers in front of the agent.
  * Unlike {@link runProxy} it does NOT pipe — the caller owns the socket. Used by
  * the local-handshake proxy's background connect. `helloTimeoutMs` bounds the
- * wait for the hello, and again for the proof, so a caller with a deadline can
+ * wait for the hello and the proof together, so a caller with a deadline can
  * spend no more than it has.
  */
 export async function connectWithHello(
@@ -161,6 +161,7 @@ export async function connectWithHello(
   helloTimeoutMs: number = DAEMON_HELLO_TIMEOUT_MS,
 ): Promise<net.Socket | 'older-version' | 'version-mismatch' | 'unproven' | null> {
   if (process.platform !== 'win32' && !fs.existsSync(socketPath)) return null;
+  const deadline = Date.now() + helloTimeoutMs;
   const socket = net.createConnection(socketPath);
   socket.setEncoding('utf8');
   // Keep an 'error' listener attached for the socket's ENTIRE life. readHelloLine
@@ -193,7 +194,7 @@ export async function connectWithHello(
   // Before any byte of the session, the daemon proves it holds this user's key.
   const challenge = newDaemonChallenge();
   sendClientHello(socket, challenge);
-  const proof = await readProofLine(socket, helloTimeoutMs).catch(() => undefined);
+  const proof = await readProofLine(socket, Math.max(1, deadline - Date.now())).catch(() => undefined);
   // Read once the proof is in: the daemon answering the first challenge makes the key.
   const key = proof === undefined ? null : readDaemonKey();
   if (!key || !daemonProofMatches(key, challenge, socketPath, proof)) {

@@ -121,4 +121,20 @@ describe('connectWithHello — the daemon proves it runs as this user (#3284)', 
     expect(daemon.requests).toEqual([]);
     expect(stderr.mock.calls.some(([line]) => String(line).includes('could not prove it runs as this user'))).toBe(true);
   });
+
+  it('gives a peer one limit for its hello and its proof together', async () => {
+    vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    const where = uniqueSocketPath();
+    const server = net.createServer((peer) => {
+      peer.on('error', () => {});
+      peer.resume();
+      setTimeout(() => peer.write(JSON.stringify({ codegraph: CodeGraphPackageVersion, pid: process.pid, protocol: 1, socketPath: where }) + '\n'), 600);
+    });
+    await new Promise<void>((resolve) => server.listen(where, resolve));
+    cleanups.push(() => new Promise<void>((resolve) => { server.close(() => resolve()); }));
+
+    const started = Date.now();
+    expect(await connectWithHello(where, CodeGraphPackageVersion, 1_000)).toBe('unproven');
+    expect(Date.now() - started).toBeLessThan(1_400); // two limits in a row would take 1.6 s
+  });
 });
