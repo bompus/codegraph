@@ -191,7 +191,7 @@ const DAEMON_CONNECT_RETRY_DELAY_MS = 25;
 
 /**
  * Probe the daemon's socket candidates in order (the in-project path first);
- * the first that answers wins. With a `deadline`, no hello wait runs past it.
+ * the first that gives a session wins. With a `deadline`, no hello wait runs past it.
  * The connect and the clock are injectable for tests.
  */
 export async function connectAnyDaemonCandidate(
@@ -200,26 +200,31 @@ export async function connectAnyDaemonCandidate(
   connect: typeof connectWithHello = connectWithHello,
   now: () => number = Date.now,
 ): Promise<Awaited<ReturnType<typeof connectWithHello>>> {
+  // An answer that is no session (another version, or no proof) says something
+  // listens, so the caller replaces it or serves in-process instead of spawning
+  // and polling for 6s. It settles nothing about the other candidates: another
+  // user's stand-in on the first must not hide this user's daemon on the next.
+  let refused: Exclude<Awaited<ReturnType<typeof connectWithHello>>, object> = null;
   for (const candidate of candidates) {
     const left = deadline - now();
-    if (left <= 0) return null;
+    if (left <= 0) break;
     const s = await connect(candidate, CodeGraphPackageVersion, Math.min(DAEMON_HELLO_TIMEOUT_MS, left));
-    // A wrong-version daemon IS up — definitive; propagate so the caller
-    // replaces it (an older release) or serves in-process instead of
-    // spawning + polling for 6s. Don't keep probing fallbacks past it.
-    if (s) return s;
+    if (s !== null && typeof s !== 'string') return s;
+    // No proof says least: it must not hide an older server the caller replaces.
+    if (refused === null || refused === 'unproven') refused = s ?? refused;
   }
-  return null;
+  return refused;
 }
 
 /**
  * Probe for a daemon every `retryDelayMs` until one answers or `budgetMs` of
  * wall time is spent. `probe` gets the deadline, and caps its own hello wait to
- * it. Resolves the socket, or null once the budget is spent or a daemon of
- * another version answers. The clock is injectable for tests.
+ * it. Resolves the socket, or null once the budget is spent, a daemon of
+ * another version answers, or one can't prove it runs as this user. The clock
+ * is injectable for tests.
  */
 export async function pollForDaemon<S>(
-  probe: (deadline: number) => Promise<S | 'older-version' | 'version-mismatch' | null>,
+  probe: (deadline: number) => Promise<S | 'older-version' | 'version-mismatch' | 'unproven' | null>,
   budgetMs: number = DAEMON_CONNECT_BUDGET_MS,
   retryDelayMs: number = DAEMON_CONNECT_RETRY_DELAY_MS,
   clock: { now(): number; sleep(ms: number): Promise<void> } = { now: Date.now, sleep },
@@ -230,8 +235,9 @@ export async function pollForDaemon<S>(
     if (clock.now() >= deadline) return null;
     const answer = await probe(deadline);
     // Another version answering, older or not, waits for the next retry: one
-    // replacement per attempt, so this can never loop.
-    if (answer === 'older-version' || answer === 'version-mismatch') return null;
+    // replacement per attempt, so this can never loop. One that can't prove it
+    // runs as this user gets no session; it serves in-process.
+    if (answer === 'older-version' || answer === 'version-mismatch' || answer === 'unproven') return null;
     if (answer) return answer;
   }
 }
@@ -857,6 +863,10 @@ export class MCPServer {
       // Fast path: a daemon may already be listening (on either candidate).
       const probe = await connectAnyCandidate();
       if (probe === 'version-mismatch') return null; // definitive — serve in-process, don't poll for 6s
+      // Something of this version answers where the daemon listens but can't
+      // prove it runs as this user: no session goes through it, and none is
+      // spawned to fight it for the socket. Serve in-process.
+      if (probe === 'unproven') return null;
       if (probe && probe !== 'older-version') return probe;
       // A daemon of an older release answered — or none did, while the project
       // lock may still name one on a socket we don't probe (on Windows, daemons

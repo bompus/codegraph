@@ -1080,11 +1080,18 @@ fn go_bare_result(
 
     /// importedFqnOf — the import mapping whose localName is the type.
     pub(super) fn imported_fqn_of(&mut self, type_name: &str, r: &ResolveRefIn) -> Res<Option<String>> {
-        Ok(self
+        let imported = self
             .import_mappings(&r.file_path)?
             .iter()
             .find(|i| i.local_name == type_name)
-            .map(|i| i.source.clone()))
+            .map(|i| i.source.clone());
+        if imported.is_some() || r.language != "java" {
+            return Ok(imported);
+        }
+        // A Java class the file names without importing it by name: its own
+        // package's, or the one its on-demand imports supply (#3291).
+        let scoped = self.java_class_in_scope(type_name, &r.file_path)?.flatten();
+        Ok(scoped.map(|n| super::java_receiver_type::java_type_fqn(&n)))
     }
 
     /// matchReference's chain arms in TS dispatch order — at most one runs

@@ -2342,9 +2342,10 @@ export interface ToolResult {
 export interface ExecuteOptions {
   /**
    * Start the call now or not at all: when the handler is closing, the
-   * project's post-open catch-up is still running, or every warm pool worker
-   * is busy, `execute` returns {@link NOT_STARTED} at once instead of waiting
-   * or queueing. For a caller with its own way to answer, the prompt hook
+   * project's post-open catch-up is still running, or an attached pool has no
+   * idle warm worker (all busy, none started yet, or the pool gave up),
+   * `execute` returns {@link NOT_STARTED} at once instead of waiting, queueing
+   * or running on this thread. Without a pool the call runs in-process. For a caller with its own way to answer, the prompt hook
    * (#3284), which should not hold a prompt behind other work.
    */
   startNow?: boolean;
@@ -3984,6 +3985,9 @@ export class ToolHandler {
         // Started, but not done within the pool's own limit: still no answer.
         if (opts.startNow && isBusyAnswer(raw)) return NOT_STARTED;
       } else {
+        // A pool that cannot take the call: running it here would hold this
+        // thread, and with it every session the daemon serves.
+        if (opts.startNow && this.queryPool) return NOT_STARTED;
         raw = await this.executeReadTool(toolName, dispatchArgs);
       }
       const answeredFrom = raw._cgAnswerFiles;
