@@ -608,13 +608,13 @@ impl KernelResolver {
                 }
                 let Some(line) = lines.get(i as usize) else { continue };
                 match &included_end {
-                    Some(end) if line.trim_end() == end => included_end = None,
+                    Some(end) if closes_ruby_block(line, end) => included_end = None,
                     Some(_) => {}
                     None => {
                         if let Some(opener) = re!(r"^(\s*)(included|class_methods)\s+do\b").captures(line) {
                             let end = format!("{}end", &opener[1]);
                             let included = &opener[2] == "included";
-                            let close = (i as usize + 1..decl.end_line as usize).find(|j| lines.get(*j).is_some_and(|l| l.trim_end() == end));
+                            let close = (i as usize + 1..decl.end_line as usize).find(|j| lines.get(*j).is_some_and(|l| closes_ruby_block(l, &end)));
                             found.class_method_blocks.extend(close.map(|j| (line_no, j as i64 + 1, included)));
                             if included && close.is_some() {
                                 included_end = Some(end);
@@ -637,8 +637,10 @@ impl KernelResolver {
                     "extend" => &mut found.extended,
                     _ => &mut found.included,
                 };
+                // The block's `extend` is the including class's, not the concern's own.
                 if kind == "extend" && included_end.is_some() {
-                    found.extended_when_included.splice(0..0, qns.iter().cloned());
+                    found.extended_when_included.splice(0..0, qns);
+                    continue;
                 }
                 // `unshift(...names)`: later lines come before earlier ones.
                 qns.extend(std::mem::take(list));
@@ -680,7 +682,7 @@ impl KernelResolver {
                 self.ruby_visit_ancestor(i, instance, run, seen, order)?;
             }
             if !instance {
-                for e in &m.extended {
+                for e in m.extended.iter().chain(&m.extended_when_included) {
                     self.ruby_visit_ancestor(e, instance, run, seen, order)?;
                 }
             }
@@ -859,7 +861,7 @@ impl KernelResolver {
     /// indexed class or module has that qualified name.
     pub(super) fn ruby_lexical_constant(&mut self, name: &str, r: &ResolveRefIn) -> Res<Option<String>> {
         if let Some(root) = name.strip_prefix("::") {
-            return self.ruby_known_constant(root);
+            return self.ruby_known_constant(root, r);
         }
         // Module.nesting: the classes and modules whose bodies enclose the
         // site, innermost first. `class Other::App` opens `Other::App` alone,
@@ -872,7 +874,7 @@ impl KernelResolver {
             .collect();
         nesting.sort_by_key(|n| n.end_line - n.start_line);
         for scope in &nesting {
-            if let Some(qn) = self.ruby_known_constant(&format!("{}::{name}", scope.qualified_name))? {
+            if let Some(qn) = self.ruby_known_constant(&format!("{}::{name}", scope.qualified_name), r)? {
                 return Ok(Some(qn));
             }
         }
@@ -882,7 +884,7 @@ impl KernelResolver {
             let ancestry = self.ruby_ancestry_ordered(&class.qualified_name, false, ruby_run_of(&r.file_path))?;
             let mut inherited: Vec<String> = Vec::new();
             for a in ancestry.iter().filter(|a| **a != class.qualified_name) {
-                if let Some(qn) = self.ruby_known_constant(&format!("{a}::{name}"))? {
+                if let Some(qn) = self.ruby_known_constant(&format!("{a}::{name}"), r)? {
                     if !inherited.contains(&qn) {
                         inherited.push(qn);
                     }
@@ -894,16 +896,12 @@ impl KernelResolver {
                 _ => return Ok(None),
             }
         }
-        self.ruby_known_constant(name)
+        self.ruby_known_constant(name, r)
     }
 
-    /// `qn` when an indexed Ruby class or module has that qualified name.
-    fn ruby_known_constant(&mut self, qn: &str) -> Res<Option<String>> {
-        let known = self
-            .nodes_by_qualified_name(qn)?
-            .iter()
-            .any(|n| n.language == "ruby" && matches!(n.kind.as_str(), "class" | "module"));
-        Ok(known.then(|| qn.to_string()))
+    /// `qn` when an indexed Ruby class or module the reference's run loads has that qualified name.
+    fn ruby_known_constant(&mut self, qn: &str, r: &ResolveRefIn) -> Res<Option<String>> {
+        Ok((!self.ruby_namespaces_named(qn, ruby_run_of(&r.file_path))?.is_empty()).then(|| qn.to_string()))
     }
 
     /// Among several same-named Ruby classes or modules, a constant written
@@ -921,7 +919,7 @@ impl KernelResolver {
         let Some(qn) = self.ruby_lexical_constant(&spelled, r)? else {
             return Ok(candidates);
         };
-        Ok(candidates.into_iter().filter(|n| !is_const(n) || n.qualified_name == qn).collect())
+        Ok(candidates.into_iter().filter(|n| !is_const(n) || n.qualified_name.trim_start_matches("::") == qn).collect())
     }
 
     /// rubyConstantQn: the class or module a constant written inside `scope`
@@ -1217,6 +1215,11 @@ pub(super) struct RubyMixins {
     /// (true), where they are written `def self.`.
     pub(super) class_method_blocks: Vec<(i64, i64, bool)>,
     pub(super) superclass: Option<String>,
+}
+
+/// Whether a line is the `end` of the block whose closing line starts with `end`, comment or not.
+fn closes_ruby_block(line: &str, end: &str) -> bool {
+    line.strip_prefix(end).is_some_and(|rest| !rest.starts_with(|c: char| c.is_alphanumeric() || matches!(c, '_' | '?' | '!' | ':')))
 }
 
 /// The keyword and constants an `include` / `extend` / `prepend` line names.

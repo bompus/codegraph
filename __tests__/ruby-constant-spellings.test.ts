@@ -40,6 +40,18 @@ const FILES: Record<string, string> = {
   end
 end
 `),
+  // Another program's namesakes, nested where production code would look first.
+  'lib/parent.rb': klass('Parent', 'build'),
+  'lib/helper.rb': 'module Helper\n  def help\n    1\n  end\nend\n',
+  'test/support/admin_doubles.rb': inModule('Admin', klass('Widget', 'build') + klass('Parent', 'build') + 'module Helper\nend\n'),
+  'lib/admin.rb': inModule('Admin', `class Panel < Parent
+  include Helper
+
+  def made
+    Widget.new
+  end
+end
+`),
   'lib/mixed.rb': `class Mixed
   include First
   include Second
@@ -71,6 +83,16 @@ function callees(caller: string): string[] {
 }
 
 describe('a Ruby constant with namesakes', () => {
+  it("is never a test suite's class in production code: made, inherited or mixed in", () => {
+    const targets = (qualified: string, kind: string) => {
+      const from = [...cg.getNodesByKind('class'), ...cg.getNodesByKind('method')].find((n) => n.qualifiedName === qualified)!;
+      return cg.getOutgoingEdges(from.id).filter((e) => e.kind === kind).map((e) => cg.getNode(e.target)!.filePath);
+    };
+    expect(targets('Admin::Panel::made', 'instantiates')).toEqual(['lib/widget.rb']);
+    expect(targets('Admin::Panel', 'extends')).toEqual(['lib/parent.rb']);
+    expect(targets('Admin::Panel', 'implements')).toEqual(['lib/helper.rb']);
+  });
+
   it.each([
     ['Host::Use::bare', 'lib/widget.rb'],
     ['Host::Use::rooted', 'lib/widget.rb'],
