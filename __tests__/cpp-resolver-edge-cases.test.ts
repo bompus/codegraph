@@ -239,6 +239,22 @@ describe('C++ calls', () => {
     }
   });
 
+  it("takes a string literal for a `const char*` ahead of a `const void*`", async () => {
+    const cg = await indexed({
+      'take.cc': lines(
+        'void Take(const std::string& text) {}',
+        'void Take(const void* data) {}',
+        'void Take(const char* text) {}',
+        'void Run() { Take("x"); }',
+      ),
+    });
+    try {
+      expect(reached(cg, 'Run', 'calls', 4).map((r) => r.split(' ')[0])).toEqual(['Take:3']);
+    } finally {
+      cg.close();
+    }
+  });
+
   it("is not what a header's unnamed namespace declares, named by a file that does not include it", async () => {
     const cg = await indexed({
       'conformance/matchers.h': lines('namespace conformance {', 'namespace {', 'int RawPayload(int response) { return response; }', '}  // namespace', '}  // namespace conformance'),
