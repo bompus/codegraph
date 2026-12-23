@@ -1,5 +1,6 @@
 //! What a Python name means at a call: the def that runs below
-//! `typing.overload` stubs, or a builtin.
+//! `typing.overload` stubs, a builtin, or a name the code around the call binds
+//! itself.
 
 use super::iteration::{descendant_for_position, named_children};
 use super::*;
@@ -103,5 +104,42 @@ impl KernelResolver {
             && !self.import_mappings(&r.file_path)?.iter().any(|m| m.local_name == r.reference_name)
             && innermost_binding(&self.bindings(&r.file_path)?, &r.reference_name, Some(r.line)).is_none()
             && !self.python_expression_binds(&r.reference_name, r))
+    }
+
+    /// Whether the function around `r`, or one enclosing it, binds `name`: a
+    /// parameter, an assignment, a loop or `with` target. A class body in
+    /// between binds nothing a method sees, and the module's own binding is
+    /// not this.
+    pub(super) fn python_bound_in_function(&mut self, name: &str, r: &ResolveRefIn) -> Res<bool> {
+        let rows = self.bindings(&r.file_path)?;
+        let Some(binding) = rows
+            .iter()
+            .filter(|b| b.name == name && b.scope_start <= r.line && b.scope_end >= r.line && self.python_function_scope(b, &r.file_path))
+            .min_by_key(|b| b.scope_end - b.scope_start)
+        else {
+            return Ok(false);
+        };
+        if binding.kind != "local" {
+            return Ok(binding.kind == "param");
+        }
+        // `global handler` makes the function's assignment the module's.
+        let (from, to) = (binding.scope_start.max(1) as u32 - 1, binding.scope_end.max(0) as u32);
+        let Some(file) = self.read_file(&r.file_path) else { return Ok(true) };
+        let global = file.lines_containing("global").iter().filter(|i| (from..to).contains(i)).any(|i| {
+            let line = file.line(*i as usize).unwrap_or("").split('#').next().unwrap_or("").trim_start();
+            line.strip_prefix("global ").is_some_and(|names| names.split([',', ';']).any(|n| n.trim() == name))
+        });
+        Ok(!global)
+    }
+
+    /// Whether a binding's scope is a function's, not a class body's or the module's.
+    fn python_function_scope(&self, binding: &KBinding, file: &str) -> bool {
+        self.nodes_in_file(file).is_ok_and(|nodes| {
+            nodes
+                .iter()
+                .filter(|n| matches!(n.kind.as_str(), "function" | "method" | "class") && n.start_line <= binding.scope_start.max(1) && n.end_line >= binding.scope_end)
+                .min_by_key(|n| n.end_line - n.start_line)
+                .is_some_and(|n| n.kind != "class")
+        })
     }
 }
