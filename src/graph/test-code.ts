@@ -6,7 +6,9 @@
  * name (a nested `Tests` class, a `tests` module the extractor names), and, for
  * Rust, the source itself: `#[cfg(test)] mod tests { … }` lives inside `src/`,
  * and the extractor neither mints a node for the module nor prefixes the names
- * declared in it, so a mock there is invisible to the first two readings.
+ * declared in it, so a mock there is invisible to the first two readings. The
+ * same holds for the module's out-of-line form, `src/store/tests.rs` behind a
+ * `#[cfg(test)] mod tests;` in `src/store.rs`, which only the parent shows.
  */
 
 import type { Node } from '../types';
@@ -14,14 +16,107 @@ import { blankRustCode } from '../resolution/rust-scope';
 import { isTestFile } from '../search/query-utils';
 import { isTestScope } from './dead-code';
 
-/** `#[cfg(test)]`, or `test` as one condition of `#[cfg(all(…))]`. `not(test)` is neither. */
-const CFG_TEST = /^#\[cfg\((?:test\)|all\((?:.*,\s*)?test\s*[,)])/;
+/** `#[cfg(test)]`, or `test` as one condition of `#[cfg(all(…))]`, spaces removed. `not(test)` is neither. */
+const CFG_TEST = /^#\[cfg\((?:test,?\)|all\((?:.*,)?test[,)])/;
 
-/** `node` is test code. `source` is the node's file, read when the caller has it. */
-export function isTestCode(node: Node, source?: string): boolean {
+/** The kinds whose own name can be a test scope's: `mod tests`, `class Tests`. */
+const SCOPE_KINDS = new Set<Node['kind']>(['class', 'struct', 'interface', 'trait', 'protocol', 'enum', 'module', 'namespace']);
+
+/** A project file's source, or undefined when it can't be read. */
+export type SourceReader = (filePath: string) => string | undefined;
+
+/** `node` is test code. `readSource` reads project files, for the Rust readings; without it they are skipped. */
+export function isTestCode(node: Node, readSource?: SourceReader): boolean {
   if (isTestFile(node.filePath)) return true;
-  if (node.qualifiedName && isTestScope(node.qualifiedName)) return true;
-  return node.language === 'rust' && source !== undefined && inCfgTestModule(source, node.startLine);
+  // A member or function merely named `test` or `tests` is no test scope; only
+  // what encloses it, or a type or module of that name, is.
+  // An Erlang name's arity (`mymod::test/0`) comes off first.
+  const qualified = node.qualifiedName?.replace(/\/\d{1,3}$/, '');
+  const scope = SCOPE_KINDS.has(node.kind) || !qualified?.endsWith(node.name)
+    ? qualified
+    : qualified.slice(0, -node.name.length);
+  if (scope && isTestScope(scope)) return true;
+  if (node.language !== 'rust' || !readSource) return false;
+  const source = readSource(node.filePath);
+  if (source !== undefined && inCfgTestModule(source, node.startLine)) return true;
+  return inCfgTestFile(node.filePath.replace(/\\/g, '/'), readSource);
+}
+
+/**
+ * `filePath` (project-relative) is a Rust module file its parent declares
+ * under a test `cfg`: `src/store/tests.rs` or `src/store/tests/mod.rs` behind
+ * `#[cfg(test)] mod tests;` in `src/store.rs`, `src/store/mod.rs` or a crate
+ * root in `src/store/`. A module that such a file declares is test code too.
+ * `#[path]` and modules declared inside inline blocks are not followed.
+ */
+export function inCfgTestFile(filePath: string, readSource: SourceReader, depth = 0): boolean {
+  if (depth > 4 || !filePath.endsWith('.rs')) return false;
+  const parts = filePath.split('/');
+  const base = parts.pop()!;
+  if (base === 'lib.rs' || base === 'main.rs') return false;
+  const name = base === 'mod.rs' ? parts.pop() : base.slice(0, -3);
+  // Only a name Rust can declare is a module (`odd(name.rs` never is), and
+  // only such a name is ever written into the declaration's pattern.
+  if (!name || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) || parts.length === 0) return false;
+  const dir = parts.join('/');
+  for (const owner of [`${dir}.rs`, `${dir}/mod.rs`, `${dir}/lib.rs`, `${dir}/main.rs`]) {
+    const source = readSource(owner);
+    if (source === undefined) continue;
+    const declared = rustModDeclaration(source, name);
+    if (declared === 'cfg-test') return true;
+    if (declared === 'plain' && inCfgTestFile(owner, readSource, depth + 1)) return true;
+  }
+  return false;
+}
+
+/**
+ * The attributes `lines[i]` starts with, each possibly over several lines:
+ * whether one is a test `cfg`, and the line and text that follow them.
+ */
+function readAttributes(lines: string[], i: number): { cfgTest: boolean; line: number; rest: string } {
+  let cfgTest = false;
+  let rest = lines[i]!.trim();
+  while (rest.startsWith('#[')) {
+    let attribute = '';
+    let depth = 0;
+    let end = -1;
+    for (;;) {
+      for (let k = 0; k < rest.length; k++) {
+        if (rest[k] === '[') depth++;
+        else if (rest[k] === ']' && --depth === 0) { end = k + 1; break; }
+      }
+      if (end >= 0 || i + 1 >= lines.length) break;
+      attribute += rest;
+      rest = lines[++i]!.trim();
+    }
+    attribute += end < 0 ? rest : rest.slice(0, end);
+    if (CFG_TEST.test(attribute.replace(/\s+/g, ''))) cfgTest = true;
+    rest = end < 0 ? '' : rest.slice(end).trim();
+  }
+  return { cfgTest, line: i, rest };
+}
+
+/** How `source` declares the out-of-line module `name` at its top level: under a test `cfg`, plainly, or not at all. */
+function rustModDeclaration(source: string, name: string): 'cfg-test' | 'plain' | undefined {
+  // `name` is an identifier (inCfgTestFile); `mod r#type;` loads `type.rs`.
+  const decl = new RegExp(`^(?:pub(?:\\([^)]*\\))?\\s+)?mod\\s+(?:r#)?${name}\\s*;`);
+  let armed = false;
+  let found: 'plain' | undefined;
+  const lines = blankRustCode(source).split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    // Indented: inside a block, where a `mod x;` loads a file further down.
+    if (/^\s+\S/.test(lines[i]!)) { armed = false; continue; }
+    const attributes = readAttributes(lines, i);
+    i = attributes.line;
+    if (attributes.cfgTest) armed = true;
+    if (attributes.rest === '') continue;
+    if (decl.test(attributes.rest)) {
+      if (armed) return 'cfg-test';
+      found = 'plain';
+    }
+    armed = false;
+  }
+  return found;
 }
 
 /**
@@ -34,10 +129,10 @@ export function inCfgTestModule(source: string, line: number): boolean {
   const lines = blankRustCode(source).split('\n');
   let armed = false;
   for (let i = 0; i < lines.length && i < line; i++) {
-    const text = lines[i]!.trim();
-    if (CFG_TEST.test(text)) { armed = true; continue; }
-    if (!armed) continue;
-    if (text.startsWith('#[') || text === '') continue;
+    const { cfgTest, line: at, rest: text } = readAttributes(lines, i);
+    i = at;
+    if (cfgTest) armed = true;
+    if (!armed || text === '') continue;
     armed = false;
     if (!/^(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{/.test(text)) continue;
     // Walk the block: it ends on the line where its braces close.
