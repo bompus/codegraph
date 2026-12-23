@@ -80,6 +80,53 @@ fn is_prefixed(kind: &str) -> bool {
     matches!(kind, "unary_expression" | "await_expression")
 }
 
+/// DART_OPERATOR_EXPRESSIONS (dart.ts) — the expressions an arrow function's
+/// body can end in with the operand on the right last.
+fn is_operator_expression(kind: &str) -> bool {
+    matches!(
+        kind,
+        "equality_expression"
+            | "relational_expression"
+            | "logical_and_expression"
+            | "logical_or_expression"
+            | "if_null_expression"
+            | "additive_expression"
+            | "multiplicative_expression"
+            | "bitwise_and_expression"
+            | "bitwise_or_expression"
+            | "bitwise_xor_expression"
+            | "shift_expression"
+            | "unary_expression"
+            | "await_expression"
+    )
+}
+
+/// DART_LISTS (dart.ts) — the nodes that list the expressions a generic
+/// constructor call can be split across.
+fn is_dart_list(kind: &str) -> bool {
+    matches!(kind, "arguments" | "list_literal" | "set_or_map_literal" | "record_literal")
+}
+
+/// A generic constructor call tree-sitter-dart parsed as comparisons and a
+/// dot shorthand (dartMisparsedCtor in dart.ts).
+#[derive(Clone, Copy)]
+struct MisparsedCtor<'t> {
+    /// Where the call starts, as a parsed one does: the type's name, or its
+    /// import prefix.
+    head: Node<'t>,
+    /// The identifier naming the type (`Future` in `Future<void>.delayed(d)`).
+    type_name: Node<'t>,
+    /// The constructor's name (`delayed`).
+    name: Node<'t>,
+    /// The identifiers naming a type argument the grammar read as an
+    /// expression: one, or two when the call is split at their comma.
+    type_args: [Option<Node<'t>>; 2],
+    /// The `>` closing the type arguments.
+    gt: Node<'t>,
+    /// The relational expression where the type arguments start (`X<A`).
+    start: Node<'t>,
+}
+
 /// DART_COMMENTS (dart.ts) — line and block comments, and dartdoc.
 fn is_comment(node: Node) -> bool {
     matches!(node.kind(), "comment" | "documentation_comment")
@@ -338,6 +385,25 @@ impl<'t> Walker<'t> {
             .filter(|c| c.kind() == "identifier")
             .collect();
         let class_name = self.enclosing_type_name(node)?;
+        // Dart 3.13's concise constructors leave the class out: `new()`,
+        // `new named()`, `const new()`, `factory()` and `factory make()`
+        // declare what `Foo()`, `Foo.named()`, `const Foo()`, `factory Foo()`
+        // and `factory Foo.make()` do.
+        let factory = matches!(
+            ctor.kind(),
+            "factory_constructor_signature" | "redirecting_factory_constructor_signature"
+        );
+        let concise = if factory {
+            ids.first().map(|n| self.text(*n)) != Some(class_name)
+        } else {
+            let mut nc = ctor.walk();
+            let has_new = ctor.children(&mut nc).any(|c| c.kind() == "new");
+            has_new
+        };
+        if concise {
+            let ctor_name = ids.first().map(|n| self.text(*n)).unwrap_or(class_name);
+            return Some((class_name.to_string(), ctor_name.to_string()));
+        }
         let first = ids.first()?;
         if self.text(*first) != class_name {
             return None; // misparsed method, not a ctor
@@ -404,6 +470,12 @@ impl<'t> Walker<'t> {
     /// constructor is public (the unwrap misses ctor signatures / the name
     /// FIELD is the class identifier).
     fn visibility_of(&self, node: Node<'t>) -> u8 {
+        // A `const` constructor is public: the grammar's `name` field holds its
+        // class (`_Impl` in `const _Impl.named()`), which says nothing of the
+        // constructor's own.
+        if node.kind() == "constant_constructor_signature" {
+            return 1;
+        }
         let name_node = if node.kind() == "method_signature" {
             let mut cursor = node.walk();
             let inner = node.named_children(&mut cursor).find(|c| {
@@ -791,8 +863,10 @@ impl<'t> Walker<'t> {
         let Some(row) = row else { return };
         self.extract_inheritance(node, row);
         // extractCsharpPrimaryCtorParamRefs — csharp-gated no-op.
+        self.primary_ctor_type_refs(node, row);
         self.extract_decorators_for(node, row);
         self.stack.push(Scope { row, kind: "class", name });
+        self.named_primary_ctor(node);
         let body = resolved_body.unwrap_or(node);
         let mut cursor = body.walk();
         let children: Vec<Node<'t>> = body.named_children(&mut cursor).collect();
@@ -823,8 +897,10 @@ impl<'t> Walker<'t> {
         // Enum `with` mixins are a DIRECT child (no superclass wrapper) →
         // no clause matches; `interfaces` DOES → implements only.
         self.extract_inheritance(node, row);
+        self.primary_ctor_type_refs(node, row);
         // No extractDecoratorsFor on the enum path.
         self.stack.push(Scope { row, kind: "enum", name });
+        self.named_primary_ctor(node);
         let mut cursor = body.walk();
         let children: Vec<Node<'t>> = body.named_children(&mut cursor).collect();
         for child in children {
@@ -835,6 +911,50 @@ impl<'t> Walker<'t> {
             }
         }
         self.stack.pop();
+    }
+
+    /// extractDartPrimaryCtorRefs (tree-sitter.ts) — a Dart 3.13 primary
+    /// constructor in a class or enum header, `class Point(final Offset
+    /// origin, {Size? size})`: the types its parameters name are the type's,
+    /// as a field's declared type is.
+    fn primary_ctor_type_refs(&mut self, node: Node<'t>, row: u32) {
+        let params = node
+            .child_by_field_name("primary_constructor")
+            .and_then(|c| c.child_by_field_name("parameters"));
+        if let Some(params) = params {
+            self.type_refs_dart(params, row);
+        }
+    }
+
+    /// extractDartNamedPrimaryCtor (tree-sitter.ts) — a named Dart 3.13
+    /// primary constructor, `class Point.origin(final int x)`, is the type's
+    /// named constructor: a method named `origin` returning the type (on top
+    /// of the stack), which a call `Point.origin(…)` links.
+    fn named_primary_ctor(&mut self, node: Node<'t>) {
+        let Some(ctor) = node.child_by_field_name("primary_constructor") else { return };
+        let Some(name) = ctor.child_by_field_name("name").filter(|n| n.kind() == "identifier") else {
+            return;
+        };
+        let type_name = self.stack.last().map(|s| s.name.clone());
+        let signature = ctor
+            .child_by_field_name("parameters")
+            .map(|p| self.text(p).trim().to_string())
+            .filter(|s| !s.is_empty());
+        let name = self.text(name).to_string();
+        self.create_node(
+            "method",
+            &name,
+            ctor,
+            Extra {
+                docstring: None,
+                signature,
+                visibility: 1,
+                is_async: Some(false),
+                is_static: Some(false),
+                return_type: type_name,
+                end_line_override: None,
+            },
+        );
     }
 
     /// extractEnumMembers (:1958) — one enum_member per constant, positioned
@@ -1248,6 +1368,10 @@ impl<'t> Walker<'t> {
                     return;
                 }
             }
+            // `p.Box` in `p.Box<int>.named(…)` is a type, after its import prefix.
+            if self.type_arguments_type(next) == Some(member) {
+                return;
+            }
         }
         // The callee of a generic call the grammar read as comparisons
         // (`ref.read<Repo>(p)`) is called; a prefixed type argument names a type.
@@ -1295,6 +1419,23 @@ impl<'t> Walker<'t> {
             let owner = self.top_row();
             self.push_ref_at(owner, &name, crate::buffers::EDGE_REFERENCES, type_node);
         }
+        // A generic constructor call the grammar read as comparisons and a
+        // dot shorthand, `(Future < void) > .delayed(d)`: the call, from where
+        // a parsed one starts, and the types it names (dartMisparsedCtor).
+        if kind == "relational_expression" && !self.stack.is_empty() {
+            if let Some(ctor) = self.misparsed_ctor(node) {
+                let owner = self.top_row();
+                let callee = format!("{}.{}", self.text(ctor.type_name), self.text(ctor.name));
+                self.push_ref_at(owner, &callee, crate::buffers::EDGE_CALLS, ctor.head);
+                let [first, second] = ctor.type_args;
+                for type_node in [Some(ctor.type_name), first, second].into_iter().flatten() {
+                    if self.is_type_name_dart(type_node) {
+                        let name = self.text(type_node).to_string();
+                        self.push_ref_at(owner, &name, crate::buffers::EDGE_REFERENCES, type_node);
+                    }
+                }
+            }
+        }
 
         if kind == "function_signature" {
             // Nested named functions (:5245) — extractFunction walks the
@@ -1319,6 +1460,13 @@ impl<'t> Walker<'t> {
 
 
     fn is_misparsed_function(&self, node: Node<'t>) -> bool {
+        // The part of a Dart 3.13 primary constructor written in the class
+        // body, `this : y = x + 1 { … }`, belongs to the constructor the
+        // header declares: its body runs as the unnamed constructor's does.
+        let mut cursor = node.walk();
+        if node.named_children(&mut cursor).any(|c| c.kind() == "primary_constructor_body_signature") {
+            return true;
+        }
         match self.ctor_info(node) {
             Some((class_name, ctor_name)) => ctor_name == class_name,
             None => is_bodiless_ctor(node.kind()),
