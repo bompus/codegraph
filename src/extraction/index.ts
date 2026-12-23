@@ -1684,6 +1684,25 @@ export function getGitHeadSha(rootDir: string): string | null {
 }
 
 /**
+ * The environment for the git commands change detection runs, which only read.
+ *
+ * With git's "optional locks" on, `git status` writes the stat info it
+ * refreshed back to the index, and to do that it takes `.git/index.lock` right
+ * after the refresh and holds it through the diff and the whole untracked scan.
+ * Change detection runs on every sync — the watcher's, `codegraph sync` and
+ * `codegraph status`, and the MCP tools' freshness checks — and the watcher
+ * wakes exactly when a commit, a checkout or a hook churns files, so the user's
+ * `git add` or `git checkout` started inside that window failed at once with
+ * "index.lock: File exists" (#3295). `GIT_OPTIONAL_LOCKS=0` skips only that
+ * write-back: the output is the same, and the user's next git command refreshes
+ * the index itself. An environment variable rather than `--no-optional-locks`,
+ * which a git older than 2.15 would reject.
+ */
+function readOnlyGitEnv(): NodeJS.ProcessEnv {
+  return { ...process.env, GIT_OPTIONAL_LOCKS: '0' };
+}
+
+/**
  * NUL-delimited status/path pairs for every path committed
  * between `sinceCommit` and HEAD. Empty when the stamp IS HEAD, which is the
  * common case — one cheap git call on the hot path.
@@ -1693,6 +1712,7 @@ function gitCommittedChangesSince(repoDir: string, sinceCommit: string): string[
   // Let command failures reach getGitChangedFiles: [] would falsely mean clean.
   const out = execFileSync('git', ['diff', '--relative', '--name-status', '--no-renames', '-z', sinceCommit, 'HEAD', '--', '.'], {
     cwd: repoDir, encoding: 'utf-8', timeout: 10000, maxBuffer: 50 * 1024 * 1024, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
+    env: readOnlyGitEnv(),
   });
   return out.split('\0');
 }
@@ -1749,7 +1769,8 @@ function collectGitStatus(repoDir: string, prefix: string, out: GitChanges, isSo
     repoPrefix
       ? ['status', '--porcelain', '--no-renames', '-z', '-uall', '--', '.']
       : ['status', '--porcelain', '--no-renames', '-z', '-uall'],
-    { cwd: repoDir, encoding: 'utf-8', timeout: 10000, maxBuffer: 50 * 1024 * 1024, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true }
+    // Read-only: never take `.git/index.lock` from under the user's git (#3295).
+    { cwd: repoDir, encoding: 'utf-8', timeout: 10000, maxBuffer: 50 * 1024 * 1024, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env: readOnlyGitEnv() }
   );
 
   // This repo's own ignore rules — built-in defaults (#407) plus its .gitignore.
@@ -2182,8 +2203,18 @@ export class ExtractionOrchestrator {
    * source file until a sync changes it, any other path while its signature
    * holds. Detecting again then reads only what changed, not the couple of
    * hundred files some detectors sample (react-native-bridge reads up to 200).
+   * The contents are kept only while {@link keepDetectionContents} says so.
    */
   private detectionReads = new Map<string, { full: string; signature: string; content?: string | null }>();
+  /**
+   * Whether detection keeps what it read for the next detection: in a graph
+   * that watches the project, which detects again as files change. A one-off
+   * sync detects once, and what Spring's detector reads (every `.java` file of
+   * a project without Spring, 50 MB on elasticsearch) would only sit in memory
+   * through the rest of the sync, raising its peak. The signatures are kept
+   * either way; they are what tells a later sync whether to detect again.
+   */
+  private keepDetectionContents = false;
   /**
    * Scope matcher for SCOPED syncs, memoized on the mtimes of the two root
    * files it is derived from (`codegraph.json`, `.gitignore`). See
@@ -2344,9 +2375,11 @@ export class ExtractionOrchestrator {
     const projectFiles = [...new Set([...this.queries.getAllFilePaths(), ...fileList])];
     this.frameworkSourceContext = this.buildDetectionContext(projectFiles);
     this.gateFrameworksByApp(this.buildDetectionContext(projectFiles, inputs));
-    // Keep only what this detection read.
-    for (const rel of this.detectionReads.keys()) {
+    // Keep only what this detection read, and its contents only for a graph
+    // that will detect again (see keepDetectionContents).
+    for (const [rel, known] of this.detectionReads) {
       if (!inputs.sourceFiles.has(rel) && !inputs.diskPaths.has(rel)) this.detectionReads.delete(rel);
+      else if (!this.keepDetectionContents) known.content = undefined;
     }
     return this.detectedFrameworkNames;
   }
@@ -2436,6 +2469,16 @@ export class ExtractionOrchestrator {
     } catch { /* no or unreadable manifest */ }
     this.manifestDependencies.set(dir, declared);
     return declared;
+  }
+
+  /**
+   * Keep what framework detection reads for the next detection (a graph that
+   * watches the project), or stop keeping it and let it go (see
+   * keepDetectionContents).
+   */
+  setKeepDetectionContents(keep: boolean): void {
+    this.keepDetectionContents = keep;
+    if (!keep) for (const known of this.detectionReads.values()) known.content = undefined;
   }
 
   /** The frameworks extraction last detected, or null before any detection. */
