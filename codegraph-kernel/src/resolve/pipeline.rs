@@ -474,6 +474,7 @@ if super::lang_scope::is_dart_member_read(r) {
             if bound.is_none() && self.cpp_alias_allows_fallback(r)? {
                 bound = self.match_method_call_free(r)?;
             }
+            bound = self.fit_csharp_extension(bound, r)?;
             match bound {
                 None => {
                     // A Java or Kotlin call chain rooted at an imported
@@ -637,6 +638,7 @@ if super::lang_scope::is_dart_member_read(r) {
     /// first-max over the import candidate and the name result, deferring an
     /// unresolved chain call to the conformance pass.
     fn after_name_match(&mut self, r: &ResolveRefIn, mut cands: Vec<KCand>, name_cand: Option<KCand>) -> Res<ResolveOutcome> {
+        let name_cand = self.fit_csharp_extension(name_cand, r)?;
         if let Some(c) = self.gate_language(name_cand, r) {
             if self.name_result_stands(&c, r)? {
                 cands.push(c);
@@ -1424,6 +1426,7 @@ if super::lang_scope::is_dart_member_read(r) {
             Some(erlang) => erlang,
             None => probe!(r, "match_reference_bare", self.match_reference_bare(r)?),
         };
+        let name_cand = self.fit_csharp_extension(name_cand, r)?;
         if let Some(c) = self.gate_language(name_cand, r) {
             if self.name_result_stands(&c, r)? {
                 cands.push(c);
