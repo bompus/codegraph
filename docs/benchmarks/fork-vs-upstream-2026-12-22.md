@@ -84,4 +84,4 @@ node scripts/benchmarks/runtime/hyperfine-chart.mjs <combined-dir> --node 24.24.
 | supabase | `36371de1` | `apps/studio/lib/base64url.ts` |
 | n8n | `7cc0450a` | `packages/cli/src/abstract-server.ts`; MCP: `packages/@n8n/agents/src/index.ts` |
 
-Every corpus and pass was one hold of the host's benchmark lock, with a 10-second check before it (at most 4 busy cores on average, 8 GiB free, limits on memory and I/O stalls) and a monitor for the whole unit. ADMISSION_SENTENCE
+Every corpus and pass was one hold of the host's benchmark lock, with a 10-second check before it (at most 4 busy cores on average, 8 GiB free, limits on memory and I/O stalls) and a monitor for the whole unit. Two of the 14 index and sync units were rejected and repeated: CPython in pass 1, because other work averaged 5.08 busy cores, and supabase in pass 2, for a disk stall on the host. Two more were refused by the check before they started and ran later. No rejected result is in the tables.
