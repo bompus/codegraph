@@ -2234,6 +2234,7 @@ impl KernelResolver {
             return Ok(Some(KCand { node, confidence: 0.9, resolved_by: "exact-match" }));
         }
         if self.java_outside_import(r)? { return Ok(None); }
+        if let Some(found) = self.match_php_anonymous_class_call(r)? { return Ok(found); }
         if let Some(alias) = self.lua_alias_target(r)? {
             return Ok(alias.map(|node| { let resolved_by = if node.file_path == r.file_path { "exact-match" } else { "import" }; KCand { node, confidence: 0.9, resolved_by } }));
         }
