@@ -91,6 +91,16 @@ beforeAll(async () => {
       '    }',
       '}',
       '',
+      'impl<W: AsyncSeek> BufWriter<W> {',
+      "    fn rewind<'a>(self: Pin<&'a mut Self>) -> u8 {",
+      '        self.project().inner.as_mut().start_seek(0)',
+      '    }',
+      '}',
+      '',
+      "fn rewind_all<'a, W: AsyncSeek>(writer: Pin<&'a mut BufWriter<W>>) -> u8 {",
+      '    writer.project().inner.as_mut().start_seek(0)',
+      '}',
+      '',
     ].join('\n'),
     'src/cache.rs': [
       'pub trait Load { fn load(&self) -> u8; }',
@@ -105,6 +115,12 @@ beforeAll(async () => {
       'pub struct Disk;',
       'impl Load for Disk { fn load(&self) -> u8 { 1 } }',
       'impl Cache<Disk> { pub fn disk(&self) -> u8 { self.store.load() } }',
+      'pub struct Paths<S> { a: std::boxed::Box<S>, b: std::sync::Arc<S>, c: std::pin::Pin<Box<S>> }',
+      'impl<S: Load> Paths<S> {',
+      '    pub fn a(&self) -> u8 { self.a.load() }',
+      '    pub fn b(&self) -> u8 { self.b.load() }',
+      '    pub fn c(&self) -> u8 { self.c.load() }',
+      '}',
       '',
     ].join('\n'),
     'src/copy.rs': [
@@ -181,5 +197,14 @@ describe('a Rust call through a Pin onto a type parameter', () => {
     expect(callsAt('src/cache.rs', 7)).toEqual(['Load::load@src/cache.rs:1']);
     expect(callsAt('src/cache.rs', 9)).toEqual([]);
     expect(callsAt('src/cache.rs', 12)).toEqual(['Disk::load@src/cache.rs:11']);
+  });
+
+  it('is the same through a Pin with a lifetime written out', () => {
+    expect(callsAt('src/buf_writer.rs', 28)).toEqual(['AsyncSeek::start_seek@src/seek.rs:5']);
+    expect(callsAt('src/buf_writer.rs', 33)).toEqual(['AsyncSeek::start_seek@src/seek.rs:5']);
+  });
+
+  it('is the same through a smart pointer written by its path', () => {
+    for (const line of [15, 16, 17]) expect(callsAt('src/cache.rs', line), `line ${line}`).toEqual(['Load::load@src/cache.rs:1']);
   });
 });
