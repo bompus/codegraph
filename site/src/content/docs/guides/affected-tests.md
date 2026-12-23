@@ -20,6 +20,7 @@ codegraph affected src/auth.ts --filter "e2e/*"      # whole-name glob; matches 
 | `-f, --filter <glob>` | Whole-name glob for test files: no slash matches the file name at any depth, a pattern with `/` matches from any folder boundary, a leading `/` or `./` anchors it at the project root, a trailing `/` takes everything under that folder | auto-detect |
 | `-j, --json` | Output as JSON | `false` |
 | `-q, --quiet` | Output file paths only | `false` |
+| `--cross-tier` | Also follow links across a process boundary: a client's HTTP call to its server's route, a queue job to its consumer, an event to its handler | `false` |
 
 ## CI / hook example
 
