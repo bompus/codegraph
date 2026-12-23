@@ -1389,7 +1389,7 @@ function isGitlinkEntry(entry: string): boolean {
  * found) is recorded in `embeddedRoots` so callers can exempt its files from the
  * parent's own gitignore rules.
  */
-function collectGitFiles(repoDir: string, prefix: string, files: Set<string>, embeddedRoots?: Set<string>, includeIgnored: Ignore | null = null, gitlinks?: string[]): void {
+function collectGitFiles(repoDir: string, prefix: string, files: Set<string>, embeddedRoots?: Set<string>, includeIgnored: Ignore | null = null, unlisted?: string[]): void {
   const gitOpts = { cwd: repoDir, encoding: 'utf-8' as const, timeout: 30000, maxBuffer: 50 * 1024 * 1024, stdio: ['pipe', 'pipe', 'pipe'] as ['pipe', 'pipe', 'pipe'], windowsHide: true };
 
   // Tracked files. --recurse-submodules pulls in files from active submodules,
@@ -1431,7 +1431,7 @@ function collectGitFiles(repoDir: string, prefix: string, files: Set<string>, em
     const rel = entry.slice(tab + 1);
     if (isGitlinkEntry(entry)) {
       gitlinkRels.push(rel); // an unexpanded gitlink — recursed into below, not a source file itself
-      gitlinks?.push(normalizePath(prefix + rel));
+      unlisted?.push(normalizePath(prefix + rel));
       continue;
     }
     if (entry[0] === 'S' && !fs.existsSync(path.join(repoDir, rel))) continue;
@@ -1445,6 +1445,8 @@ function collectGitFiles(repoDir: string, prefix: string, files: Set<string>, em
   for (const rel of untracked.split('\0')) {
     if (!rel) continue;
     if (rel.endsWith('/')) {
+      // Its files are in no listing of this repo's, indexed or not.
+      unlisted?.push(normalizePath(prefix + rel));
       // git only emits a trailing-slash directory entry for an embedded repo.
       // Guard with a .git check anyway, and skip anything else exactly as git
       // itself skips it (we never descend into a non-repo opaque dir). Never
@@ -1573,8 +1575,9 @@ function getGitVisibleFiles(rootDir: string, onManifestEvidence?: (evidence: Man
 
     const files = new Set<string>();
     const embeddedRoots = new Set<string>();
-    const gitlinks: string[] = [];
-    collectGitFiles(rootDir, '', files, embeddedRoots, loadIncludeIgnoredMatcher(rootDir), gitlinks);
+    // Folders git names without listing their files: gitlinks, repositories, worktrees.
+    const unlisted: string[] = [];
+    collectGitFiles(rootDir, '', files, embeddedRoots, loadIncludeIgnoredMatcher(rootDir), unlisted);
     // Apply built-in default ignores uniformly — to tracked files too, since
     // committing a dependency/build dir doesn't make it project code. A
     // `.gitignore` negation (e.g. `!vendor/`) is the explicit opt-in. (issue #407)
@@ -1589,7 +1592,7 @@ function getGitVisibleFiles(rootDir: string, onManifestEvidence?: (evidence: Man
     // it with what the last walk found (see trustedManifestList).
     if (onManifestEvidence) {
       onManifestEvidence(manifestEvidence(rootDir, files, ignoredEntries!,
-        embeddedRoots.size === 0 && gitlinks.length === 0 && !fs.existsSync(path.join(gitRoot, '.gitmodules'))));
+        embeddedRoots.size === 0 && unlisted.length === 0 && !fs.existsSync(path.join(gitRoot, '.gitmodules'))));
     }
     const visible = new Set([...files].filter((f) => !ig.ignores(f)));
     // Force-include first-party source the project whitelisted in

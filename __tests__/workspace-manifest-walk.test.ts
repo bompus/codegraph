@@ -250,6 +250,23 @@ describe('a full sync always walks where git cannot vouch for the tree', () => {
     expect(fingerprints(graph, root).synced).toBe(fingerprints(graph, root).fresh);
   }, 120_000);
 
+  // The fork's own cases: a repository the scan leaves out of the index, whose files git lists nowhere.
+  it.each(['vendor/lib', 'trees/other'])('with a repository or worktree the scan skips: %s', async (at) => {
+    const { graph, root } = await index(project());
+    expect(await syncWalked(graph)).toBe(false);
+    if (at.startsWith('vendor')) {
+      write(root, { [`${at}/readme.txt`]: 'x\n' });
+      git(path.join(root, at), 'init', '-q');
+    } else {
+      git(root, 'worktree', 'add', '-q', '--detach', at);
+    }
+    await graph.sync();
+    write(root, { [`${at}/late/package.json`]: JSON.stringify({ name: 'late', dependencies: { 'acme-late': 'file:./x' } }), [`${at}/late/x/a.ts`]: 'export const a = 1;\n' });
+    expect(await syncWalked(graph)).toBe(true);
+    const { synced, fresh } = fingerprints(graph, root);
+    expect(synced).toBe(fresh);
+  }, 120_000);
+
   it('once the folders git ignores could take a walk past half its folder budget', async () => {
     const { graph, root } = await index(project({ '.gitignore': 'generated/\n', 'generated/notes.txt': 'x\n' }));
     expect(await syncWalked(graph)).toBe(false);
