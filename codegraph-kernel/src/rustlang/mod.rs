@@ -45,7 +45,7 @@
 //!
 //! Files with parse errors are walked like any other (tree-sitter's recovery is canonical; buffers::parse_collapse_warning reports a collapsed parse).
 
-mod macros;
+pub mod macros;
 mod uses;
 mod refs;
 use crate::buffers::{

@@ -1,4 +1,4 @@
-//! Calls written in an expression macro's arguments (#3251).
+//! Calls and variant paths written in an expression macro's arguments (#3251).
 //!
 //! tree-sitter leaves a macro's arguments as a flat token tree, so a call in
 //! `format!("{}", label())` has no `call_expression`. For the macros whose
@@ -24,6 +24,44 @@ const KEYWORDS: &[&str] = &[
 
 /// Names a token tree writes as tokens of their own.
 const CONTEXTUAL: &[&str] = &["default", "union", "gen"];
+
+/// What a `(` or a `.method(` after an expression names, as `extract_call` has it.
+enum Expr {
+    /// A method call on it names nothing.
+    Literal,
+    /// `Foo::new`, called by its path.
+    Path(String),
+    /// `Foo::new()`, which keeps its path under one more method.
+    PathCall(String),
+    /// Fields and method calls on `self` or a name, and how many.
+    Chain(String, usize),
+    /// Anything else: a method call on it keeps the bare method name.
+    Other,
+}
+
+impl Expr {
+    fn method_call(&self, method: &str) -> Option<String> {
+        match self {
+            Expr::Literal => None,
+            Expr::PathCall(path) => Some(format!("{path}().{method}")),
+            Expr::Chain(chain, links) if *links > 0 || !matches!(chain.as_str(), "this" | "cls" | "super") => {
+                Some(format!("{chain}.{method}"))
+            }
+            _ => Some(method.to_string()),
+        }
+    }
+
+    /// The expression one field (`name`) or method call (`name()`) further on.
+    fn link(self, name: &str, call: bool) -> Expr {
+        let nameable = is_rust_ident(name) || (!call && !name.is_empty() && name.bytes().all(|b| b.is_ascii_digit()));
+        match self {
+            Expr::Chain(chain, links) if nameable && links < RECEIVER_CHAIN_MAX_LINKS && (links > 0 || is_rust_ident(&chain)) => {
+                Expr::Chain(format!("{chain}.{name}{}", if call { "()" } else { "" }), links + 1)
+            }
+            _ => Expr::Other,
+        }
+    }
+}
 
 /// A macro's tokens, read by position; past the end every question answers "".
 struct Tokens<'t> {
@@ -143,9 +181,9 @@ impl<'t> Tokens<'t> {
 }
 
 /// One name a macro's arguments use, its edge kind, and where its expression starts.
-pub(super) type MacroRef<'t> = (String, u8, Node<'t>);
+pub type MacroRef<'t> = (String, u8, Node<'t>);
 
-/// The calls in `mac`'s arguments; none unless it is an expression macro.
+/// The calls and variant paths in `mac`'s arguments; none unless it is an expression macro.
 pub(super) fn arg_refs<'t>(mac: Node<'t>, src: &'t str) -> Vec<MacroRef<'t>> {
     let mut scan = Scan { src, out: Vec::new() };
     let tree = named_kids(mac).find(|c| c.kind() == "token_tree");
@@ -154,6 +192,27 @@ pub(super) fn arg_refs<'t>(mac: Node<'t>, src: &'t str) -> Vec<MacroRef<'t>> {
         scan.expression_macro(path.rsplit("::").next().unwrap_or(path).trim(), tree);
     }
     scan.out
+}
+
+/// Every macro invocation in `source` with its `arg_refs`, for the generic
+/// extractor, which reads a file this walker's stack guard hands over.
+pub fn file_arg_refs<'t>(tree: &'t tree_sitter::Tree, source: &'t str) -> Vec<(Node<'t>, MacroRef<'t>)> {
+    let mut out = Vec::new();
+    let mut cursor = tree.walk();
+    loop {
+        let node = cursor.node();
+        if node.kind() == "macro_invocation" {
+            out.extend(arg_refs(node, source).into_iter().map(|r| (node, r)));
+        }
+        if cursor.goto_first_child() {
+            continue;
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                return out;
+            }
+        }
+    }
 }
 
 struct Scan<'t> {
@@ -212,21 +271,23 @@ impl<'t> Scan<'t> {
     /// The expression that starts at `i`, with what it is called on; returns the index past it.
     fn expr(&mut self, tokens: &Tokens<'t>, mut i: usize, pattern: bool) -> usize {
         let start = i;
-        // What a `(` right after would call.
-        let mut callee: Option<String> = None;
+        let mut expr = Expr::Other;
         let qualified = (tokens.kind(i) == "<" && !tokens.after_operand(i)).then(|| tokens.past_angles(i)).flatten();
         let wrapped = (tokens.group(i) == "(" && tokens.group(i + 1) == "(").then(|| Tokens::of(tokens.list[i], self.src).only_path()).flatten();
         if let Some(past) = qualified.filter(|&past| tokens.kind(past) == "::" && tokens.is_segment(past + 1)) {
             // `<Foo as Bar>::make()`
             let (segments, end) = tokens.path(past + 1);
             let owner = &self.src[tokens.list[i].start_byte()..tokens.list[past - 1].end_byte()];
-            callee = Some(format!("{owner}::{}", tokens.joined(&segments)));
+            expr = Expr::Path(format!("{owner}::{}", tokens.joined(&segments)));
             i = end;
         } else if let Some(path) = wrapped {
             // `(helper)()`
-            callee = Some(path);
+            expr = Expr::Path(path);
             i += 1;
-        } else if !is_literal_receiver(tokens.kind(i)) && tokens.kind(i) != "token_tree" {
+        } else if is_literal_receiver(tokens.kind(i)) {
+            expr = Expr::Literal;
+            i += 1;
+        } else if tokens.kind(i) != "token_tree" {
             let leading = tokens.kind(i) == "::";
             i += leading as usize;
             if !tokens.is_segment(i) || (tokens.kind(start) == "primitive_type" && tokens.kind(i + 1) != "::") {
@@ -239,35 +300,70 @@ impl<'t> Scan<'t> {
                 self.expression_macro(tokens.text(last), tokens.list[i + 1]);
                 i += 2;
             } else if leading || segments.len() > 1 {
-                callee = Some(format!("{}{}", if leading { "::" } else { "" }, tokens.joined(&segments)));
-            } else if tokens.is_name(last) {
-                callee = Some(tokens.text(last).to_string());
+                expr = Expr::Path(format!("{}{}", if leading { "::" } else { "" }, tokens.joined(&segments)));
+                if pattern || !matches!(tokens.group(i), "(" | "{") {
+                    self.push_variant_owner(tokens, &segments);
+                }
+            } else if tokens.is_name(last) || tokens.kind(last) == "self" {
+                expr = Expr::Chain(tokens.text(last).to_string(), 0);
             }
-        } else if tokens.kind(i) != "token_tree" {
-            i += 1;
         }
         loop {
             if tokens.kind(i) == "token_tree" {
-                if let (Some(name), "(", false) = (&callee, tokens.group(i), pattern) {
+                let called = tokens.group(i) == "(";
+                let callee = match &expr {
+                    Expr::Path(path) => Some(path),
+                    Expr::Chain(name, 0) if name != "self" => Some(name),
+                    _ => None,
+                };
+                if let (Some(name), true, false) = (callee, called, pattern) {
                     self.out.push((name.clone(), crate::buffers::EDGE_CALLS, tokens.list[start]));
                 }
                 // An index into a pattern's path is an expression again.
                 self.group(tokens.list[i], false, pattern && (i == start || tokens.group(i) != "["));
+                expr = match expr {
+                    Expr::Path(path) if called => Expr::PathCall(path),
+                    _ => Expr::Other,
+                };
                 i += 1;
             } else if tokens.kind(i) == "?" {
+                expr = Expr::Other;
                 i += 1;
-            } else if tokens.kind(i) == "." && (tokens.is_name(i + 1) || matches!(tokens.kind(i + 1), "await" | "integer_literal")) {
-                // A field or a method: its arguments are read, its own name is not yet.
+            } else if tokens.kind(i) == "." && tokens.kind(i + 1) == "await" {
+                expr = Expr::Other;
+                i += 2;
+            } else if tokens.kind(i) == "." && (tokens.is_name(i + 1) || tokens.kind(i + 1) == "integer_literal") {
+                let member = tokens.text(i + 1);
                 i += 2;
                 if tokens.kind(i) == "::" && tokens.kind(i + 1) == "<" {
                     let Some(past) = tokens.past_angles(i + 1) else { break };
                     i = past;
                 }
+                let called = tokens.group(i) == "(";
+                if called {
+                    if let (Some(name), false) = (expr.method_call(member), pattern) {
+                        self.out.push((name, crate::buffers::EDGE_CALLS, tokens.list[start]));
+                    }
+                    self.group(tokens.list[i], false, false);
+                    i += 1;
+                }
+                expr = expr.link(member, called);
             } else {
                 break;
             }
-            callee = None;
         }
         i
+    }
+
+    /// `Code::Bad` that no call follows, or in a pattern, references `Code`.
+    fn push_variant_owner(&mut self, tokens: &Tokens<'t>, segments: &[usize]) {
+        let [.., owner, member] = segments else { return };
+        let name = tokens.text(*owner);
+        let capitalized = |s: &str| s.starts_with(|c: char| c.is_ascii_uppercase());
+        if capitalized(tokens.text(*member)) && capitalized(name) && is_rust_ident(name) && name != "Self"
+            && tokens.kind(*owner) == "identifier"
+        {
+            self.out.push((name.to_string(), crate::buffers::EDGE_REFERENCES, tokens.list[*owner]));
+        }
     }
 }

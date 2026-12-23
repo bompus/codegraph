@@ -561,6 +561,32 @@ pub fn bindings_file(file_path: String, content: String, language: String) -> Re
     Ok(to_buffers(out.bindings_only()))
 }
 
+/// A reference `rustlang::macros` reads in a macro's arguments. Lines are
+/// 1-based and columns UTF-16; `macro_*` is where the macro starts.
+#[cfg_attr(feature = "addon", napi(object))]
+pub struct RustMacroRef {
+    pub macro_line: u32,
+    pub macro_column: u32,
+    pub name: String,
+    pub is_call: bool,
+    pub line: u32,
+    pub column: u32,
+}
+
+#[cfg_attr(feature = "addon", napi)]
+pub fn rust_macro_refs(content: String) -> Result<Vec<RustMacroRef>> {
+    let tree = langs::parse("rust", &content).map_err(Error::from_reason)?;
+    let cols = textutil::Cols::new(&content);
+    Ok(rustlang::macros::file_arg_refs(&tree, &content)
+        .into_iter()
+        .map(|(mac, (name, kind, at))| {
+            let (macro_line, macro_column) = cols.position(&content, mac.start_byte());
+            let (line, column) = cols.position(&content, at.start_byte());
+            RustMacroRef { macro_line, macro_column, name, is_call: kind == buffers::EDGE_CALLS, line, column }
+        })
+        .collect())
+}
+
 #[cfg_attr(feature = "addon", napi)]
 pub fn extract_file(file_path: String, content: String, language: String) -> Result<ExtractBuffers> {
     let out = extract_native(&file_path, &content, &language).map_err(|e| Error::from_reason(e.to_string()))?;

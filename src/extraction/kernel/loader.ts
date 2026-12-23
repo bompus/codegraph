@@ -351,6 +351,10 @@ export interface KernelModule {
    *  generic extractor extracts (resolution-binding-model-plan.md §2.4).
    *  OPTIONAL: absent on older binaries; the caller then emits no rows. */
   bindingsFile?(filePath: string, content: string, language: string): KernelBuffers;
+  /** What Rust expression macros' arguments call and reference, by the macro's
+   *  start, for the generic extractor (rustlang/macros.rs, #3251). OPTIONAL:
+   *  absent on older binaries. */
+  rustMacroRefs?(content: string): Array<{ macroLine: number; macroColumn: number; name: string; isCall: boolean; line: number; column: number }>;
   /** Native batch resolver over persisted bindings — the only resolver. */
   KernelResolver?: new (config: KernelResolverConfig) => KernelResolverLike;
   /** Parse-tree service for read-time consumers (Phase 3). OPTIONAL: absent
