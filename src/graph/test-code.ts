@@ -16,8 +16,8 @@ import { blankRustCode } from '../resolution/rust-scope';
 import { isTestFile } from '../search/query-utils';
 import { isTestScope } from './dead-code';
 
-/** `#[cfg(test)]`, or `test` as one condition of `#[cfg(all(…))]`. `not(test)` is neither. */
-const CFG_TEST = /^#\[cfg\((?:test\)|all\((?:.*,\s*)?test\s*[,)])/;
+/** `#[cfg(test)]`, or `test` as one condition of `#[cfg(all(…))]`, spaces removed. `not(test)` is neither. */
+const CFG_TEST = /^#\[cfg\((?:test,?\)|all\((?:.*,)?test[,)])/;
 
 /** The kinds whose own name can be a test scope's: `mod tests`, `class Tests`. */
 const SCOPE_KINDS = new Set<Node['kind']>(['class', 'struct', 'interface', 'trait', 'protocol', 'enum', 'module', 'namespace']);
@@ -30,9 +30,11 @@ export function isTestCode(node: Node, readSource?: SourceReader): boolean {
   if (isTestFile(node.filePath)) return true;
   // A member or function merely named `test` or `tests` is no test scope; only
   // what encloses it, or a type or module of that name, is.
-  const scope = SCOPE_KINDS.has(node.kind) || !node.qualifiedName?.endsWith(node.name)
-    ? node.qualifiedName
-    : node.qualifiedName.slice(0, -node.name.length);
+  // An Erlang name's arity (`mymod::test/0`) comes off first.
+  const qualified = node.qualifiedName?.replace(/\/\d{1,3}$/, '');
+  const scope = SCOPE_KINDS.has(node.kind) || !qualified?.endsWith(node.name)
+    ? qualified
+    : qualified.slice(0, -node.name.length);
   if (scope && isTestScope(scope)) return true;
   if (node.language !== 'rust' || !readSource) return false;
   const source = readSource(node.filePath);
@@ -67,19 +69,48 @@ export function inCfgTestFile(filePath: string, readSource: SourceReader, depth 
   return false;
 }
 
+/**
+ * The attributes `lines[i]` starts with, each possibly over several lines:
+ * whether one is a test `cfg`, and the line and text that follow them.
+ */
+function readAttributes(lines: string[], i: number): { cfgTest: boolean; line: number; rest: string } {
+  let cfgTest = false;
+  let rest = lines[i]!.trim();
+  while (rest.startsWith('#[')) {
+    let attribute = '';
+    let depth = 0;
+    let end = -1;
+    for (;;) {
+      for (let k = 0; k < rest.length; k++) {
+        if (rest[k] === '[') depth++;
+        else if (rest[k] === ']' && --depth === 0) { end = k + 1; break; }
+      }
+      if (end >= 0 || i + 1 >= lines.length) break;
+      attribute += rest;
+      rest = lines[++i]!.trim();
+    }
+    attribute += end < 0 ? rest : rest.slice(0, end);
+    if (CFG_TEST.test(attribute.replace(/\s+/g, ''))) cfgTest = true;
+    rest = end < 0 ? '' : rest.slice(end).trim();
+  }
+  return { cfgTest, line: i, rest };
+}
+
 /** How `source` declares the out-of-line module `name` at its top level: under a test `cfg`, plainly, or not at all. */
 function rustModDeclaration(source: string, name: string): 'cfg-test' | 'plain' | undefined {
   // `name` is an identifier (inCfgTestFile); `mod r#type;` loads `type.rs`.
   const decl = new RegExp(`^(?:pub(?:\\([^)]*\\))?\\s+)?mod\\s+(?:r#)?${name}\\s*;`);
   let armed = false;
   let found: 'plain' | undefined;
-  for (const raw of blankRustCode(source).split('\n')) {
-    const text = raw.trimEnd();
+  const lines = blankRustCode(source).split('\n');
+  for (let i = 0; i < lines.length; i++) {
     // Indented: inside a block, where a `mod x;` loads a file further down.
-    if (/^\s/.test(text)) { armed = false; continue; }
-    if (CFG_TEST.test(text)) { armed = true; continue; }
-    if (text.startsWith('#[') || text === '') continue;
-    if (decl.test(text)) {
+    if (/^\s+\S/.test(lines[i]!)) { armed = false; continue; }
+    const attributes = readAttributes(lines, i);
+    i = attributes.line;
+    if (attributes.cfgTest) armed = true;
+    if (attributes.rest === '') continue;
+    if (decl.test(attributes.rest)) {
       if (armed) return 'cfg-test';
       found = 'plain';
     }
@@ -98,10 +129,10 @@ export function inCfgTestModule(source: string, line: number): boolean {
   const lines = blankRustCode(source).split('\n');
   let armed = false;
   for (let i = 0; i < lines.length && i < line; i++) {
-    const text = lines[i]!.trim();
-    if (CFG_TEST.test(text)) { armed = true; continue; }
-    if (!armed) continue;
-    if (text.startsWith('#[') || text === '') continue;
+    const { cfgTest, line: at, rest: text } = readAttributes(lines, i);
+    i = at;
+    if (cfgTest) armed = true;
+    if (!armed || text === '') continue;
     armed = false;
     if (!/^(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{/.test(text)) continue;
     // Walk the block: it ends on the line where its braces close.
