@@ -1000,6 +1000,16 @@ if super::lang_scope::is_dart_member_read(r) {
                 }
             }
         }
+        // A Python `self.x()` names a member of the instance or the class: never
+        // another file's module-level function, nor what a binding of the
+        // attribute doesn't name.
+        if r.language == "python" && r.reference_kind == "calls" && outcome.status == "resolved" {
+            if let Some(target) = outcome.target_node_id.clone().map(|id| self.node_by_id(&id)).transpose()?.flatten() {
+                if !self.python_self_call_reaches(&target, r)? {
+                    outcome = self.refused();
+                }
+            }
+        }
         // A Pascal call to data runs only a routine the data holds, in
         // scope, and one to a routine nested in another comes only from
         // inside that one (gatePascalCall, resolveOne).

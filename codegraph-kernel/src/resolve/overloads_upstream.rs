@@ -1047,7 +1047,7 @@ impl KernelResolver {
     }
 
     /// The innermost class around a call site.
-    fn python_enclosing_class(&mut self, r: &ResolveRefIn) -> Res<Option<Arc<KNode>>> {
+    pub(super) fn python_enclosing_class(&mut self, r: &ResolveRefIn) -> Res<Option<Arc<KNode>>> {
         Ok(self
             .nodes_in_file(&r.file_path)?
             .iter()
@@ -1060,7 +1060,7 @@ impl KernelResolver {
     /// in its body (`get_ip = staticmethod(get_ip)`, `from m import get_ip`)
     /// or an assignment to `self.get_ip` anywhere in it. A local of the same
     /// name inside a method does not count.
-    fn python_class_rebinds(&mut self, cls: &KNode, name: &str) -> Res<bool> {
+    pub(super) fn python_class_rebinds(&mut self, cls: &KNode, name: &str) -> Res<bool> {
         let key = (cls.id.clone(), name.to_string());
         if let Some(&hit) = self.python_rebinds.get(&key) {
             return Ok(hit);
@@ -1125,7 +1125,7 @@ impl KernelResolver {
     }
 
     /// A class and its in-repo ancestors, nearest first.
-    fn python_class_hierarchy(&mut self, cls: Arc<KNode>) -> Res<Rc<Vec<Arc<KNode>>>> {
+    pub(super) fn python_class_hierarchy(&mut self, cls: Arc<KNode>) -> Res<Rc<Vec<Arc<KNode>>>> {
         if let Some(hit) = self.python_hierarchies.get(&cls.id) {
             return Ok(hit.clone());
         }

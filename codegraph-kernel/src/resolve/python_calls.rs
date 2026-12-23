@@ -1,17 +1,28 @@
-//! What a Python name means at a call: the def that runs below
-//! `typing.overload` stubs, a builtin, or a name the code around the call binds
-//! itself.
+//! What a Python call by a bare name or on `self` can mean: the def that runs
+//! below `typing.overload` stubs, a member the class has or binds, a builtin,
+//! or a name the code around the call binds itself.
 
 use super::iteration::{descendant_for_position, named_children};
 use super::*;
 
-fn text_of<'a>(node: tree_sitter::Node<'_>, source: &'a str) -> &'a str {
+type PyNode<'t> = tree_sitter::Node<'t>;
+
+fn text_of<'a>(node: PyNode<'_>, source: &'a str) -> &'a str {
     &source[node.start_byte()..node.end_byte()]
 }
 
 /// The modules whose `overload` marks a stub.
 fn is_typing(module: &str) -> bool {
     matches!(module, "typing" | "typing_extensions")
+}
+
+/// What an attribute's value names, where it is written.
+struct PythonAttributeValue {
+    /// The last name of a plain `name` or `a.b.name`; empty when the value names nothing.
+    name: String,
+    dotted: bool,
+    file: String,
+    line: i64,
 }
 
 impl KernelResolver {
@@ -75,6 +86,119 @@ impl KernelResolver {
                 },
             }
         }))
+    }
+
+    /// Whether a `self.x()` or `cls.x()` call, recorded by its bare name, can
+    /// mean `target` (#2958). A method of the class, of a project base or of a
+    /// subclass is the call. When the class or a base binds `x` itself, the
+    /// call is that value, and `target` only when the value names it under its
+    /// own name (`self.x = x` with a module-level `x`, `x = staticmethod(x)`,
+    /// `self.Graph = nx.Graph`). Otherwise a module-level function or variable
+    /// is out of reach, but for a function of the caller's own file, which the
+    /// file can put on the class. A class stays, and so does another class's
+    /// method when nothing binds `x`: a mixin calls one of the class it is
+    /// mixed into.
+    pub(super) fn python_self_call_reaches(&mut self, target: &KNode, r: &ResolveRefIn) -> Res<bool> {
+        if r.language != "python"
+            || r.reference_kind != "calls"
+            || target.kind == "class"
+            || !re!(r"^[A-Za-z_]\w*$").is_match(&r.reference_name)
+            || !self.bare_call_receiver(r)?.is_some_and(|(_, head)| re!(r"(?:^|[^\w$.])(?:self|cls)$").is_match(&head))
+        {
+            return Ok(true);
+        }
+        let Some(owner) = self.python_enclosing_class(r)? else { return Ok(true) };
+        let lineage = self.python_class_hierarchy(owner.clone())?;
+        if target.kind == "method" {
+            let holder = target.qualified_name.rsplit_once("::").map_or("", |(holder, _)| holder);
+            let holds = |c: &KNode| c.file_path == target.file_path && c.qualified_name == holder;
+            if lineage.iter().any(|c| holds(c)) {
+                return Ok(true);
+            }
+            // A subclass's override is what the call runs on its instances.
+            let class = self.nodes_by_qualified_name(holder)?.iter().find(|c| c.kind == "class" && holds(c)).cloned();
+            if let Some(class) = class {
+                if self.python_class_hierarchy(class)?.iter().any(|c| c.id == owner.id) {
+                    return Ok(true);
+                }
+            }
+        }
+        let mut bound = false;
+        for class in lineage.iter() {
+            let values = self.python_attribute_values(class, &r.reference_name, r);
+            // Bound by an import in the class body (`from m import walk`).
+            if values.is_empty() && self.python_class_rebinds(class, &r.reference_name)? {
+                return Ok(true);
+            }
+            for value in values {
+                bound = true;
+                if value.name != target.name {
+                    continue;
+                }
+                let mut site = r.clone();
+                site.file_path = value.file;
+                site.line = value.line;
+                site.column = 0;
+                if value.dotted || !self.python_bound_in_function(&value.name, &site, target)? {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(!bound && (target.qualified_name.contains("::") || (target.kind == "function" && target.file_path == r.file_path)))
+    }
+
+    /// The values `class` binds to its attribute `member`: `self.member = …` or
+    /// `cls.member = …` anywhere in it, or `member = …` in its body.
+    fn python_attribute_values(&mut self, class: &KNode, member: &str, r: &ResolveRefIn) -> Vec<PythonAttributeValue> {
+        let mut out = Vec::new();
+        let Some(file) = self.read_file(&class.file_path) else { return out };
+        let from = (class.start_line - 1).max(0) as u32;
+        if !file.lines_containing(member).iter().any(|l| *l > from && i64::from(*l) < class.end_line) {
+            return out;
+        }
+        let Some(tree) = self.parsed_tree(&file, &r.clone().at(class)) else { return out };
+        let source = file.text();
+        let at = ((class.start_line - 1).max(0) as usize, class.start_column.max(0) as usize);
+        let mut node = descendant_for_position(tree.root_node(), source, at);
+        while node.kind() != "class_definition" {
+            let Some(parent) = node.parent() else { return out };
+            node = parent;
+        }
+        let Some(body) = node.child_by_field_name("body") else { return out };
+        let mut pending: Vec<(PyNode, bool)> = vec![(body, true)];
+        while let Some((node, in_body)) = pending.pop() {
+            if node.kind() == "assignment" {
+                let binds = |target: PyNode| match target.kind() {
+                    "identifier" => in_body && text_of(target, source) == member,
+                    "attribute" => {
+                        target.child_by_field_name("attribute").is_some_and(|a| text_of(a, source) == member)
+                            && target.child_by_field_name("object").is_some_and(|o| matches!(text_of(o, source), "self" | "cls"))
+                    }
+                    _ => false,
+                };
+                // `a = self.b = value` nests; every target gets the last value.
+                let mut value = node.child_by_field_name("right");
+                while let Some(next) = value.filter(|v| v.kind() == "assignment") {
+                    value = next.child_by_field_name("right");
+                }
+                if let (Some(left), Some(value)) = (node.child_by_field_name("left"), value) {
+                    let one = binds(left);
+                    // A tuple's element has a value nothing can name.
+                    if one || (matches!(left.kind(), "pattern_list" | "tuple_pattern" | "list_pattern") && named_children(left).into_iter().any(binds)) {
+                        let written = if one { named_value(value, source) } else { None };
+                        out.push(PythonAttributeValue {
+                            name: written.map(|(name, _)| name.to_string()).unwrap_or_default(),
+                            dotted: written.is_some_and(|(_, dotted)| dotted),
+                            file: class.file_path.clone(),
+                            line: node.start_position().row as i64 + 1,
+                        });
+                    }
+                }
+            }
+            let nested = in_body && !matches!(node.kind(), "function_definition" | "class_definition" | "lambda");
+            pending.extend(named_children(node).into_iter().map(|c| (c, nested)));
+        }
+        out
     }
 
     /// Whether a builtin's name can only mean the builtin (#3232): written
@@ -157,5 +281,22 @@ impl KernelResolver {
                 .min_by_key(|n| n.end_line - n.start_line)
                 .is_some_and(|n| n.kind != "class")
         })
+    }
+}
+
+/// The name a value goes by, `create_app` of `create_app`, `mod.create_app` or
+/// `staticmethod(create_app)`, and whether it is written through a module.
+fn named_value<'a>(value: PyNode<'_>, source: &'a str) -> Option<(&'a str, bool)> {
+    match value.kind() {
+        "identifier" => Some((text_of(value, source), false)),
+        "attribute" => {
+            re!(r"^\w+(?:\s*\.\s*\w+)+$").is_match(text_of(value, source)).then(|| value.child_by_field_name("attribute").map(|a| (text_of(a, source), true)))?
+        }
+        "call" if value.child_by_field_name("function").is_some_and(|f| matches!(text_of(f, source), "staticmethod" | "classmethod")) => {
+            let arguments = named_children(value.child_by_field_name("arguments")?);
+            let [only] = arguments.as_slice() else { return None };
+            named_value(*only, source)
+        }
+        _ => None,
     }
 }
