@@ -18,6 +18,7 @@ import {
 } from '../types';
 import { detectLanguage, isLanguageSupported, isFileLevelOnlyLanguage } from './grammars';
 import { parseSourceTreeSync } from './parse-tree';
+import { parseTimeoutResult, timedOutBudgetMs } from './parse-timeout';
 import { KernelUnavailableError } from './kernel/loader';
 import { NodeIdAllocator, getNodeText, getChildByField, getPrecedingDocstring, BUILTIN_TYPE_NAMES, namedArgCount } from './tree-sitter-helpers';
 import { FN_REF_SPECS, captureFnRefCandidates, goScopedFnRefScopes, type FnRefSpec, type FnRefCandidate } from './function-ref';
@@ -1000,6 +1001,8 @@ export class TreeSitterExtractor {
       // serialized tree through the NativeNode facade.
       this.tree = parseSourceTreeSync(this.source, this.language);
       if (!this.tree) {
+        const timedOut = timedOutBudgetMs(this.source);
+        if (timedOut !== null) return parseTimeoutResult(this.filePath, timedOut);
         parserUnavailable = true;
         throw new Error(`Failed to get parser for language: ${this.language}`);
       }
