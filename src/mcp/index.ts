@@ -66,6 +66,7 @@ const WRITER_HANDOVER_POLL_MS = 250;
 const WRITER_HANDOVER_WAIT_MS = 30_000;
 import {
   canProbeDaemonIdentity,
+  daemonOptOutSet,
   decodeLockInfo,
   getDaemonPidPath,
   getDaemonSocketCandidates,
@@ -233,13 +234,6 @@ export async function pollForDaemon<S>(
     if (answer === 'older-version' || answer === 'version-mismatch') return null;
     if (answer) return answer;
   }
-}
-
-/** Whether `CODEGRAPH_NO_DAEMON` was set to a truthy value. */
-function daemonOptOutSet(): boolean {
-  const raw = process.env.CODEGRAPH_NO_DAEMON;
-  if (!raw) return false;
-  return raw !== '0' && raw.toLowerCase() !== 'false';
 }
 
 /** Whether this process was spawned to BE the detached daemon. */
