@@ -5828,16 +5828,20 @@ export class QueryBuilder {
       const chunk = filePaths.slice(i, i + SQLITE_PARAM_CHUNK_SIZE);
       const placeholders = chunk.map(() => '?').join(',');
       const rows = this.db
-        .prepare(`SELECT file_path, name, SUM(language = 'python' AND kind IN ('function', 'method')) AS python_defs
+        .prepare(`SELECT file_path, name, SUM(language = 'python' AND kind IN ('function', 'method')) AS python_defs,
+                         SUM(CASE WHEN language = 'python' AND kind IN ('function', 'method') THEN
+                           (SELECT COUNT(*) FROM unresolved_refs u WHERE u.from_node_id = nodes.id AND u.reference_kind = 'decorates')
+                         ELSE 0 END) AS decorators
                     FROM nodes WHERE file_path IN (${placeholders}) GROUP BY file_path, name`)
-        .all(...chunk) as Array<{ file_path: string; name: string; python_defs: number }>;
+        .all(...chunk) as Array<{ file_path: string; name: string; python_defs: number; decorators: number }>;
       // NUL-joined: a path or a symbol name can contain a space, never a NUL.
       // A Python name a file defines more than once (typing.overload stubs and
-      // the def below them) also counts its defs, behind a \u0001 in the file's
-      // half: adding or removing the implementation moves every call to the
-      // name while the set of names stays the same.
+      // the def below them) also counts its defs and their outside decorators,
+      // behind a \u0001 in the file's half: adding or removing the
+      // implementation, or turning a stub into it, moves every call to the name
+      // while the set of names stays the same.
       for (const row of rows) {
-        const file = row.python_defs > 1 ? `${row.file_path}\u0001${row.python_defs}` : row.file_path;
+        const file = row.python_defs > 1 ? `${row.file_path}\u0001${row.python_defs}/${row.decorators}` : row.file_path;
         pairs.add(`${file}\0${row.name}`);
       }
     }

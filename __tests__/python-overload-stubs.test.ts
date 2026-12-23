@@ -197,4 +197,21 @@ describe('a sync of a Python overload set (#2963)', () => {
     await cg!.sync();
     expect(into('go').filter((e) => e.startsWith('calls '))).toEqual(['calls main -> 5']);
   });
+
+  it('moves callers in another file when a stub turns into the implementation, and back', async () => {
+    const stub = '@overload\ndef go(x: int) -> int: ...\n\n\n';
+    const STUBS = `from typing import overload\n\n\n${stub}@overload\ndef go(x: str) -> str: ...\n`;
+    const DONE = `from typing import overload\n\n\n${stub}def go(x: str) -> str: ...\n`;
+    const callers = () => into('go').filter((e) => e.startsWith('calls '));
+    await index({ 'lib.py': STUBS, 'use.py': 'from lib import go\n\n\ndef main():\n    return go(1)\n' });
+    const before = callers();
+
+    write({ 'lib.py': DONE });
+    await cg!.sync();
+    expect(callers()).toEqual(['calls main -> 8']);
+
+    write({ 'lib.py': STUBS });
+    await cg!.sync();
+    expect(callers()).toEqual(before);
+  });
 });
