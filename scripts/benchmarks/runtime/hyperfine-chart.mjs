@@ -159,12 +159,20 @@ for (const corpus of corpora) {
   );
 }
 
-// Chart geometry copied from the 2026-10-31 chart: index panel 0.5x-1.5x,
-// sync panel 0.5x-3x, seven rows.
-const indexX1 = 241.9;
-const indexScale = 391.8;
+// Index panel 0.2x-1.3x, sync panel 0.5x-3x, seven rows. A ratio outside its
+// panel would be drawn off the axis, so it is refused.
+const indexScale = 356.2;
+const indexX1 = 46 + 0.8 * indexScale;
 const syncX1 = 609.2;
 const syncScale = 172.4;
+const indexAxis = [0.2, 1.3];
+const syncAxis = [0.5, 3];
+function inPanel(ratio, [low, high], what) {
+  if (ratio >= low && ratio <= high) return;
+  console.error(`${what} is ${ratio.toFixed(2)}x, outside the chart's ${low}x-${high}x axis; widen the panel`);
+  process.exit(1);
+}
+const verdictClass = (text) => (text.endsWith('faster') ? 'good' : text.endsWith('slower') ? 'bad' : 'tie');
 function bar(x1, scale, ratio) {
   if (ratio <= 1) {
     const w = (1 - ratio) * scale;
@@ -181,9 +189,9 @@ lines.push('<rect width="1000" height="780" fill="#0d1117"/>');
 lines.push('<style>text{font-family:Inter,Segoe UI,system-ui,sans-serif;fill:#e6edf3}.title{font-size:26px;font-weight:700}.sub{font-size:14px;fill:#9da7b3}.corpus{font-size:15px;font-weight:600}.val{font-size:14px;font-weight:700}.axis{font-size:12px;fill:#8b949e}.good{fill:#3fb950}.bad{fill:#f85149}.tie{fill:#8b949e}</style>');
 lines.push('<text x="46" y="56" class="title">Fork vs upstream on Node — seven corpora, ' + date + '</text>');
 lines.push('<text x="46" y="82" class="sub">' + baseLabel + ' ' + upstream + ' · ' + candLabel + ' ' + fork + ' · Node ' + nodeVersion + ' · Hyperfine 2.0.0</text>');
-lines.push('<text x="46" y="104" class="sub">Index: median of ' + expectedIndex + ' runs, candidate / base (lower is better). Sync: median of ' + expectedSync + ' runs, base / candidate (higher is better).</text>');
+lines.push('<text x="46" y="104" class="sub">Index: median of ' + expectedIndex + ' runs, time of ' + candLabel + ' / ' + baseLabel + ' (lower is better). Sync: median of ' + expectedSync + ' runs, ' + baseLabel + ' / ' + candLabel + ' (higher is better).</text>');
 lines.push('<text x="46" y="140" style="font-size:17px;font-weight:700">Full index</text>');
-for (const [label, x, muted] of [['0.5×', 46.0, false], ['0.75×', 144.0, false], ['1×', indexX1, true], ['1.25×', 339.9, false], ['1.5×', 437.8, false]]) {
+for (const [label, x, muted] of [0.2, 0.4, 0.6, 0.8, 1, 1.2].map((v) => [`${v}×`, indexX1 + (v - 1) * indexScale, v === 1])) {
   lines.push(`<line x1="${x}" y1="180" x2="${x}" y2="602" stroke="${muted ? '#8b949e' : '#30363d'}" stroke-width="1"/>`);
   lines.push(`<text x="${x}" y="174" class="axis" text-anchor="middle">${label}</text>`);
 }
@@ -192,10 +200,12 @@ for (const corpus of corpora) {
   const bi = stats(corpus, baseArm, 'index');
   const ci = stats(corpus, candArm, 'index');
   const ratio = ci.median / bi.median;
+  inPanel(ratio, indexAxis, `${corpus} index`);
+  const cls = verdictClass(verdict(ratio, bi, ci));
   const b = bar(indexX1, indexScale, ratio);
-  lines.push(`<text x="46" y="${y}" class="corpus">${LABELS[corpus] ?? corpus}</text>`);
-  lines.push(`<rect x="${b.x.toFixed(1)}" y="${y - 12}" width="${Math.max(b.w, 1).toFixed(1)}" height="18" rx="3" class="tie"/>`);
-  lines.push(`<text x="${b.tx.toFixed(1)}" y="${y}" class="val tie" text-anchor="${b.anchor}">${fmt(ratio)}×</text>`);
+  lines.push(`<text x="46" y="${y - 6}" class="corpus">${LABELS[corpus] ?? corpus}</text>`);
+  lines.push(`<rect x="${b.x.toFixed(1)}" y="${y + 2}" width="${Math.max(b.w, 1).toFixed(1)}" height="18" rx="3" class="${cls}"/>`);
+  lines.push(`<text x="${b.tx.toFixed(1)}" y="${y + 16}" class="val ${cls}" text-anchor="${b.anchor}">${fmt(ratio)}×</text>`);
   y += 58;
 }
 lines.push('<text x="523.0" y="140" style="font-size:17px;font-weight:700">One-file sync</text>');
@@ -209,13 +219,14 @@ for (const corpus of corpora) {
   const cs = stats(corpus, candArm, 'sync');
   const ratio = bs.median / cs.median;
   const b = bar(syncX1, syncScale, ratio);
-  const cls = ratio >= 1 ? 'good' : 'bad';
-  lines.push(`<text x="523.0" y="${y}" class="corpus">${LABELS[corpus] ?? corpus}</text>`);
-  lines.push(`<rect x="${b.x.toFixed(1)}" y="${y - 12}" width="${Math.max(b.w, 1).toFixed(1)}" height="18" rx="3" class="${cls}"/>`);
-  lines.push(`<text x="${b.tx.toFixed(1)}" y="${y}" class="val ${cls}" text-anchor="${b.anchor}">${fmt(ratio)}×</text>`);
+  inPanel(ratio, syncAxis, `${corpus} sync`);
+  const cls = verdictClass(verdict(ratio, bs, cs, true));
+  lines.push(`<text x="523.0" y="${y - 6}" class="corpus">${LABELS[corpus] ?? corpus}</text>`);
+  lines.push(`<rect x="${b.x.toFixed(1)}" y="${y + 2}" width="${Math.max(b.w, 1).toFixed(1)}" height="18" rx="3" class="${cls}"/>`);
+  lines.push(`<text x="${b.tx.toFixed(1)}" y="${y + 16}" class="val ${cls}" text-anchor="${b.anchor}">${fmt(ratio)}×</text>`);
   y += 58;
 }
-lines.push('<text x="46" y="708" class="axis">Exact ratios; the tables mark which gaps clear the larger arm\'s run-to-run spread.</text>');
+lines.push('<text x="46" y="708" class="axis">Green: faster than upstream. Red: slower. Grey: no clear change, the gap is inside the larger arm\'s run-to-run spread.</text>');
 lines.push(`<text x="46" y="726" class="axis">Method, spreads, graph sizes, admission receipts: docs/benchmarks/fork-vs-upstream-${date}.md</text>`);
 lines.push('<text x="46" y="762" class="axis">CodeGraph fork · bompus/codegraph · measured under the host benchmark lock</text>');
 lines.push('</svg>');
