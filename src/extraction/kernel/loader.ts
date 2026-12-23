@@ -312,6 +312,7 @@ export interface KernelResolverLike {
   pythonPackageImportBindings(inits: string[]): { filePath: string; localName: string; binding?: string }[];
   clearPythonModuleCaches(): void;
   isPythonFromImportModule(ref: ResolveRefIn): boolean;
+  isPythonImportModule(ref: ResolveRefIn): boolean;
   isPythonOutsideModuleReceiver(name: string, ref: ResolveRefIn): boolean;
   resolvePythonGlobalCall(receiver: string, member: string, ref: ResolveRefIn): ResolveOutcome;
   resolvePythonAttribute(ref: ResolveRefIn): { claimed: boolean; targetNodeId?: string; typeFrom: string[] };

@@ -76,6 +76,8 @@ A transient parser failure preserves a previously indexed file's graph and retri
 
 `query`, `callers`, `callees`, and `impact` all accept `--json` for machine-readable output.
 
+When a file in a `callers`, `callees` or `impact` answer changed on disk after it was last indexed, the command warns that its line numbers may be off. With `--json` the warning goes to stderr and the answer lists those files under `changedOnDisk`.
+
 ```bash
 codegraph query UserService --kind class --limit 10
 codegraph callers handleRequest --json
