@@ -1001,7 +1001,7 @@ export class TreeSitterExtractor {
       // serialized tree through the NativeNode facade.
       this.tree = parseSourceTreeSync(this.source, this.language);
       if (!this.tree) {
-        const timedOut = timedOutBudgetMs(this.source);
+        const timedOut = timedOutBudgetMs(this.source, this.language);
         if (timedOut !== null) return parseTimeoutResult(this.filePath, timedOut);
         parserUnavailable = true;
         throw new Error(`Failed to get parser for language: ${this.language}`);

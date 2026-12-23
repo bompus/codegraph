@@ -73,10 +73,10 @@ export async function parseSourceTree(source: string, language: Language, budget
 export function parseSourceTreeSync(source: string, language: Language, budgetMs?: number): ParsedTree | null {
   requireKernel();
   if (budgetMs !== undefined) return parseNativeTree(source, language, budgetMs) as ParsedTree | null;
-  if (timedOutBudgetMs(source) !== null) return null;
+  if (timedOutBudgetMs(source, language) !== null) return null;
   const indexBudgetMs = indexParseBudgetMs(source.length);
   const startedAt = performance.now();
   const tree = parseNativeTree(source, language, indexBudgetMs) as ParsedTree | null;
-  if (!tree && performance.now() - startedAt >= indexBudgetMs) noteParseTimeout(source, indexBudgetMs);
+  if (!tree && performance.now() - startedAt >= indexBudgetMs) noteParseTimeout(source, language, indexBudgetMs);
   return tree;
 }

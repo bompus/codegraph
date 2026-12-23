@@ -19,6 +19,7 @@ import * as path from 'path';
 import { spawnSync } from 'child_process';
 import { extractFromSource } from '../src/extraction';
 import { getKernel } from '../src/extraction/kernel/loader';
+import { parseSourceTreeSync } from '../src/extraction/parse-tree';
 import { TreeSitterExtractor } from '../src/extraction/tree-sitter';
 
 const REPO = path.resolve(__dirname, '..');
@@ -69,6 +70,14 @@ describe('an indexing parse runs within its budget (#3274)', () => {
     expect(ok.result.nodes.map((n) => `${n.kind} ${n.name}`)).toContain('function Ok');
     const near = extract('src/near.tsx', NEAR);
     expect(near.result.errors.map((e) => e.message).join('\n')).not.toContain('timed out');
+  });
+
+  it('remembers a timeout for the grammar that ran it, not for the same text in another language', () => {
+    expect(parseSourceTreeSync(HANG, 'tsx')).toBeNull();
+    const again = Date.now();
+    expect(parseSourceTreeSync(HANG, 'tsx')).toBeNull();
+    expect(Date.now() - again).toBeLessThan(BUDGET_MS);
+    expect(parseSourceTreeSync(HANG, 'python')).not.toBeNull();
   });
 
   it('cancels the walker\'s parse that never ends, with no second try', () => {

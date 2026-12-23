@@ -250,7 +250,7 @@ export function tryKernelExtractRaw(
   const kernel = getKernel();
   if (!kernel) return null;
   if (takeDeferredPreParse(filePath, source, language) !== null) return null; // already deferred
-  if (timedOutBudgetMs(source) !== null) return null; // the decoded path records it
+  if (timedOutBudgetMs(source, language) !== null) return null; // the decoded path records it
   const pre = preParsedSource(filePath, source, language);
   // Its signatures come from the source as written, which needs the decoded path.
   if (keepsReExportsAsWritten(source, pre, language)) return null;
@@ -284,7 +284,7 @@ export function tryKernelExtractRaw(
       return null;
     }
     if (message.includes('timeout:')) {
-      noteParseTimeout(source, budgetMs);
+      noteParseTimeout(source, language, budgetMs);
       return null;
     }
     if (!warned.has(language)) {
@@ -344,7 +344,7 @@ export function tryKernelExtract(
   const kernel = getKernel();
   if (!kernel) return null;
   if (takeDeferredPreParse(filePath, source, language) !== null) return null; // already deferred
-  const timedOut = timedOutBudgetMs(source);
+  const timedOut = timedOutBudgetMs(source, language);
   if (timedOut !== null) return parseTimeoutResult(filePath, timedOut);
   const t0 = Date.now();
   const pre = preParsedSource(filePath, source, language);
@@ -379,7 +379,7 @@ export function tryKernelExtract(
     // The generic extractor parses with the same tree-sitter: a parse that ran
     // past its budget is the file's result, not a reason to try again.
     if (message.includes('timeout:')) {
-      noteParseTimeout(source, budgetMs);
+      noteParseTimeout(source, language, budgetMs);
       return parseTimeoutResult(filePath, budgetMs);
     }
     if (!warned.has(language)) {

@@ -154,7 +154,7 @@ export class CfmlExtractor {
     // serialized native tree through the NativeNode facade.
     const tree = parseSourceTreeSync(this.source, 'cfml');
     if (!tree) {
-      const timedOut = timedOutBudgetMs(this.source);
+      const timedOut = timedOutBudgetMs(this.source, 'cfml');
       this.errors.push({
         message: timedOut === null ? 'cfml grammar not loaded' : parseTimeoutMessage(timedOut),
         severity: 'error',
