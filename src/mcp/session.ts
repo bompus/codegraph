@@ -15,11 +15,12 @@
 import * as path from 'path';
 import { JsonRpcRequest, JsonRpcNotification, JsonRpcTransport, ErrorCodes } from './transport';
 import { MCPEngine } from './engine';
-import { DEFAULT_EXPLORE_MODE, NOT_STARTED, tools } from './tools';
+import { DEFAULT_EXPLORE_MODE, NOT_STARTED, resolveExploreMode, tools } from './tools';
 import { PROMPT_EXPLORE_BUSY, PROMPT_EXPLORE_METHOD } from './prompt-explore';
 import {
   SERVER_INSTRUCTIONS,
   SERVER_INSTRUCTIONS_NO_ROOT_INDEX,
+  SERVER_INSTRUCTIONS_SOURCE_MODE,
   SERVER_INSTRUCTIONS_UNINDEXED_WORKTREE,
 } from './server-instructions';
 import { CodeGraphPackageVersion } from './version';
@@ -326,7 +327,10 @@ export class MCPSession {
     // pending), cwd is the best predictor of where the default will resolve.
     // A root in a sensitive folder resolves to null here as in the engine, so
     // that session gets the no-default-project variant too.
-    const indexed = resolveServerRoot(explicitPath ?? process.cwd()).root !== null;
+    const { root } = resolveServerRoot(explicitPath ?? process.cwd());
+    const playbook = root !== null && resolveExploreMode(undefined, root, process.env, this.exploreMode) === 'source'
+      ? SERVER_INSTRUCTIONS_SOURCE_MODE
+      : SERVER_INSTRUCTIONS;
 
     // Respond to the handshake BEFORE doing any heavy init — see issue #172.
     this.transport.sendResult(request.id, {
@@ -334,7 +338,7 @@ export class MCPSession {
       capabilities: { tools: {} },
       serverInfo: SERVER_INFO,
       instructions: initializeInstructions(
-        indexed ? SERVER_INSTRUCTIONS : this.noRootIndexInstructions(explicitPath ?? process.cwd()),
+        root !== null ? playbook : this.noRootIndexInstructions(explicitPath ?? process.cwd()),
       ),
     });
 
