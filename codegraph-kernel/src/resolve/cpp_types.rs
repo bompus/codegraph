@@ -346,7 +346,8 @@ impl KernelResolver {
         if let Some(name) = &renamed {
             scoped = self.cpp_declared_scoped(name, holder, &visible)?;
         }
-        if scoped.is_empty() {
+        let by_rename = !scoped.is_empty();
+        if !by_rename {
             scoped = self.cpp_declared_scoped(&written, holder, &visible)?;
         }
         let leaf = parts.last().map(String::as_str).unwrap_or(&path);
@@ -355,8 +356,10 @@ impl KernelResolver {
         };
         if language == "c" {
             // A type a source file defines, named through a header it includes.
-            if let Some(node) = self.cpp_defined_by_includer(leaf, &path, &scopes, holder, &included)? {
-                return Ok(ResolveOutcome::resolved(&node, 0.7, "exact-match", true, None));
+            if !by_rename {
+                if let Some(node) = self.cpp_defined_by_includer(leaf, &path, &scopes, holder, &included)? {
+                    return Ok(ResolveOutcome::resolved(&node, 0.7, "exact-match", true, None));
+                }
             }
             let defined = non_alias(&scoped);
             if defined.len() == 1 {

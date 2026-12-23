@@ -157,7 +157,8 @@ function moduleConfigEntry(abs: string, previous: string | undefined, projectRoo
   try {
     stat = fs.statSync(abs, { throwIfNoEntry: false });
   } catch { /* a file that can't be looked at is not there */ }
-  if (!stat) return 'absent';
+  // (A FIFO under one of these names would park the read.)
+  if (!stat?.isFile()) return 'absent';
   const stamp = `${stat.mtimeMs}:${stat.size}`;
   return previous?.endsWith(`@${stamp}`) ? previous : `${moduleConfigDigest(abs, projectRoot)}@${stamp}`;
 }
@@ -1240,7 +1241,10 @@ export class ReferenceResolver {
     const root = this.projectRoot;
     return {
       readFile: (rel: string) => {
-        try { return fs.readFileSync(path.join(root, rel), 'utf-8'); } catch { return null; }
+        try {
+          const abs = path.join(root, rel);
+          return fs.statSync(abs).isFile() ? fs.readFileSync(abs, 'utf-8') : null;
+        } catch { return null; }
       },
       listDirectories: (rel: string) => {
         try {

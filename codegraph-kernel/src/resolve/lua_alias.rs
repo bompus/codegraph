@@ -17,6 +17,15 @@ fn require_alias(raw: &str) -> Option<(String, Vec<String>)> {
     Some((m.get(1).or_else(|| m.get(2))?.as_str().to_string(), path(m.get(3)?.as_str())))
 }
 
+/// One step of a Lua alias: what it names (None: no supported alias), or the
+/// module member it leads to, which `lua_module_member` takes next. Steps
+/// rather than calls keep a chain of re-exports from taking a stack frame per
+/// module.
+enum LuaStep {
+    Done(Option<Option<Arc<KNode>>>),
+    Member { module: String, members: Vec<String>, site: Box<ResolveRefIn> },
+}
+
 impl KernelResolver {
     /// None means no supported alias; Some(None) is a proven non-project alias.
     pub(super) fn lua_alias_target(&mut self, r: &ResolveRefIn) -> Res<Option<Option<Arc<KNode>>>> {
@@ -100,7 +109,10 @@ impl KernelResolver {
             return Ok(Some(if functions.len() == 1 { Some(functions[0].clone()) } else { None }));
         }
         let mut site = r.clone().at(&decl); site.column = decl.start_column;
-        self.lua_alias_expr(decl.signature.as_deref().unwrap_or("").trim_start_matches('=').trim(), &site, &decl.name, 0)
+        match self.lua_alias_step(decl.signature.as_deref().unwrap_or("").trim_start_matches('=').trim(), &site, &decl.name)? {
+            LuaStep::Done(found) => Ok(found),
+            LuaStep::Member { module, members, site } => self.lua_module_member(module, members, *site),
+        }
     }
 
     fn lua_local_decl(&mut self, name: &str, r: &ResolveRefIn) -> Res<Option<Arc<KNode>>> {
@@ -165,23 +177,28 @@ impl KernelResolver {
         Ok(best)
     }
 
-    fn lua_alias_expr(&mut self, rhs: &str, site: &ResolveRefIn, name: &str, depth: usize) -> Res<Option<Option<Arc<KNode>>>> {
-        if depth > 3 { return Ok(Some(None)); }
-        if let Some((module, members)) = require_alias(rhs) { return self.lua_module_member(&module, &members, site, depth); }
-        if !re!(r"^[A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)*$").is_match(rhs) { return Ok(None); }
+    fn lua_alias_step(&mut self, rhs: &str, site: &ResolveRefIn, name: &str) -> Res<LuaStep> {
+        if let Some((module, members)) = require_alias(rhs) { return Ok(LuaStep::Member { module, members, site: Box::new(site.clone()) }); }
+        if !re!(r"^[A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)*$").is_match(rhs) { return Ok(LuaStep::Done(None)); }
         let names = path(rhs);
         let root = &names[0];
         let members = &names[1..];
         if root != name {
             if let Some(decl) = self.lua_local_decl(root, site)? {
                 if let Some((module, mut prefix)) = require_alias(decl.signature.as_deref().unwrap_or("").trim_start_matches('=').trim()) {
-                    if !members.is_empty() { prefix.extend_from_slice(members); return self.lua_module_member(&module, &prefix, &{ let mut at = site.clone().at(&decl); at.column = decl.start_column; at }, depth); }
+                    if !members.is_empty() { prefix.extend_from_slice(members); let mut at = site.clone().at(&decl); at.column = decl.start_column; return Ok(LuaStep::Member { module, members: prefix, site: Box::new(at) }); }
                 }
                 let identity=decl.signature.as_deref().unwrap_or("").trim_start_matches('=').trim()==root
                     && (root=="kong" || super::method_call::LUA_LIBRARY_TABLES.contains(&root.as_str()));
-                if !identity { return Ok(None); }
+                if !identity { return Ok(LuaStep::Done(None)); }
             }
         }
+        Ok(LuaStep::Done(self.lua_global_alias(root, members, site)?))
+    }
+
+    /// An alias of a name no local in reach holds: a host table's method, a
+    /// library function the project patches, or nothing of the project's.
+    fn lua_global_alias(&mut self, root: &String, members: &[String], site: &ResolveRefIn) -> Res<Option<Option<Arc<KNode>>>> {
         if members.is_empty() { return Ok(GLOBALS.contains(&root.as_str()).then_some(None)); }
         if !super::method_call::LUA_LIBRARY_TABLES.contains(&root.as_str()) || (members.len()>1 && matches!(root.as_str(),"kong"|"ngx"|"vim")) {
             let member=members.last().unwrap(); let holder=if members.len()>1 {&members[members.len()-2]}else{root};
@@ -194,16 +211,31 @@ impl KernelResolver {
         Ok(Some(if targets.len() == 1 { Some(targets[0].clone()) } else { None }))
     }
 
-    fn lua_module_member(&mut self, module: &str, members: &[String], site: &ResolveRefIn, depth: usize) -> Res<Option<Option<Arc<KNode>>>> {
-        let mut imported = site.clone(); imported.reference_name = module.to_string(); imported.reference_kind = "imports".to_string();
-        let Some(file) = self.resolve_lua_require(&imported)? else { return Ok(Some(None)) };
-        if members.is_empty() { return Ok(None); }
-        let key = format!("{}\0{}\0{depth}", file.node.file_path, members.join("."));
-        if let Some(hit) = self.lua_member_memo.get(&key) { return Ok(Some(hit.clone())); }
-        self.lua_member_memo.insert(key.clone(), None);
-        let result = self.lua_member_in(&file.node.file_path, members, site, depth)?;
-        self.lua_member_memo.insert(key, result.clone());
-        Ok(Some(result))
+    /// `members` of the module `require(module)` returns. A member a module
+    /// re-exports from another is followed to its end, however long the chain:
+    /// each module leads to one place, so every module the walk passes gets the
+    /// one answer, and a chain that comes back to itself has none.
+    fn lua_module_member(&mut self, mut module: String, mut members: Vec<String>, mut site: ResolveRefIn) -> Res<Option<Option<Arc<KNode>>>> {
+        let mut walked: HashSet<String> = HashSet::new();
+        let found = loop {
+            site.reference_kind = "imports".to_string();
+            site.reference_name = module;
+            let Some(file) = self.resolve_lua_require(&site)? else { break None };
+            if members.is_empty() {
+                // The module's own value, called directly.
+                if walked.is_empty() { return Ok(None); }
+                break None;
+            }
+            let key = format!("{}\0{}", file.node.file_path, members.join("."));
+            if let Some(hit) = self.lua_member_memo.get(&key) { break hit.clone(); }
+            if !walked.insert(key) { break None; }
+            match self.lua_member_in(&file.node.file_path, &members, &site)? {
+                LuaStep::Done(found) => break found.flatten(),
+                LuaStep::Member { module: next, members: path, site: at } => { module = next; members = path; site = *at; }
+            }
+        };
+        for key in walked { self.lua_member_memo.insert(key, found.clone()); }
+        Ok(Some(found))
     }
 
     fn lua_owner_written_after(&mut self, owner: &str, member: &str, returned: &ResolveRefIn, after: (i64, i64), binding: Option<&Arc<KNode>>) -> Res<bool> {
@@ -231,19 +263,19 @@ impl KernelResolver {
         Ok(false)
     }
 
-    fn lua_member_in(&mut self, file: &str, members: &[String], site: &ResolveRefIn, depth: usize) -> Res<Option<Arc<KNode>>> {
-        if depth > 3 { return Ok(None); }
+    fn lua_member_in(&mut self, file: &str, members: &[String], site: &ResolveRefIn) -> Res<LuaStep> {
+        const NOTHING: LuaStep = LuaStep::Done(None);
         let member = members.last().unwrap();
         let nodes = self.nodes_in_file(file)?;
-        let Some(source) = self.read_file(file) else { return Ok(None) };
+        let Some(source) = self.read_file(file) else { return Ok(NOTHING) };
         let mut at = site.clone(); at.file_path = file.to_string();
-        let Some(tree) = self.parsed_tree(&source, &at) else { return Ok(None) };
+        let Some(tree) = self.parsed_tree(&source, &at) else { return Ok(NOTHING) };
         let text = |n: tree_sitter::Node| &source.text()[n.start_byte()..n.end_byte()];
         // The chunk's own return defines its public module value.
         let returns: Vec<_> = named_children(tree.root_node()).into_iter().filter(|n| n.kind() == "return_statement").collect();
-        if returns.len() != 1 { return Ok(None); }
+        if returns.len() != 1 { return Ok(NOTHING); }
         let returned = named_children(returns[0]).into_iter().find(|n| n.kind() == "expression_list").and_then(|n| n.named_child(0));
-        let Some(returned) = returned else { return Ok(None) };
+        let Some(returned) = returned else { return Ok(NOTHING) };
         let mut aliases = Vec::new();
         let mut fields = Vec::new();
         if returned.kind() == "table_constructor" {
@@ -261,12 +293,12 @@ impl KernelResolver {
                 method_at.column = targets[0].start_column;
                 let method_owner = self.lua_local_decl(owner, &method_at)?;
                 if returned_owner.as_ref().map(|n| &n.id) == method_owner.as_ref().map(|n| &n.id) {
-                    if self.lua_owner_written_after(owner, &members.join("."), &returned_at, (targets[0].start_line, targets[0].start_column), returned_owner.as_ref())? { return Ok(None); }
-                    return Ok(Some(targets[0].clone()));
+                    if self.lua_owner_written_after(owner, &members.join("."), &returned_at, (targets[0].start_line, targets[0].start_column), returned_owner.as_ref())? { return Ok(NOTHING); }
+                    return Ok(LuaStep::Done(Some(Some(targets[0].clone()))));
                 }
-                return Ok(None);
+                return Ok(NOTHING);
             }
-            if targets.len() > 1 { return Ok(None); }
+            if targets.len() > 1 { return Ok(NOTHING); }
             let mut queue = vec![tree.root_node()];
             while let Some(node) = queue.pop() {
                 if matches!(node.kind(), "function_declaration" | "function_definition") { continue; }
@@ -292,11 +324,11 @@ impl KernelResolver {
                 }
                 queue.extend(named_children(node));
             }
-        } else { return Ok(None); }
+        } else { return Ok(NOTHING); }
         for key in &members[..members.len()-1] {
             let matched: Vec<_> = fields.iter().filter(|field| field.child_by_field_name("name").is_some_and(|n| text(n) == key)).copied().collect();
-            if matched.len() != 1 { return Ok(None); }
-            let Some(value) = matched[0].child_by_field_name("value").filter(|n| n.kind() == "table_constructor") else { return Ok(None) };
+            if matched.len() != 1 { return Ok(NOTHING); }
+            let Some(value) = matched[0].child_by_field_name("value").filter(|n| n.kind() == "table_constructor") else { return Ok(NOTHING) };
             fields = named_children(value).into_iter().filter(|n| n.kind() == "field").collect();
         }
         let pattern = format!(r"^{}\s*=\s*([A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)*)\s*$", regex::escape(member));
@@ -306,26 +338,26 @@ impl KernelResolver {
                 aliases.push((rhs, field.start_position().row as i64 + 1, field.start_position().column as i64));
             }
         }
-        if aliases.len() != 1 { return Ok(None); }
+        if aliases.len() != 1 { return Ok(NOTHING); }
         let (rhs, line, column) = &aliases[0];
         if returned.kind() == "identifier" {
             let mut returned_at = at.clone(); returned_at.line = returned.start_position().row as i64 + 1; returned_at.column = returned.start_position().column as i64;
             let owner = text(returned);
             let binding = self.lua_local_decl(owner, &returned_at)?;
-            if self.lua_owner_written_after(owner, &members.join("."), &returned_at, (*line, *column), binding.as_ref())? { return Ok(None); }
+            if self.lua_owner_written_after(owner, &members.join("."), &returned_at, (*line, *column), binding.as_ref())? { return Ok(NOTHING); }
         }
         at.line = *line; at.column = *column;
         if re!(r"^[A-Za-z_]\w*$").is_match(rhs) {
             if let Some(decl) = self.lua_local_decl(rhs, &at)? {
-                if matches!(decl.kind.as_str(), "function" | "method") { return Ok(Some(decl)); }
+                if matches!(decl.kind.as_str(), "function" | "method") { return Ok(LuaStep::Done(Some(Some(decl)))); }
             } else {
                 let mut targets = Vec::new();
                 for node in nodes.iter().filter(|n| n.name == *rhs && n.qualified_name == n.name && n.kind == "function") {
                     if !self.is_lua_local(node) { targets.push(node.clone()); }
                 }
-                if targets.len() == 1 { return Ok(Some(targets[0].clone())); }
+                if targets.len() == 1 { return Ok(LuaStep::Done(Some(Some(targets[0].clone())))); }
             }
         }
-        Ok(self.lua_alias_expr(rhs, &at, member, depth + 1)?.flatten())
+        self.lua_alias_step(rhs, &at, member)
     }
 }

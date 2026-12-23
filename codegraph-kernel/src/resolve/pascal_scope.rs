@@ -148,6 +148,11 @@ pub(super) struct PasMemo {
     pointees: HashMap<String, Option<String>>,
 }
 
+/// The steps an alias walk takes at most: well past any real chain, and short
+/// enough that its recursion can't run out of stack. The walk reads no memo, so
+/// where it stops depends on where it started alone.
+const MAX_ALIAS_WALK: usize = 1000;
+
 impl KernelResolver {
     // ------------------------------------------------------------------
     // Ref matchers
@@ -1802,15 +1807,6 @@ impl KernelResolver {
         type_name: &str,
         from_file: &str,
     ) -> Res<Option<Arc<KNode>>> {
-        self.pascal_class_named_depth(type_name, from_file, 0)
-    }
-
-    fn pascal_class_named_depth(
-        &mut self,
-        type_name: &str,
-        from_file: &str,
-        depth: usize,
-    ) -> Res<Option<Arc<KNode>>> {
         let simple = type_name
             .rsplit('.')
             .next()
@@ -1820,39 +1816,54 @@ impl KernelResolver {
         if let Some(hit) = self.pascal.class_by_name.get(&key) {
             return Ok(hit.clone());
         }
-        let named = self.pascal_named(&simple)?;
-        let mut cls =
-            pascal_declaration_of(self.pascal_visible_named(&named, CLASS_KINDS, from_file)?);
-        if cls.is_none() && depth < 4 {
-            for alias in
-                self.pascal_visible_named(&named, &["type_alias"], from_file)?
-            {
-                let line = self
-                    .read_file(&alias.file_path)
-                    .and_then(|s| {
-                        s.get((alias.start_line - 1).max(0) as usize).cloned()
-                    })
-                    .unwrap_or_default();
-                let stripped = re!(r"//.*$|\{[^}]*\}")
-                    .replace_all(&line, "")
-                    .into_owned();
-                if let Some(m) =
-                    re!(r"(?i)=\s*(?:\^|class\s+of\b)?\s*([A-Za-z_][\w.]*)\s*;")
-                        .captures(&stripped)
-                {
-                    if let Some(c) = self.pascal_class_named_depth(
-                        &m[1],
-                        &alias.file_path,
-                        depth + 1,
-                    )? {
-                        cls = Some(c);
-                        break;
-                    }
-                }
-            }
-        }
+        let mut seen = HashSet::from([key.clone()]);
+        let cls = self.pascal_class_through_aliases(&simple, from_file, &mut seen)?;
         self.pascal.class_by_name.insert(key, cls.clone());
         Ok(cls)
+    }
+
+    /// The class `simple` names from `from_file`, through its type aliases: a
+    /// walk, since a name can be an alias several times over (once in each
+    /// branch of an `{$IFDEF}`), and the first that leads to a class is the
+    /// answer. `seen` ends a cycle, so what a step finds can lean on where the
+    /// walk came from: only the answer for where it started is kept.
+    fn pascal_class_through_aliases(
+        &mut self,
+        simple: &str,
+        from_file: &str,
+        seen: &mut HashSet<String>,
+    ) -> Res<Option<Arc<KNode>>> {
+        let named = self.pascal_named(simple)?;
+        let cls =
+            pascal_declaration_of(self.pascal_visible_named(&named, CLASS_KINDS, from_file)?);
+        if cls.is_some() {
+            return Ok(cls);
+        }
+        for alias in self.pascal_visible_named(&named, &["type_alias"], from_file)? {
+            let line = self
+                .read_file(&alias.file_path)
+                .and_then(|s| s.get((alias.start_line - 1).max(0) as usize).cloned())
+                .unwrap_or_default();
+            let stripped = re!(r"//.*$|\{[^}]*\}").replace_all(&line, "").into_owned();
+            let Some(target) = re!(r"(?i)=\s*(?:\^|class\s+of\b)?\s*([A-Za-z_][\w.]*)\s*;")
+                .captures(&stripped)
+                .map(|m| m[1].rsplit('.').next().unwrap_or(&m[1]).to_lowercase())
+            else {
+                continue;
+            };
+            let key = format!("{}|{target}", alias.file_path);
+            if seen.contains(&key) {
+                continue;
+            }
+            if seen.len() >= MAX_ALIAS_WALK {
+                return Ok(None);
+            }
+            seen.insert(key);
+            if let Some(cls) = self.pascal_class_through_aliases(&target, &alias.file_path, seen)? {
+                return Ok(Some(cls));
+            }
+        }
+        Ok(None)
     }
 
     /// The candidates of `kinds` Delphi sees from `from_file`: in the
