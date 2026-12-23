@@ -210,7 +210,12 @@ export class CodeGraph {
   /** Set by the resolver's post-synthesis near-dup hook so indexAll does not repeat it. */
   private nearDuplicatesRan = false;
   private get orchestrator(): ExtractionOrchestrator {
-    return (this.lazyOrchestrator ??= new (extraction().ExtractionOrchestrator)(this.projectRoot, this.queries));
+    if (!this.lazyOrchestrator) {
+      this.lazyOrchestrator = new (extraction().ExtractionOrchestrator)(this.projectRoot, this.queries);
+      // A graph that watches detects again as files change (see watch()).
+      if (this.watcher?.isActive()) this.lazyOrchestrator.setKeepDetectionContents(true);
+    }
+    return this.lazyOrchestrator;
   }
   private get resolver(): ReferenceResolver {
     return (this.lazyResolver ??= resolution().createResolver(this.projectRoot, this.queries));
@@ -2124,7 +2129,12 @@ export class CodeGraph {
         : undefined
     );
 
-    return this.watcher.start();
+    const started = this.watcher.start();
+    // A watching graph detects frameworks again as files change: keep what
+    // detection reads, so that reads only what changed (#2516). An extraction
+    // layer built later asks the watcher itself.
+    this.lazyOrchestrator?.setKeepDetectionContents(started);
+    return started;
   }
 
   /**
@@ -2135,6 +2145,7 @@ export class CodeGraph {
       this.watcher.stop();
       this.watcher = null;
     }
+    this.lazyOrchestrator?.setKeepDetectionContents(false);
   }
 
   /**
