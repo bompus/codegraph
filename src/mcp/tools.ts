@@ -5,7 +5,7 @@
  */
 
 import type CodeGraph from '../index';
-import type { QueryPool } from './query-pool';
+import { isBusyAnswer, type QueryPool } from './query-pool';
 import { CodeGraphPackageVersion } from './version';
 import { extractCodeTokens, findNearestCodeGraphRoot, isSameIndexRoot } from '../directory';
 import { WslSharedIndexError } from '../db/wsl-shared-index';
@@ -2339,6 +2339,27 @@ export interface ToolResult {
   _cgAnswerFiles?: AnswerFile[];
 }
 
+/** Options for {@link ToolHandler.execute}. */
+export interface ExecuteOptions {
+  /**
+   * Start the call now or not at all: when the handler is closing, the
+   * project's post-open catch-up is still running, or an attached pool has no
+   * idle warm worker (all busy, none started yet, or the pool gave up),
+   * `execute` returns {@link NOT_STARTED} at once instead of waiting, queueing
+   * or running on this thread. Without a pool the call runs in-process. For a caller with its own way to answer, the prompt hook
+   * (#3284), which should not hold a prompt behind other work.
+   */
+  startNow?: boolean;
+}
+
+/**
+ * What `execute` returns, by identity, for a `startNow` call it did not start.
+ * Never sent to a client as is: the caller checks for it.
+ */
+export const NOT_STARTED: ToolResult = Object.freeze({
+  content: Object.freeze([]) as unknown as ToolResult['content'],
+}) as ToolResult;
+
 /**
  * Common projectPath property for cross-project queries
  */
@@ -3836,6 +3857,7 @@ export class ToolHandler {
     exploreMode?: unknown,
     advertisedMode?: unknown,
     indexVersionWarnings?: IndexVersionWarningState,
+    opts: ExecuteOptions = {},
   ): Promise<ToolResult> {
     // A cross-project session search (experimental) names its projects itself and
     // needs no default one: anchor the call on the first listed project that has an
@@ -3847,7 +3869,9 @@ export class ToolHandler {
       if (anchor) args = { ...args, projectPath: anchor };
       else allProjectsSkipped = listed.length > 0;
     }
-    if (this.closing) return this.textResult('This MCP session is closing; retry with a connected session.');
+    if (this.closing) {
+      return opts.startNow ? NOT_STARTED : this.textResult('This MCP session is closing; retry with a connected session.');
+    }
     this.activeCalls++;
     try {
       // Block the first tool call on the engine's post-open reconcile so we
@@ -3859,6 +3883,7 @@ export class ToolHandler {
       // Catch-up failures are logged by the engine; we proceed regardless so a
       // transient sync error never breaks tools.
       if (this.catchUpGate) {
+        if (opts.startNow) return NOT_STARTED;
         const gate = this.catchUpGate;
         await this.awaitCatchUpGate(gate);
       }
@@ -3905,6 +3930,10 @@ export class ToolHandler {
       }
 
       const project = await this.getCodeGraph(args.projectPath as string | undefined);
+      if (opts.startNow && project.hasPendingIndexRecovery?.()) {
+        void this.awaitIndexRecovery(project); // not time-boxed, so started but not waited on
+        return NOT_STARTED;
+      }
       await this.awaitIndexRecovery(project);
       // Recover a watcher disabled by prolonged lock contention on the next call.
       // The stale banner remains until the watcher finishes its full scan;
@@ -3962,13 +3991,25 @@ export class ToolHandler {
       const pooled = !!(
         this.queryPool &&
         this.queryPool.healthy &&
-        (this.queryPool.ready || (await this.queryPool.awaitReady()))
+        (this.queryPool.ready || (!opts.startNow && (await this.queryPool.awaitReady())))
       );
       const projectPath = pooled ? args.projectPath ?? this.cg?.getProjectRoot() : undefined;
       const wasDegraded = project.isWatcherDegraded?.();
-      const raw = (pooled && projectPath)
-        ? await this.queryPool!.run(toolName, { ...dispatchArgs, projectPath })
-        : await this.executeReadTool(toolName, dispatchArgs);
+      let raw: ToolResult;
+      if (pooled && projectPath) {
+        const call = { ...dispatchArgs, projectPath };
+        // `startNow`: an idle worker or none, never a place in the queue.
+        const started = opts.startNow ? this.queryPool!.tryRun(toolName, call) : this.queryPool!.run(toolName, call);
+        if (!started) return NOT_STARTED;
+        raw = await started;
+        // Started, but not done within the pool's own limit: still no answer.
+        if (opts.startNow && isBusyAnswer(raw)) return NOT_STARTED;
+      } else {
+        // A pool that cannot take the call: running it here would hold this
+        // thread, and with it every session the daemon serves.
+        if (opts.startNow && this.queryPool) return NOT_STARTED;
+        raw = await this.executeReadTool(toolName, dispatchArgs);
+      }
       const answeredFrom = raw._cgAnswerFiles;
       delete raw._cgAnswerFiles;
       if (!raw.isError && answeredFrom && (wasDegraded || project.isWatcherDegraded?.())) {

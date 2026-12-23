@@ -66,6 +66,7 @@ const WRITER_HANDOVER_POLL_MS = 250;
 const WRITER_HANDOVER_WAIT_MS = 30_000;
 import {
   canProbeDaemonIdentity,
+  daemonOptOutSet,
   decodeLockInfo,
   getDaemonPidPath,
   getDaemonSocketCandidates,
@@ -190,7 +191,7 @@ const DAEMON_CONNECT_RETRY_DELAY_MS = 25;
 
 /**
  * Probe the daemon's socket candidates in order (the in-project path first);
- * the first that answers wins. With a `deadline`, no hello wait runs past it.
+ * the first that gives a session wins. With a `deadline`, no hello wait runs past it.
  * The connect and the clock are injectable for tests.
  */
 export async function connectAnyDaemonCandidate(
@@ -199,26 +200,31 @@ export async function connectAnyDaemonCandidate(
   connect: typeof connectWithHello = connectWithHello,
   now: () => number = Date.now,
 ): Promise<Awaited<ReturnType<typeof connectWithHello>>> {
+  // An answer that is no session (another version, or no proof) says something
+  // listens, so the caller replaces it or serves in-process instead of spawning
+  // and polling for 6s. It settles nothing about the other candidates: another
+  // user's stand-in on the first must not hide this user's daemon on the next.
+  let refused: Exclude<Awaited<ReturnType<typeof connectWithHello>>, object> = null;
   for (const candidate of candidates) {
     const left = deadline - now();
-    if (left <= 0) return null;
+    if (left <= 0) break;
     const s = await connect(candidate, CodeGraphPackageVersion, Math.min(DAEMON_HELLO_TIMEOUT_MS, left));
-    // A wrong-version daemon IS up — definitive; propagate so the caller
-    // replaces it (an older release) or serves in-process instead of
-    // spawning + polling for 6s. Don't keep probing fallbacks past it.
-    if (s) return s;
+    if (s !== null && typeof s !== 'string') return s;
+    // No proof says least: it must not hide an older server the caller replaces.
+    if (refused === null || refused === 'unproven') refused = s ?? refused;
   }
-  return null;
+  return refused;
 }
 
 /**
  * Probe for a daemon every `retryDelayMs` until one answers or `budgetMs` of
  * wall time is spent. `probe` gets the deadline, and caps its own hello wait to
- * it. Resolves the socket, or null once the budget is spent or a daemon of
- * another version answers. The clock is injectable for tests.
+ * it. Resolves the socket, or null once the budget is spent, a daemon of
+ * another version answers, or one can't prove it runs as this user. The clock
+ * is injectable for tests.
  */
 export async function pollForDaemon<S>(
-  probe: (deadline: number) => Promise<S | 'older-version' | 'version-mismatch' | null>,
+  probe: (deadline: number) => Promise<S | 'older-version' | 'version-mismatch' | 'unproven' | null>,
   budgetMs: number = DAEMON_CONNECT_BUDGET_MS,
   retryDelayMs: number = DAEMON_CONNECT_RETRY_DELAY_MS,
   clock: { now(): number; sleep(ms: number): Promise<void> } = { now: Date.now, sleep },
@@ -229,17 +235,11 @@ export async function pollForDaemon<S>(
     if (clock.now() >= deadline) return null;
     const answer = await probe(deadline);
     // Another version answering, older or not, waits for the next retry: one
-    // replacement per attempt, so this can never loop.
-    if (answer === 'older-version' || answer === 'version-mismatch') return null;
+    // replacement per attempt, so this can never loop. One that can't prove it
+    // runs as this user gets no session; it serves in-process.
+    if (answer === 'older-version' || answer === 'version-mismatch' || answer === 'unproven') return null;
     if (answer) return answer;
   }
-}
-
-/** Whether `CODEGRAPH_NO_DAEMON` was set to a truthy value. */
-function daemonOptOutSet(): boolean {
-  const raw = process.env.CODEGRAPH_NO_DAEMON;
-  if (!raw) return false;
-  return raw !== '0' && raw.toLowerCase() !== 'false';
 }
 
 /** Whether this process was spawned to BE the detached daemon. */
@@ -481,6 +481,8 @@ export class MCPServer {
   // Worker-thread liveness watchdog (#850). Long-lived modes only; SIGKILLs the
   // process if the main thread wedges in a non-yielding sync loop.
   private livenessWatchdog: WatchdogHandle | null = null;
+  // Direct mode arms the watchdog when work begins (#3250); set once it has.
+  private livenessWatchdogArmed = false;
   // PPID watchdog baseline — from the CLI entry's earliest-possible capture
   // (early-ppid.ts). Capturing here (construction) already lost the race when
   // the launcher was killed during module loading (#1185).
@@ -663,7 +665,15 @@ export class MCPServer {
       }
     }
 
-    this.engine = new MCPEngine({ queryPool: true, queryPoolDefaultMax: DIRECT_QUERY_POOL_MAX });
+    this.engine = new MCPEngine({
+      queryPool: true,
+      queryPoolDefaultMax: DIRECT_QUERY_POOL_MAX,
+      // The liveness watchdog is a process of its own. Start it when this
+      // session first opens a project or serves a tool call, not at launch:
+      // a client that only lists the tools, which is what most sessions in a
+      // folder with no index do, never needs one (#3250).
+      onWorkBegins: () => this.armLivenessWatchdog(),
+    });
     if (awaitHandover) this.awaitWriterHandover(awaitHandover);
     const transport = new StdioTransport({ exitOnClose: false, onClose: () => { void this.stop(); } });
     this.session = new MCPSession(transport, this.engine, {
@@ -699,6 +709,18 @@ export class MCPServer {
     this.mode = 'direct';
     this.installSignalHandlers();
     this.installPpidWatchdog();
+  }
+
+  /**
+   * Arm the direct session's liveness watchdog, the first time its engine
+   * starts work (#3250). A launch with `--path` gets here during startup,
+   * because its engine opens the project at once; a launch in a folder with
+   * no index, on its first tool call or when the client names an indexed
+   * project.
+   */
+  private armLivenessWatchdog(): void {
+    if (this.livenessWatchdogArmed || this.stopped) return;
+    this.livenessWatchdogArmed = true;
     this.livenessWatchdog = installMainThreadWatchdog(watchdogProgressPaths(resolveDaemonRoot(this.projectPath)));
   }
 
@@ -841,6 +863,10 @@ export class MCPServer {
       // Fast path: a daemon may already be listening (on either candidate).
       const probe = await connectAnyCandidate();
       if (probe === 'version-mismatch') return null; // definitive — serve in-process, don't poll for 6s
+      // Something of this version answers where the daemon listens but can't
+      // prove it runs as this user: no session goes through it, and none is
+      // spawned to fight it for the socket. Serve in-process.
+      if (probe === 'unproven') return null;
       if (probe && probe !== 'older-version') return probe;
       // A daemon of an older release answered — or none did, while the project
       // lock may still name one on a socket we don't probe (on Windows, daemons
