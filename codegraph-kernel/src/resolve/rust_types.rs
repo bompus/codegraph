@@ -502,6 +502,10 @@ impl KernelResolver {
         }
         Ok(None)
     }
+    /// A member's declared type with the value's type arguments put in. A type
+    /// that is one of the declaration's own parameters, behind any `Pin` or
+    /// smart pointer (`#[pin] inner: W`), is written where the value's is: its
+    /// bounds are the ones of the impl or function around the value.
     fn rust_instantiate_type(
         &mut self,
         w: Written,
@@ -520,7 +524,22 @@ impl KernelResolver {
                 params.insert(rust_text(name, text).into(), a);
             }
         }
-        Ok(Some(w.with(generic_substitute(&w.text, &params))))
+        let text = generic_substitute(&w.text, &params);
+        let mut core = w.text.clone();
+        loop {
+            let (head, args, _) = type_head(&core);
+            match args.first() {
+                Some(inner) if matches!(head.as_str(), "Pin" | "Box" | "Rc" | "Arc") => core = inner.clone(),
+                _ => {
+                    core = head;
+                    break;
+                }
+            }
+        }
+        Ok(Some(match value {
+            Some(value) if params.contains_key(&core) => value.with(text),
+            _ => w.with(text),
+        }))
     }
     /// The type `name` has at `at`. A declaration's value is typed only when its
     /// pattern can bind `name`: typing every earlier `let` recurses into each of
@@ -804,7 +823,7 @@ impl KernelResolver {
                     let leaf = head.rsplit("::").next().unwrap_or(&head);
                     if name == "project" && leaf == "Pin" {
                         if let Some(inner) = type_args.first() {
-                            return Ok(Some(w.with(format!("$project${}", type_head(inner).0))));
+                            return Ok(Some(w.with(format!("$project${}", inner.trim_start_matches('&').trim_start_matches("mut ")))));
                         }
                     }
                     if matches!(name, "as_mut" | "as_ref") && !self.rust_project_named(leaf)? {
@@ -1013,11 +1032,19 @@ impl KernelResolver {
                                         } else {
                                             rust_text(ty, source.text()).into()
                                         };
-                                        return Ok(Some(Written {
+                                        let declared = Written {
                                             text,
                                             file: w.file.clone(),
                                             at: node.start_byte(),
-                                        }));
+                                        };
+                                        return self.rust_instantiate_type(
+                                            declared,
+                                            Some(&w),
+                                            node,
+                                            source.text(),
+                                            r,
+                                            depth,
+                                        );
                                     }
                                 }
                             }
