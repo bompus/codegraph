@@ -458,6 +458,9 @@ export const DOMINANT_FILE_SQL = `
  */
 const DOMINANT_FILE_BATCH = 20;
 
+/** Links that cross to another process though their metadata carries no `tier`, as a SQL list. */
+const UNMARKED_BOUNDARY_SYNTHESIZERS = "'queue-job', 'celery-dispatch', 'sidekiq-dispatch', 'laravel-job', 'http-external'";
+
 /**
  * Query builder for the knowledge graph database
  */
@@ -3756,7 +3759,8 @@ export class QueryBuilder {
         AND e.kind != 'contains'
         AND src.file_path != ?${opts.skipTiers ? `
         AND (e.metadata IS NULL OR (json_extract(e.metadata, '$.tier') IS NULL
-          AND IFNULL(json_extract(e.metadata, '$.synthesizedBy'), '') NOT IN ('queue-job', 'http-external')))` : ''}`;
+          AND IFNULL(json_extract(e.metadata, '$.synthesizedBy'), '') NOT IN (${UNMARKED_BOUNDARY_SYNTHESIZERS})
+          AND NOT (e.kind = 'references' AND IFNULL(json_extract(e.metadata, '$.synthesizedBy'), '') = 'tauri-event')))` : ''}`;
     const rows = this.db.prepare(sql).all(filePath, filePath) as Array<{ fp: string }>;
     return rows.map((r) => r.fp);
   }

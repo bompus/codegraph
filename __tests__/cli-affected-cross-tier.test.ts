@@ -108,4 +108,24 @@ describe('codegraph affected — links across a process boundary (#3320)', () =>
       cg.close();
     }
   });
+
+  it('knows every link that crosses to another process, and keeps those that do not', async () => {
+    const cg = await CodeGraph.open(root);
+    try {
+      const { queries } = cg as unknown as { queries: import('../src/db/queries').QueryBuilder };
+      const node = (file: string) => cg.getNodesInFile(file).find((n) => n.kind === 'function' || n.kind === 'method')!.id;
+      const [source, target] = [node('client/api.js'), node('jobs/email.processor.ts')];
+      const crosses = (kind: 'calls' | 'references', synthesizedBy: string) => {
+        queries.deleteEdgesBySource(source);
+        queries.insertEdges([{ source, target, kind, metadata: { synthesizedBy } }]);
+        expect(cg.getFileDependents('jobs/email.processor.ts')).toContain('client/api.js');
+        return !cg.getFileDependents('jobs/email.processor.ts', { skipTiers: true }).includes('client/api.js');
+      };
+      for (const by of ['queue-job', 'celery-dispatch', 'sidekiq-dispatch', 'laravel-job', 'http-external']) expect(crosses('calls', by), by).toBe(true);
+      expect(crosses('references', 'tauri-event')).toBe(true);
+      for (const by of ['event-bus', 'spring-event', 'tauri-event']) expect(crosses('calls', by), by).toBe(false);
+    } finally {
+      cg.close();
+    }
+  });
 });
