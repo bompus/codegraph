@@ -159,76 +159,67 @@ for (const corpus of corpora) {
   );
 }
 
-// Index panel 0.2x-1.3x, sync panel 0.5x-3x, seven rows. A ratio outside its
-// panel would be drawn off the axis, so it is refused.
-const indexScale = 356.2;
-const indexX1 = 46 + 0.8 * indexScale;
-const syncX1 = 609.2;
-const syncScale = 172.4;
-const indexAxis = [0.2, 1.3];
-const syncAxis = [0.5, 3];
-function inPanel(ratio, [low, high], what) {
-  if (ratio >= low && ratio <= high) return;
-  console.error(`${what} is ${ratio.toFixed(2)}x, outside the chart's ${low}x-${high}x axis; widen the panel`);
-  process.exit(1);
-}
-const verdictClass = (text) => (text.endsWith('faster') ? 'good' : text.endsWith('slower') ? 'bad' : 'tie');
-function bar(x1, scale, ratio) {
-  if (ratio <= 1) {
-    const w = (1 - ratio) * scale;
-    return { x: x1 - w, w, tx: x1 - w - 6, anchor: 'end' };
+// Both panels plot base time / candidate time on one axis, so right of 1x is
+// always faster. A ratio off the axis would be drawn outside its panel, so it
+// is refused.
+const axis = { low: 0.5, high: 3.5, scale: 92 };
+const PANELS = [
+  { kind: 'index', name: 'Full index', x: 196 },
+  { kind: 'sync', name: 'One-file sync', x: 594 },
+];
+const top = 196;
+const rowHeight = 46;
+const rowsEnd = top + corpora.length * rowHeight;
+const height = rowsEnd + 98;
+const at = (panel, ratio) => panel.x + (ratio - axis.low) * axis.scale;
+
+const cells = PANELS.map(({ kind }) => corpora.map((corpus) => {
+  const base = stats(corpus, baseArm, kind);
+  const cand = stats(corpus, candArm, kind);
+  const speed = base.median / cand.median;
+  if (speed < axis.low || speed > axis.high) {
+    console.error(`${corpus} ${kind} is ${fmt(speed)}x, outside the chart's ${axis.low}x-${axis.high}x axis; widen it`);
+    process.exit(1);
   }
-  const w = (ratio - 1) * scale;
-  return { x: x1, w, tx: x1 + w + 6, anchor: 'start' };
-}
+  const text = verdict(1 / speed, base, cand);
+  if (text.endsWith('faster')) return { speed, cls: 'good', label: `${fmt(speed)}×` };
+  if (text.endsWith('slower')) return { speed, cls: 'bad', label: text };
+  return { speed, cls: 'tie', label: 'no clear change' };
+}));
+const headline = cells.map((row, i) => {
+  const count = (cls) => row.filter((c) => c.cls === cls).length;
+  const parts = [[count('good'), 'faster'], [count('bad'), 'slower'], [count('tie'), 'level']].filter(([n]) => n > 0);
+  const kind = i === 0 ? 'Full index' : 'One-file sync';
+  return `${kind}: ${parts.map(([n, word]) => `${word} on ${n === row.length ? `all ${n}` : n}`).join(', ')}.`;
+}).reverse().join(' ');
+
 const lines = [];
-lines.push('<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="780" viewBox="0 0 1000 780" role="img" aria-label="Fork versus upstream on seven corpora, Node, ' + date + '">');
-lines.push('<title>Fork versus upstream on seven corpora, Node, ' + date + '</title>');
-lines.push('<desc>Two panels: full index candidate/base ratios and one-file sync base/candidate speedups for gin, Alamofire, pretix, CPython, discourse, supabase and n8n.</desc>');
-lines.push('<rect width="1000" height="780" fill="#0d1117"/>');
-lines.push('<style>text{font-family:Inter,Segoe UI,system-ui,sans-serif;fill:#e6edf3}.title{font-size:26px;font-weight:700}.sub{font-size:14px;fill:#9da7b3}.corpus{font-size:15px;font-weight:600}.val{font-size:14px;font-weight:700}.axis{font-size:12px;fill:#8b949e}.good{fill:#3fb950}.bad{fill:#f85149}.tie{fill:#8b949e}</style>');
-lines.push('<text x="46" y="56" class="title">Fork vs upstream on Node — seven corpora, ' + date + '</text>');
-lines.push('<text x="46" y="82" class="sub">' + baseLabel + ' ' + upstream + ' · ' + candLabel + ' ' + fork + ' · Node ' + nodeVersion + ' · Hyperfine 2.0.0</text>');
-lines.push('<text x="46" y="104" class="sub">Index: median of ' + expectedIndex + ' runs, time of ' + candLabel + ' / ' + baseLabel + ' (lower is better). Sync: median of ' + expectedSync + ' runs, ' + baseLabel + ' / ' + candLabel + ' (higher is better).</text>');
-lines.push('<text x="46" y="140" style="font-size:17px;font-weight:700">Full index</text>');
-for (const [label, x, muted] of [0.2, 0.4, 0.6, 0.8, 1, 1.2].map((v) => [`${v}×`, indexX1 + (v - 1) * indexScale, v === 1])) {
-  lines.push(`<line x1="${x}" y1="180" x2="${x}" y2="602" stroke="${muted ? '#8b949e' : '#30363d'}" stroke-width="1"/>`);
-  lines.push(`<text x="${x}" y="174" class="axis" text-anchor="middle">${label}</text>`);
-}
-let y = 200;
-for (const corpus of corpora) {
-  const bi = stats(corpus, baseArm, 'index');
-  const ci = stats(corpus, candArm, 'index');
-  const ratio = ci.median / bi.median;
-  inPanel(ratio, indexAxis, `${corpus} index`);
-  const cls = verdictClass(verdict(ratio, bi, ci));
-  const b = bar(indexX1, indexScale, ratio);
-  lines.push(`<text x="46" y="${y - 6}" class="corpus">${LABELS[corpus] ?? corpus}</text>`);
-  lines.push(`<rect x="${b.x.toFixed(1)}" y="${y + 2}" width="${Math.max(b.w, 1).toFixed(1)}" height="18" rx="3" class="${cls}"/>`);
-  lines.push(`<text x="${b.tx.toFixed(1)}" y="${y + 16}" class="val ${cls}" text-anchor="${b.anchor}">${fmt(ratio)}×</text>`);
-  y += 58;
-}
-lines.push('<text x="523.0" y="140" style="font-size:17px;font-weight:700">One-file sync</text>');
-for (const [label, x, muted] of [['0.5×', 523.0, false], ['1×', syncX1, true], ['1.5×', 695.4, false], ['2×', 781.6, false], ['2.5×', 867.8, false], ['3×', 954.0, false]]) {
-  lines.push(`<line x1="${x}" y1="180" x2="${x}" y2="602" stroke="${muted ? '#8b949e' : '#30363d'}" stroke-width="1"/>`);
-  lines.push(`<text x="${x}" y="174" class="axis" text-anchor="middle">${label}</text>`);
-}
-y = 200;
-for (const corpus of corpora) {
-  const bs = stats(corpus, baseArm, 'sync');
-  const cs = stats(corpus, candArm, 'sync');
-  const ratio = bs.median / cs.median;
-  const b = bar(syncX1, syncScale, ratio);
-  inPanel(ratio, syncAxis, `${corpus} sync`);
-  const cls = verdictClass(verdict(ratio, bs, cs, true));
-  lines.push(`<text x="523.0" y="${y - 6}" class="corpus">${LABELS[corpus] ?? corpus}</text>`);
-  lines.push(`<rect x="${b.x.toFixed(1)}" y="${y + 2}" width="${Math.max(b.w, 1).toFixed(1)}" height="18" rx="3" class="${cls}"/>`);
-  lines.push(`<text x="${b.tx.toFixed(1)}" y="${y + 16}" class="val ${cls}" text-anchor="${b.anchor}">${fmt(ratio)}×</text>`);
-  y += 58;
-}
-lines.push('<text x="46" y="708" class="axis">Green: faster than upstream. Red: slower. Grey: no clear change, the gap is inside the larger arm\'s run-to-run spread.</text>');
-lines.push(`<text x="46" y="726" class="axis">Method, spreads, graph sizes, admission receipts: docs/benchmarks/fork-vs-upstream-${date}.md</text>`);
-lines.push('<text x="46" y="762" class="axis">CodeGraph fork · bompus/codegraph · measured under the host benchmark lock</text>');
+lines.push(`<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="${height}" viewBox="0 0 1000 ${height}" role="img" aria-label="${candLabel} speed against ${baseLabel} on Node, ${date}. ${headline}">`);
+lines.push(`<title>${candLabel} speed against ${baseLabel} on Node, ${date}</title>`);
+lines.push(`<desc>${headline} Two bar panels show ${baseLabel} time divided by ${candLabel} time, so more than 1 is faster.</desc>`);
+lines.push(`<rect width="1000" height="${height}" fill="#0d1117"/>`);
+lines.push('<style>text{font-family:Inter,Segoe UI,system-ui,sans-serif;fill:#e6edf3}.title{font-size:27px;font-weight:700}.head{font-size:18px;font-weight:600}.sub{font-size:15px;fill:#9da7b3}.panel{font-size:18px;font-weight:700}.corpus{font-size:16px;font-weight:600}.val{font-size:16px;font-weight:700;stroke:#0d1117;stroke-width:5px;paint-order:stroke}.axis{font-size:13px;fill:#9da7b3}.good{fill:#3fb950}.bad{fill:#f85149}.tie{fill:#9da7b3}</style>');
+lines.push(`<text x="30" y="48" class="title">${candLabel} speed against ${baseLabel} on Node, ${date}</text>`);
+lines.push(`<text x="30" y="78" class="head">${headline}</text>`);
+lines.push(`<text x="30" y="104" class="sub">Bars show ${baseLabel} time ÷ ${candLabel} time: right of 1× is faster.</text>`);
+PANELS.forEach((panel, i) => {
+  lines.push(`<text x="${panel.x}" y="148" class="panel">${panel.name}</text>`);
+  for (const v of [0.5, 1, 1.5, 2, 2.5, 3, 3.5]) {
+    const x = at(panel, v).toFixed(1);
+    lines.push(`<line x1="${x}" y1="${top - 14}" x2="${x}" y2="${rowsEnd - 8}" stroke="${v === 1 ? '#9da7b3' : '#30363d'}" stroke-width="1"/>`);
+    lines.push(`<text x="${x}" y="${top - 21}" class="axis" text-anchor="middle">${v}×</text>`);
+  }
+  cells[i].forEach(({ speed, cls, label }, row) => {
+    const y = top + row * rowHeight;
+    const [from, to] = [at(panel, Math.min(speed, 1)), at(panel, Math.max(speed, 1))];
+    lines.push(`<rect x="${from.toFixed(1)}" y="${y}" width="${Math.max(to - from, 1).toFixed(1)}" height="20" class="${cls}"/>`);
+    lines.push(`<text x="${(to + 8).toFixed(1)}" y="${y + 16}" class="val ${cls}">${label}</text>`);
+  });
+});
+corpora.forEach((corpus, row) => lines.push(`<text x="30" y="${top + row * rowHeight + 16}" class="corpus">${LABELS[corpus] ?? corpus}</text>`));
+lines.push(`<text x="30" y="${rowsEnd + 24}" class="axis">No clear change: the gap is inside the larger run-to-run spread of the two builds.</text>`);
+lines.push(`<text x="30" y="${rowsEnd + 46}" class="axis">Medians of ${expectedIndex} index and ${expectedSync} sync runs per build · ${baseLabel} ${upstream} · ${candLabel} ${fork} · Node ${nodeVersion} · Hyperfine 2.0.0</text>`);
+lines.push(`<text x="30" y="${rowsEnd + 68}" class="axis">Method, spreads and graph sizes: docs/benchmarks/fork-vs-upstream-${date}.md</text>`);
 lines.push('</svg>');
 writeFileSync(svgPath, lines.join('\n') + '\n');
 console.log(`wrote ${svgPath}`);
