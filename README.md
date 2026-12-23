@@ -61,7 +61,7 @@ Follow [@getcodegraph](https://x.com/getcodegraph) on X for updates.
 
 ## About this fork
 
-This is **bompus/codegraph**, a fork of [colbymchenry/codegraph](https://github.com/colbymchenry/codegraph). Its default branch, `fork/consolidated`, contains upstream `main` through [`cd04b21a`](https://github.com/colbymchenry/codegraph/commit/cd04b21a314757b867de36ba5992ffc32eb3cb1c) (after v1.6.2) plus the fork's own work, and it takes upstream changes as they land. Changes that suit upstream are also offered there as pull requests.
+This is **bompus/codegraph**, a fork of [colbymchenry/codegraph](https://github.com/colbymchenry/codegraph). Its default branch, `fork/consolidated`, contains upstream `main` through [`f72c9d2e`](https://github.com/colbymchenry/codegraph/commit/f72c9d2efb14454ff4f9fd7b8460abd82f19a287) (after v1.6.2), apart from four changes it left out, plus the fork's own work, and it takes upstream changes as they land. Changes that suit upstream are also offered there as pull requests.
 
 The fork publishes no releases. The install scripts, npm package, badges and `codegraph upgrade` further down this page install **upstream's** releases. To run the fork, build it from source (below).
 
@@ -208,7 +208,7 @@ Call resolution the fork adds:
 
 ### Measured results
 
-Current upstream `main` (`6b9839fe`) against the current fork (`83b03569`), Node.js 24.24.0 on the same 24-core bare-metal Linux host, measured 2026-12-22 under the host benchmark lock with Hyperfine 2.0.0. Seven corpora, arms in mirrored order; index figures are the median of four runs and sync figures the median of eight. A comparison counts as a change only when the gap exceeds that comparison's own run-to-run spread — the larger of the two arms' (max − min) / median — and cells that cannot show that are marked no clear change. The two builds do not make the same graph: the fork contains upstream through `cd04b21a`, and the 386 upstream commits after it add JavaScript symbols and links that the fork does not have, most visibly on pretix, discourse and supabase, while the fork adds Markdown. The Bun arms and the CLI table were measured on 2026-11-02 at `671171d4` (Bun 1.4.4 against Node 24.22.2), in [`docs/benchmarks/fork-vs-upstream-node-bun-2026-11-02.md`](docs/benchmarks/fork-vs-upstream-node-bun-2026-11-02.md). Method, spreads, graph sizes and limits are in [`docs/benchmarks/fork-vs-upstream-2026-12-22.md`](docs/benchmarks/fork-vs-upstream-2026-12-22.md); the scripts are in [`scripts/benchmarks/runtime/`](scripts/benchmarks/runtime/).
+Current upstream `main` (`6b9839fe`) against the current fork (`83b03569`), Node.js 24.24.0 on the same 24-core bare-metal Linux host, measured 2026-12-22 under the host benchmark lock with Hyperfine 2.0.0. Seven corpora, arms in mirrored order; index figures are the median of four runs and sync figures the median of eight. A comparison counts as a change only when the gap exceeds that comparison's own run-to-run spread — the larger of the two arms' (max − min) / median — and cells that cannot show that are marked no clear change. The two builds do not make the same graph: the fork was last reconciled with upstream at `f72c9d2e`, and the 306 upstream commits after it add JavaScript symbols and links that the fork does not have, most visibly on pretix, discourse and supabase, while the fork adds Markdown. The Bun arms and the CLI table were measured on 2026-11-02 at `671171d4` (Bun 1.4.4 against Node 24.22.2), in [`docs/benchmarks/fork-vs-upstream-node-bun-2026-11-02.md`](docs/benchmarks/fork-vs-upstream-node-bun-2026-11-02.md). Method, spreads, graph sizes and limits are in [`docs/benchmarks/fork-vs-upstream-2026-12-22.md`](docs/benchmarks/fork-vs-upstream-2026-12-22.md); the scripts are in [`scripts/benchmarks/runtime/`](scripts/benchmarks/runtime/).
 
 ![Fork against upstream CodeGraph on seven corpora, Node, 2026-12-22: the fork syncs a one-file edit 1.24 to 2.86 times as fast on all seven, discourse 1.51 times. Its full index is faster on CPython, discourse, supabase and n8n, slower on gin (9%) and pretix (18%), and level on Alamofire.](assets/fork-vs-upstream-performance.svg?v=19)
 
@@ -228,7 +228,7 @@ The fork starts its resolver pool at 12,000 pending references on a full index (
 |---|---:|---:|---:|---:|---:|
 | gin (Go, 119 files) | 0.77 s, 314 MiB | 0.84 s, 679 MiB | **9% slower** | 2,660 / 8,050 | 2,985 / 8,442 |
 | Alamofire (Swift, 129 files) | 1.20 s, 417 MiB | 1.17 s, 1,051 MiB | **no clear change** | 4,602 / 12,485 | 5,587 / 13,655 |
-| pretix (Python + JS, 1,472 files) | 7.28 s, 2,343 MiB | 8.57 s, 4,042 MiB | **18% slower** | 36,835 / 92,856 | 32,795 / 73,939 |
+| pretix (Python + JS, 1,472 files) | 7.28 s, 2,343 MiB | 8.56 s, 4,042 MiB | **18% slower** | 36,835 / 92,856 | 32,795 / 73,939 |
 | CPython (C + Python, 3,708 files) | 28.84 s, 5,055 MiB | 26.26 s, 5,507 MiB | **9% faster** | 170,096 / 610,432 | 169,698 / 609,563 |
 | discourse (Ruby + JS, 20,277 files) | 18.02 s, 3,426 MiB | 13.80 s, 3,330 MiB | **23% faster** | 167,822 / 349,973 | 166,865 / 314,026 |
 | supabase (React + Next.js + TS, 10,716 files) | 51.90 s, 4,351 MiB | 15.70 s, 4,573 MiB | **3.31× faster** | 126,755 / 332,768 | 135,658 / 311,823 |

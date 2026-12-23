@@ -13,6 +13,11 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 
 const [, , arm, runtime, build, repoRaw, cgName, EDIT, queriesFile] = process.argv;
+const watchEdits = Number(process.env.MCP_BENCH_WATCH_EDITS || 0);
+if (!Number.isInteger(watchEdits) || watchEdits < 0) {
+  console.error(`MCP_BENCH_WATCH_EDITS is "${process.env.MCP_BENCH_WATCH_EDITS}"; give a whole number of edits, or unset it`);
+  process.exit(2);
+}
 if (!queriesFile) throw new Error('usage: mcp-bench.mjs <arm> <runtime> <build> <repo> <cgdir-name> <edit-file> <queries.json>');
 const repo = path.resolve(repoRaw);
 // The daemon's pid and socket live under the bench-specific index dir. Without
@@ -131,7 +136,6 @@ Object.assign(out, Object.fromEntries(Object.entries(snapshot(pid)).map(([k, v])
 
 const file = path.join(repo, EDIT);
 const orig = fs.readFileSync(file, 'utf8');
-const watchEdits = Number(process.env.MCP_BENCH_WATCH_EDITS ?? 0);
 const watchMs = [];
 for (let n = 0; n < Math.max(1, watchEdits); n++) {
   if (n > 0) await sleep(5000); // Let the work a sync defers finish before the next edit.
@@ -143,8 +147,7 @@ for (let n = 0; n < Math.max(1, watchEdits); n++) {
   fs.writeFileSync(file, orig);
   await waitReindexed(mid, performance.now());
 }
-watchMs.sort((a, b) => a - b);
-out.watchSyncMs = watchMs[Math.floor(watchMs.length / 2)];
+out.watchSyncMs = [...watchMs].sort((a, b) => a - b)[Math.floor(watchMs.length / 2)];
 if (watchEdits > 0) out.watchSyncMsAll = watchMs;
 
 if (watchEdits === 0) {

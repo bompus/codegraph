@@ -9,7 +9,7 @@ Current fork against current upstream: full index and one-file sync. It supersed
 - A difference counts only when the gap between medians is larger than the noisier side's `(max − min) / median`. Otherwise the table says no clear change.
 - Peak memory is the highest `memory_peak_resident` Hyperfine recorded.
 
-**The two builds do not make the same graph.** The fork contains upstream only through `cd04b21a`; 386 upstream commits after it are not merged. On pretix, discourse and supabase, upstream now records JavaScript symbols and links the fork does not, so the fork does less JavaScript work there. The fork in turn records Markdown files and headings, which upstream does not. The graph table below gives the sizes.
+**The two builds do not make the same graph.** The fork was last reconciled with upstream at `f72c9d2e`; the 306 upstream commits after it are not merged. On pretix, discourse and supabase, upstream now records JavaScript symbols and links the fork does not, so the fork does less JavaScript work there. The fork in turn records Markdown files and headings, which upstream does not. The graph table below gives the sizes.
 
 ## Full index
 
@@ -28,7 +28,7 @@ The fork is faster on four corpora, slower on gin and pretix, and level on Alamo
 Most of the change since 2026-11-01 is upstream's:
 
 - Upstream's CPython index fell from 46.4 s to 28.8 s, so the fork's lead there went from 1.79× to 1.10×. On pretix, upstream went from 9.2 s to 7.3 s and is now ahead. The fork's own times moved by 7% or less on every corpus.
-- Upstream's supabase index rose from 15.7 s to 51.9 s. A separate untimed run confirmed it: 47 s of it was reference resolution, and the busiest function was the filter upstream puts over name lookups to hide JavaScript class expressions. Which commit made it slow was not traced. A project without that pattern would not show this gap.
+- Upstream's supabase index rose from 15.7 s to 51.9 s. A separate untimed run confirmed it: 47 s of it was reference resolution, and the busiest function was the filter upstream puts over name lookups to hide JavaScript class expressions. That filter was already there at `cd04b21a`, so it is where the time goes, not necessarily what changed; which commit made it slow was not traced.
 
 ## One-file sync
 

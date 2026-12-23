@@ -55,7 +55,7 @@ export BENCH_ARMS="upstream=$(fnm exec --using codegraph which node)@/path/to/up
 bash scripts/benchmarks/runtime/hyperfine-index-sync.sh index-sync.list
 node scripts/benchmarks/runtime/hyperfine-chart.mjs "$BENCH_OUT" \
   --svg assets/fork-vs-upstream-performance.svg \
-  --date 2026-11-01 --upstream cd04b21a --fork 8313e9a0
+  --date 2026-11-01 --node 24.22.2 --upstream cd04b21a --fork 8313e9a0
 ```
 
 `index-sync.list` is one corpus per line, `<corpus-path> <rel-file> <comment-prefix>`: the seven entries in `~/cg-scratch/index-sync-2026-10-28.list` (gin `auth.go` `//`, Alamofire `Source/Alamofire.swift` `//`, pretix `src/pretix/base/addressvalidation.py` `#`, CPython `Lib/__future__.py` `#`, discourse `config/boot.rb` `#`, supabase `apps/studio/lib/base64url.ts` `//`, n8n `packages/cli/src/abstract-server.ts` `//`).
