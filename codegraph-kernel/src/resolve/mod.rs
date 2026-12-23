@@ -532,6 +532,9 @@ struct Lru<V> {
 
 type FileCache = Lru<Option<Rc<SourceFile>>>;
 
+/// Each `use …;` in a Rust module body: whether it is `pub`, and what it names.
+type UseTexts = Rc<Vec<(bool, String)>>;
+
 /// A parsed tree and the source it was parsed from: a file re-read after
 /// eviction is a different `SourceFile`, and its tree is parsed again.
 type TreeCache = Lru<(Rc<SourceFile>, Option<Rc<tree_sitter::Tree>>)>;
@@ -983,6 +986,8 @@ pub struct KernelResolver {
     file_cache: FileCache,
     /// Trees the iteration and guard inference walk, by language and file.
     tree_cache: TreeCache,
+    /// `use` text per Rust module body, with the source it was read from (rust_paths.rs).
+    rust_use_texts: Lru<(Rc<SourceFile>, UseTexts)>,
     /// The last reference's own line read and split (see RefLine): one
     /// reference is checked against every candidate of its name.
     ref_line: Option<((String, i64, i64), Rc<name_scope::RefLine>)>,
@@ -1260,6 +1265,7 @@ impl KernelResolver {
             file_cache: FileCache::new(1024),
             ref_line: None,
             tree_cache: TreeCache::new(32),
+            rust_use_texts: Lru::new(1024),
         })
     }
 
@@ -1276,6 +1282,7 @@ impl KernelResolver {
         self.table.take();
         self.file_cache.clear();
         self.tree_cache.clear();
+        self.rust_use_texts.clear();
         self.ref_line = None;
         self.bindings_cache.clear();
         self.js_objects.clear();
