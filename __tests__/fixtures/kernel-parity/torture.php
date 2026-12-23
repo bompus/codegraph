@@ -23,8 +23,6 @@ const TOP_LEVEL_MAX = 10;
 function top_helper(?Logger $log, User|PostAlias $u, Logger&Countable $lc, (Foo&Bar)|Baz $dnf, \App\Models\User $qual, string $s, int ...$rest): UserModel
 {
     top_body_call();
-    require_once 'lib/in_function.php';
-    include $dynamicInFunction;
     return new UserModel();
 }
 
@@ -233,5 +231,5 @@ $mdTwoInOne = 'see a.md and also sub/b.mdx';
 
 function mdLoad()
 {
-    loadDoc('docs/deep/nested.markdown');
+    loadDoc('docs/deep/nested.markdown'); require_once 'lib/in_function.php'; include $dynamicInFunction;
 }
