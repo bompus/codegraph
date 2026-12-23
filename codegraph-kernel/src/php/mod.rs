@@ -134,6 +134,8 @@ pub struct Walker<'t> {
     node_ids: Vec<String>,
     defined_fn_names: HashSet<String>,
     imported_names: HashSet<String>,
+    /// Whether an unqualified `dirname` is not PHP's own here (`shadows_dirname`).
+    dirname_shadowed: std::cell::OnceCell<bool>,
     fn_ref_cands: Vec<Cand>,
     fs_values: HashMap<String, u32>,
     value_scopes: Vec<ValueScope<'t>>,
@@ -206,6 +208,7 @@ impl<'t> Walker<'t> {
             node_ids: Vec::new(),
             defined_fn_names: HashSet::new(),
             imported_names: HashSet::new(),
+        dirname_shadowed: std::cell::OnceCell::new(),
             fn_ref_cands: Vec::new(),
             fs_values: HashMap::new(),
             value_scopes: Vec::new(),
