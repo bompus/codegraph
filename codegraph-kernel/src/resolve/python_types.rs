@@ -1022,8 +1022,10 @@ impl KernelResolver {
             return Ok(None);
         };
         let key = (r.file_path.clone(), d, name.to_string());
-        let facts = match self.py_globals.types.locals.get(&key) {
+        // (Read for another local's method call, a method call says nothing: not kept.)
+        let facts = match self.py_globals.types.locals.get(&key).filter(|_| !self.python_via_local) {
             Some(hit) => hit.clone(),
+            None if self.python_via_local => Rc::new(self.python_local_facts(name, d, r)?),
             None => {
                 let facts = Rc::new(self.python_local_facts(name, d, r)?);
                 keep(&mut self.py_globals.types.locals, key, facts)
@@ -1106,6 +1108,14 @@ impl KernelResolver {
                 }
                 self.python_ann_answer(ann, r, read)?
             } else {
+                if let Some(made) = self.python_local_method_answer(name, value, *line, r, read)? {
+                    if matches!(made, Answer::Unknown) {
+                        return Ok(Some(Answer::Unknown));
+                    }
+                    lines.push((evidence.len(), *line, true));
+                    evidence.push(made);
+                    continue;
+                }
                 // A callee the def binds (`Store = load(); reg = Store()`) is no evidence.
                 for callee in python_value_callees(value) {
                     let root = callee.split('.').next().unwrap_or(&callee);
@@ -1234,6 +1244,41 @@ impl KernelResolver {
         Ok(Answer::Class(class))
     }
 
+    /// `name = head.method(…)` on another local `head` of a project class:
+    /// what the method returns on that class. None for any other value, and for
+    /// `head`'s own binding of this kind, so a chain stops after one link.
+    fn python_local_method_answer(&mut self, name: &str, value: &str, line: usize, r: &ResolveRefIn, read: &mut HashSet<String>) -> Res<Option<Answer>> {
+        let (call, awaited) = match value.strip_prefix("await").filter(|v| v.starts_with(char::is_whitespace)) {
+            Some(rest) => (rest.trim(), true),
+            None => (value, false),
+        };
+        let Some(shape) = python_expr_shape(call) else { return Ok(None) };
+        let Some(m) = re!(r"^([A-Za-z_]\w*)\.([A-Za-z_]\w*) ?\(\)$").captures(&shape) else { return Ok(None) };
+        let (head, method) = (m[1].to_string(), m[2].to_string());
+        if head == name || matches!(head.as_str(), "self" | "cls") || self.python_via_local {
+            return Ok(None);
+        }
+        let mut site = r.clone();
+        site.line = line as i64 + 1;
+        site.reference_name = format!("{head}.{method}");
+        if !self.python_binds_locally(&head, &r.file_path, site.line, false)? {
+            return Ok(None);
+        }
+        self.python_via_local = true;
+        let owner = self.python_local_class(&head, &site, read);
+        self.python_via_local = false;
+        let (Answer::Class(class) | Answer::Declared(class)) = owner?.unwrap_or(Answer::Unknown) else { return Ok(Some(Answer::Unknown)) };
+        let mut walked = HashMap::new();
+        let members = self.python_strict_members(&class, &method, r, &mut walked)?;
+        read.extend(walked.into_values());
+        let one = match members.as_slice() {
+            [only] => Some(only.clone()),
+            several => self.python_overload_set(several, r)?,
+        };
+        let Some(one) = one.filter(|n| n.kind == "method") else { return Ok(Some(Answer::Unknown)) };
+        self.python_factory_answer(&one, Some(&class), r, read, 1, awaited).map(Some)
+    }
+
     /// pythonFindMethod's member walk for the strict local path: `member` on
     /// `cls` itself, else on a base the class's file declares — resolved
     /// through that file's imports (`python_bases`), never through the
@@ -1316,13 +1361,13 @@ impl KernelResolver {
         if depth >= 8 {
             return Ok(Answer::Unknown);
         }
-        if let Some((a, b)) = python_conditional_arms(raw) {
+        if let Some((a, b)) = python_conditional_arms(python_unwrapped(raw)) {
             let x = self.python_value_text_answer(&a, site, read, depth + 1)?;
             let y = self.python_value_text_answer(&b, site, read, depth + 1)?;
             return Ok(agree(vec![x, y]));
         }
         let mut awaited = false;
-        let mut v = raw.trim();
+        let mut v = python_unwrapped(raw);
         if let Some(rest) = v.strip_prefix("await") {
             if rest.starts_with(char::is_whitespace) {
                 v = rest.trim();
@@ -1355,6 +1400,22 @@ impl KernelResolver {
         }
         Ok(Answer::Unknown)
     }
+}
+
+/// The expression a pair of parentheses wraps whole, `(a if c else b)` or a
+/// value written over lines; the value itself for a tuple, a generator
+/// expression or a call on what the parentheses hold.
+fn python_unwrapped(raw: &str) -> &str {
+    let mut value = raw.trim();
+    while python_expr_shape(value).as_deref() == Some("()") {
+        let Some(inner) = value.strip_prefix('(').and_then(|v| v.strip_suffix(')')).map(str::trim) else { break };
+        let generator = python_expr_shape(inner).is_none_or(|shape| re!(r"(?:^|\s)for\s").is_match(&shape));
+        if inner.is_empty() || generator || inner.ends_with(',') || super::super::overloads_upstream::split_top_level(inner).len() > 1 {
+            break;
+        }
+        value = inner;
+    }
+    value
 }
 
 /// The last line inside the `def`/`class` at line `d`, nested bodies
@@ -1457,6 +1518,7 @@ fn python_param_ann(params: &str, name: &str) -> Option<Option<String>> {
 /// conditional arm — `Client(...)`, `make()` — whose local rebinding would
 /// make the evidence wrong.
 fn python_value_callees(value: &str) -> Vec<String> {
+    let value = python_unwrapped(value);
     if let Some((a, b)) = python_conditional_arms(value.trim()) {
         return [a, b].into_iter().flat_map(|arm| python_value_callees(&arm)).collect();
     }
