@@ -976,21 +976,27 @@ impl KernelResolver {
         Ok(methods)
     }
 
+    /// The type a type parameter stands for, which is its constraint and never
+    /// the package's namesake type: `F[T model.Validator]` gives the
+    /// constraint's name, `F[T interface{…}]` a literal with nothing to read
+    /// (`Some(None)`). None when `written` is no type parameter at `r`.
+    fn go_constraint_of(&mut self, written: &str, r: &ResolveRefIn) -> Res<Option<Option<String>>> {
+        if written.contains('.') {
+            return Ok(None);
+        }
+        Ok(self.go_type_param_constraint(written, r)?.map(|constraint| Self::go_named_type(&constraint)))
+    }
+
     /// The settled type of `expr` where `r` is read: a project type with its
     /// package, `Outside`, or `None` (unreadable — name matching decides).
     fn go_expr_type(&mut self, expr: TsNode, file_text: &str, r: &ResolveRefIn) -> Res<Option<GoAsserted>> {
         let Some((written, at)) = self.go_expr_written(expr, file_text, r)? else { return Ok(None); };
-        // A type parameter is its constraint, never the package's namesake
-        // type: `F[T interface{…}]` → literal (nothing to read), `F[T
-        // model.Validator]` → the constraint's type.
         if let Some(named) = Self::go_named_type(&written) {
-            if !named.contains('.') {
-                if let Some(constraint) = self.go_type_param_constraint(&named, r)? {
-                    return match Self::go_named_type(&constraint) {
-                        Some(_) => self.go_written_type(&constraint, r),
-                        None => Ok(Some(GoAsserted::Outside)),
-                    };
-                }
+            if let Some(constraint) = self.go_constraint_of(&named, r)? {
+                return match constraint {
+                    Some(constraint) => self.go_written_type(&constraint, r),
+                    None => Ok(Some(GoAsserted::Outside)),
+                };
             }
         }
         let mut site = r.clone();
@@ -1008,13 +1014,9 @@ impl KernelResolver {
         }
         let Some(m) = re!(r"^(?:new|make)\((.+)\)\.([A-Za-z_]\w*)$").captures(&r.reference_name) else { return Ok(None) };
         let written = m[1].split('[').next().unwrap_or(&m[1]);
-        // A type parameter is its constraint, as in go_expr_type.
-        let constraint = if written.contains('.') { None } else { self.go_type_param_constraint(written, r)? };
-        let written = match &constraint {
-            Some(constraint) => match Self::go_named_type(constraint) {
-                Some(named) => named,
-                None => return Ok(Some(None)),
-            },
+        let written = match self.go_constraint_of(written, r)? {
+            Some(Some(constraint)) => constraint,
+            Some(None) => return Ok(Some(None)),
             None => written.to_string(),
         };
         self.go_method_on_declared_type(&written, &r.file_path, &m[2], r).map(Some)
