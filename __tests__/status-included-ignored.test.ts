@@ -68,6 +68,14 @@ describe('status sees changes to gitignored source that `include` brings in (#30
     expect(changes.modified).toEqual([]);
   });
 
+  it('reports an included file that an `exclude` edit takes back out, as a sync removes it', async () => {
+    write('codegraph.json', JSON.stringify({ include: ['local/'], exclude: ['local/generated/', 'local/A.java'] }));
+    expect(cg!.getChangedFiles().removed).toEqual(['local/A.java']);
+    await cg!.sync();
+    expect(cg!.getFile('local/A.java')).toBeNull();
+    expect(cg!.getChangedFiles().removed).toEqual([]);
+  });
+
   it('agrees with sync: once a sync has run, nothing is pending', async () => {
     write('local/A.java', 'package local;\npublic class A {\n  public int three() { return 3; }\n}\n');
     write('local/B.java', 'package local;\npublic class B {}\n');
