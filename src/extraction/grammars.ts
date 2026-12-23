@@ -401,6 +401,10 @@ export function detectLanguage(filePath: string, source?: string, overrides?: Re
   if (lang === 'c' && ext === '.h' && source) {
     if (looksLikeCpp(source)) return 'cpp';
     if (looksLikeObjc(source)) return 'objc';
+    // A declaration-only C++ header (#3397) — checked after Objective-C,
+    // whose `NSArray<NSString *> *` generics and block parameter lists share
+    // its shapes.
+    if (findCppDeclarationSyntax(source) !== null) return 'cpp';
   }
 
   // `.inc` is PHP's include extension (Drupal) and Pascal/Delphi's too
@@ -560,6 +564,99 @@ function looksLikeCpp(source: string): boolean {
   // comments removed so a doc comment's prose (`struct foo: x, y`) can't
   // flip a C header.
   return CPP_BASE_CLAUSE_RE.test(source.replace(C_COMMENT_RE, ' '));
+}
+
+/**
+ * A code-only view of a header for {@link findCppDeclarationSyntax}: each
+ * comment and string or character literal becomes one space, and
+ * preprocessor directives — continuation lines included — are dropped, so
+ * prose, a format string or a macro body (`#define MIN(a, b) ((a) < (b) ? …)`,
+ * `#define REF(T) T &`) never reads as a declaration. One left-to-right pass
+ * over comments and literals, so a `//` in a string or a quote in a comment
+ * can't open the other. A comment is one space to the preprocessor too, so a
+ * block comment's newlines go with it. A backslash continues a line before
+ * `\n` or `\r\n`.
+ */
+const C_NOISE_RE = /\/\*[\s\S]*?\*\/|\/\/[^\n]*|"(?:[^"\\\n]|\\(?:\r\n|[\s\S]))*"|'(?:[^'\\\n]|\\(?:\r\n|[\s\S]))*'/g;
+const C_DIRECTIVE_RE = /^[ \t]*#(?:[^\\\n]|\\(?:\r\n|[\s\S]))*/gm;
+
+function cDeclarationView(source: string): string {
+  return source.replace(C_NOISE_RE, ' ').replace(C_DIRECTIVE_RE, '');
+}
+
+const CPP_ID = String.raw`[A-Za-z_]\w*`;
+/**
+ * A possibly scoped name: `qstring`, `std::string`. Written without spaces or
+ * a leading `::`, so a run of names splits into tokens one way only — with
+ * either, `a :: b :: c …` splits combinatorially and the scan never ends.
+ */
+const CPP_QID = String.raw`${CPP_ID}(?:::${CPP_ID})*`;
+/**
+ * A template argument list of type-like tokens, nested one level:
+ * `<IDiaDataSource>`, `<std::string, int>`, `<std::vector<int>>`. No
+ * operators but `*` — a comparison chain such as `a < b && c > d` can't be one.
+ */
+const CPP_TEMPLATE_ARGS = String.raw`<[\w\s:*,]*(?:<[\w\s:*,]*>[\w\s:*,]*)*>`;
+/**
+ * Where a declaration can begin: the start of the code, or after the `;`,
+ * `{` or `}` that ends what came before. A line that merely continues an
+ * expression (`return a +⏎ b * f(c & d);`) never follows one.
+ */
+const C_STATEMENT_START = String.raw`(?:^|[;{}])\s*`;
+
+/**
+ * `const T &` / `T const &` — a reference to const, anywhere. In C, `const`
+ * is followed by a type and then a declarator, never by `&` (a cast's `)` or
+ * a pointer's `*` always comes between: `(const char *)&x`).
+ */
+const CPP_CONST_REF_RE = new RegExp(
+  String.raw`\bconst\s+(?:(?:unsigned|signed|short|long|struct|union|enum|class|typename)\s+)*` +
+    String.raw`${CPP_QID}(?:${CPP_TEMPLATE_ARGS})?(?:\s*\*)*\s*&(?![&=])|\bconst\s*&(?![&=])`
+);
+
+/**
+ * A declaration whose type is a template instantiation, at the start of a
+ * declaration: `extern CComPtr<IDiaDataSource> g_pDiaDataSource;`,
+ * `std::vector<int> &items();`. The `<` touches its name, and a declarator
+ * name follows the `>` — `a < b > c;` is no C statement anyone writes.
+ */
+const CPP_TEMPLATE_DECLARATION_RE = new RegExp(
+  C_STATEMENT_START +
+    String.raw`(?:(?:extern|static|inline|const|volatile|typedef|constexpr|thread_local|mutable)\s+)*` +
+    String.raw`${CPP_QID}${CPP_TEMPLATE_ARGS}[\s*&]*(?:const\b[\s*&]*)?${CPP_ID}\s*[;=(\[{]`
+);
+
+/**
+ * Heuristic: does a .h file declare something with syntax that only C++ has
+ * (#3397)? A declaration-only C++ header — free function prototypes and
+ * `extern` variables, no `class`, `namespace` or `template` — gives
+ * {@link looksLikeCpp} nothing to see, so it went to the C grammar, whose
+ * error recovery dropped every symbol. Returns the declaration that decides
+ * it, for tests and diagnostics, or null.
+ *
+ * Two shapes, read from a code-only view ({@link cDeclarationView}) of the
+ * whole file:
+ * - a reference to const (`const qstring &name`) — {@link CPP_CONST_REF_RE};
+ * - a declaration whose type is a template instantiation
+ *   (`extern CComPtr<IDiaDataSource> g_p;`) — {@link CPP_TEMPLATE_DECLARATION_RE}.
+ *
+ * An Objective-C header — an `#import`, or an `@` anywhere in its code
+ * (`@interface`, `@"…"`, `@[…]`) — is left alone: its generics and block
+ * parameters look like C++, and {@link looksLikeObjc} only samples the head of
+ * the file. A C header that declares C++ this way in an `#ifdef __cplusplus`
+ * section reads as C++, as one with a class or a template there already does.
+ */
+export function findCppDeclarationSyntax(source: string): string | null {
+  if (/^[ \t]*#[ \t]*import\b/m.test(source)) return null;
+  const code = cDeclarationView(source);
+  if (code.includes('@')) return null;
+
+  const constRef = CPP_CONST_REF_RE.exec(code);
+  if (constRef) return constRef[0].trim();
+  const templateDecl = CPP_TEMPLATE_DECLARATION_RE.exec(code);
+  if (templateDecl) return templateDecl[0].replace(/^[;{}]/, '').trim();
+
+  return null;
 }
 
 /**
