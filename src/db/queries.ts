@@ -3740,11 +3740,12 @@ export class QueryBuilder {
    * `contains` is excluded: a parent containing a symbol does not *depend* on
    * it. One indexed query (idx_nodes_file_path + idx_edges_target_kind).
    *
-   * `skipTiers` leaves out the edges the tier pass links across a process
-   * boundary (their metadata carries `tier`): a client's HTTP call onto its
-   * server's route, a queue job onto its consumer, an event onto its handler.
-   * Test selection wants that: a frontend's tests mock the backend they call,
-   * so a backend change doesn't affect them (#3320).
+   * `skipTiers` leaves out the edges that cross a process boundary: a client's
+   * HTTP call onto its server's route or a socket event onto its handler (their
+   * metadata carries `tier`), a queue job onto its consumer, a request to an
+   * outside URL. An event a process sends itself stays. Test selection wants
+   * that: a frontend's tests mock the backend they call, so a backend change
+   * doesn't affect them (#3320).
    */
   getDependentFilePaths(filePath: string, opts: { skipTiers?: boolean } = {}): string[] {
     const sql = `SELECT DISTINCT src.file_path AS fp
@@ -3754,7 +3755,8 @@ export class QueryBuilder {
       WHERE tgt.file_path = ?
         AND e.kind != 'contains'
         AND src.file_path != ?${opts.skipTiers ? `
-        AND (e.metadata IS NULL OR json_extract(e.metadata, '$.tier') IS NULL)` : ''}`;
+        AND (e.metadata IS NULL OR (json_extract(e.metadata, '$.tier') IS NULL
+          AND IFNULL(json_extract(e.metadata, '$.synthesizedBy'), '') NOT IN ('queue-job', 'http-external')))` : ''}`;
     const rows = this.db.prepare(sql).all(filePath, filePath) as Array<{ fp: string }>;
     return rows.map((r) => r.fp);
   }

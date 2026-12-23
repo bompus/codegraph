@@ -60,6 +60,23 @@ describe('codegraph affected — links across a process boundary (#3320)', () =>
       "import { loadItems } from './api'\n" +
         "test('loads items', () => loadItems())\n",
     );
+    // A producer, with its test, and the consumer another process runs.
+    write('jobs/queue.ts', "import { Queue } from 'bullmq'\nexport const emailQueue = new Queue('email')\n");
+    write(
+      'jobs/signup.ts',
+      "import { emailQueue } from './queue'\n" +
+        "export async function signUp (id) { await emailQueue.add('welcome', { id }) }\n",
+    );
+    write('jobs/signup.test.ts', "import { signUp } from './signup'\ntest('signs up', () => signUp(1))\n");
+    write(
+      'jobs/email.processor.ts',
+      "import { Processor, Process } from '@nestjs/bull'\n" +
+        "@Processor('email')\n" +
+        'export class EmailProcessor {\n' +
+        "  @Process('welcome')\n" +
+        '  async sendWelcome (job) { return job.data }\n' +
+        '}\n',
+    );
     const cg = CodeGraph.initSync(root);
     await cg.indexAll();
     cg.close();
@@ -75,6 +92,11 @@ describe('codegraph affected — links across a process boundary (#3320)', () =>
 
   it('follows the client call to the route again with --cross-tier', () => {
     expect(affected(root, 'server/routes.js', '--cross-tier')).toEqual(['client/api.test.js', 'server/routes.test.js']);
+  });
+
+  it('keeps a queue\'s producer out of a consumer\'s change, unless asked', () => {
+    expect(affected(root, 'jobs/email.processor.ts')).toEqual([]);
+    expect(affected(root, 'jobs/email.processor.ts', '--cross-tier')).toEqual(['jobs/signup.test.ts']);
   });
 
   it('keeps the library call\'s answer unless asked to skip tiers', async () => {
