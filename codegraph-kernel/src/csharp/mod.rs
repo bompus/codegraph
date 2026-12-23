@@ -36,6 +36,13 @@ use tree_sitter::Node;
 
 
 
+/// `?`, `!` or a run of them before a member access: `a?.B`, `a!.B`, `a! .B`.
+/// The generic extractor uses the same pattern.
+fn null_operator_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"[?!]+(\s*\.)").unwrap())
+}
+
 /// extractCsharpReturnType's trailing-nullable strip (`/\?+$/`).
 fn trailing_nullable_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();

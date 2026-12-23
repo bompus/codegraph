@@ -312,6 +312,7 @@ export interface KernelResolverLike {
   pythonPackageImportBindings(inits: string[]): { filePath: string; localName: string; binding?: string }[];
   clearPythonModuleCaches(): void;
   isPythonFromImportModule(ref: ResolveRefIn): boolean;
+  isPythonImportModule(ref: ResolveRefIn): boolean;
   isPythonOutsideModuleReceiver(name: string, ref: ResolveRefIn): boolean;
   resolvePythonGlobalCall(receiver: string, member: string, ref: ResolveRefIn): ResolveOutcome;
   resolvePythonAttribute(ref: ResolveRefIn): { claimed: boolean; targetNodeId?: string; typeFrom: string[] };
@@ -346,11 +347,13 @@ export interface KernelModule {
   /** Descriptor-verified source reads. Older released kernels omit this API;
    * scans then leave absence unproven. */
   ContainedSourceReader?: new (root: string) => ContainedSourceReaderLike;
-  extractFile(filePath: string, content: string, language: string): KernelBuffers;
+  /** `parseBudgetMs`: how long the native parse may run before it is cancelled
+   *  with a `timeout:` error (#3274); unbounded without it. */
+  extractFile(filePath: string, content: string, language: string, parseBudgetMs?: number): KernelBuffers;
   /** Binding rows only, from the AST, for a TS/JS-family or ArkTS file the
    *  generic extractor extracts (resolution-binding-model-plan.md §2.4).
    *  OPTIONAL: absent on older binaries; the caller then emits no rows. */
-  bindingsFile?(filePath: string, content: string, language: string): KernelBuffers;
+  bindingsFile?(filePath: string, content: string, language: string, parseBudgetMs?: number): KernelBuffers;
   /** What Rust expression macros' arguments call and reference, by the macro's
    *  start, for the generic extractor (rustlang/macros.rs, #3251). OPTIONAL:
    *  absent on older binaries. */

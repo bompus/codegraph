@@ -80,7 +80,7 @@ pub(super) fn expo_nav_re() -> Rc<Regex> {
     re!(r"(?:^|\.)(?:push|replace|navigate|dismissTo)$|^[a-z][A-Za-z]*(?:Push|Replace|Navigate)$")
 }
 pub(super) fn laravel_claim_re() -> Rc<Regex> {
-    re!(r"^(?:[A-Za-z_][A-Za-z0-9_\\]*@[A-Za-z0-9_]+|[A-Za-z_][A-Za-z0-9_]*(?:\\[A-Za-z0-9_]+)+)$")
+    re!(r"^(?:\\?[A-Za-z_][A-Za-z0-9_\\]*@[A-Za-z0-9_]+|\\[A-Za-z_][A-Za-z0-9_]*(?:\\[A-Za-z0-9_]+)*|[A-Za-z_][A-Za-z0-9_]*(?:\\[A-Za-z0-9_]+)+)$")
 }
 /// swift-type-visibility.ts TYPE_KINDS.
 pub(super) fn is_swift_type_kind(kind: &str) -> bool {
@@ -89,10 +89,6 @@ pub(super) fn is_swift_type_kind(kind: &str) -> bool {
 /// The first declaration keyword of a Swift class_declaration.
 pub(super) fn swift_declaration_keyword_re() -> Rc<Regex> {
     re!(r"\b(extension|class|struct|enum|actor|protocol)\b")
-}
-/// A Swift declaration's inheritance clause: `struct HomeView: View, Sendable {` → `View, Sendable`.
-pub(super) fn swift_inheritance_clause_re() -> Rc<Regex> {
-    re!(r"\b(?:class|struct|enum|actor|protocol|extension)\s+[A-Za-z_][A-Za-z0-9_.]*\s*(?:<[^{}]*?>)?\s*:\s*([^{]*?)\s*(?:\bwhere\b[^{]*)?\{")
 }
 /// `<Success>` / `<Key, [Value]>` — one level of nesting.
 pub(super) fn swift_generic_args_re() -> Rc<Regex> {

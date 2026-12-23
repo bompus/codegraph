@@ -556,8 +556,13 @@ fn to_buffers(out: NativeExtractBuffers) -> ExtractBuffers {
 /// attach by name and line. A file too deep for the walk yields `defer:` and
 /// no rows, like its nodes.
 #[cfg_attr(feature = "addon", napi)]
-pub fn bindings_file(file_path: String, content: String, language: String) -> Result<ExtractBuffers> {
-    let out = extract_native(&file_path, &content, &language).map_err(|e| Error::from_reason(e.to_string()))?;
+pub fn bindings_file(
+    file_path: String,
+    content: String,
+    language: String,
+    parse_budget_ms: Option<u32>,
+) -> Result<ExtractBuffers> {
+    let out = langs::with_parse_budget(parse_budget_ms, || extract_native(&file_path, &content, &language)).map_err(|e| Error::from_reason(e.to_string()))?;
     Ok(to_buffers(out.bindings_only()))
 }
 
@@ -588,8 +593,13 @@ pub fn rust_macro_refs(content: String) -> Result<Vec<RustMacroRef>> {
 }
 
 #[cfg_attr(feature = "addon", napi)]
-pub fn extract_file(file_path: String, content: String, language: String) -> Result<ExtractBuffers> {
-    let out = extract_native(&file_path, &content, &language).map_err(|e| Error::from_reason(e.to_string()))?;
+pub fn extract_file(
+    file_path: String,
+    content: String,
+    language: String,
+    parse_budget_ms: Option<u32>,
+) -> Result<ExtractBuffers> {
+    let out = langs::with_parse_budget(parse_budget_ms, || extract_native(&file_path, &content, &language)).map_err(|e| Error::from_reason(e.to_string()))?;
     Ok(to_buffers(out))
 }
 

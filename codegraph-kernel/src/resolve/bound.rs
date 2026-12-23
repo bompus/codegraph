@@ -877,7 +877,7 @@ if site.language == "dart" && site.reference_kind == "calls" {
             // `View`) resolves to nothing — the extension is not the type — yet
             // the members its extensions add are still the conformer's.
             if tn.language == "swift" {
-                for name in self.swift_extended_conformances(&tn)?.iter() {
+                for name in self.swift_extended_conformances(&tn, r)?.iter() {
                     if name != type_name && !names.contains(name) {
                         names.push(name.clone());
                     }
@@ -926,12 +926,12 @@ if site.language == "dart" && site.reference_kind == "calls" {
     /// extends — `View` for `struct HomeView: View` when `extension View {}`
     /// is all the index holds of it. Read from the declaration head once per
     /// node: the resolved edges it would otherwise come from do not exist.
-    fn swift_extended_conformances(&mut self, node: &KNode) -> Res<Rc<Vec<String>>> {
+    fn swift_extended_conformances(&mut self, node: &KNode, r: &ResolveRefIn) -> Res<Rc<Vec<String>>> {
         if let Some(hit) = self.swift_conformance_memo.get(&node.id) {
             return Ok(hit.clone());
         }
         let mut out = Vec::new();
-        for name in self.swift_declared_supertypes(node) {
+        for name in self.swift_declared_supertypes(node, r) {
             let typed: Vec<Arc<KNode>> = self
                 .nodes_by_name(&name)?
                 .iter()
@@ -958,17 +958,24 @@ if site.language == "dart" && site.reference_kind == "calls" {
     }
 
     /// The supertypes a Swift type node's own declaration names: `View`,
-    /// `Sendable` for `struct HomeView: View, Sendable {`.
-    fn swift_declared_supertypes(&mut self, node: &KNode) -> Vec<String> {
-        let head = self.swift_declaration_head(node, 6);
-        let Some(clause) = swift_inheritance_clause_re().captures(&head).and_then(|c| c.get(1)) else {
-            return Vec::new();
-        };
-        clause
-            .as_str()
-            .split(',')
-            .filter_map(|part| {
-                let bare = swift_generic_args_re().replace_all(part, "");
+    /// `Sendable` for `struct HomeView: View, Sendable {`. Read from the
+    /// syntax tree: the lines below a header with no clause hold its members,
+    /// and a nested type's clause there is not the outer type's (#3213).
+    fn swift_declared_supertypes(&mut self, node: &KNode, r: &ResolveRefIn) -> Vec<String> {
+        let Some(file) = self.read_file(&node.file_path) else { return Vec::new() };
+        let Some(tree) = self.parsed_tree(&file, &r.clone().at(node)) else { return Vec::new() };
+        let at = ((node.start_line - 1).max(0) as usize, node.start_column.max(0) as usize);
+        let mut declaration = super::iteration::descendant_for_position(tree.root_node(), file.text(), at);
+        while !matches!(declaration.kind(), "class_declaration" | "protocol_declaration") {
+            let Some(parent) = declaration.parent() else { return Vec::new() };
+            declaration = parent;
+        }
+        super::iteration::named_children(declaration)
+            .into_iter()
+            .filter(|c| c.kind() == "inheritance_specifier")
+            .filter_map(|c| {
+                let written = &file.text()[c.start_byte()..c.end_byte()];
+                let bare = swift_generic_args_re().replace_all(written, "");
                 let name = bare.trim().rsplit('.').next().unwrap_or("").trim().to_string();
                 swift_type_name_re().is_match(&name).then_some(name)
             })
@@ -1360,7 +1367,7 @@ Ok(self.dart_member_of(type_name, method, r, false)?
                 if !qualified && walks_supertype_nodes(&r.language) {
                     let mut items: Vec<SupertypeItem> = Vec::new();
                     for tn in self.supertype_type_nodes(type_name, r, depth == 0, false)? {
-                        let own = self.supertype_items(&tn)?;
+                        let own = self.supertype_items(&tn, r)?;
                         for item in own {
                             if matches!(&item, SupertypeItem::Node(n) if n.id == tn.id) {
                                 continue;
@@ -1461,7 +1468,7 @@ Ok(self.dart_member_of(type_name, method, r, false)?
     /// What a type's own declaration hands the supertype walk: the types its
     /// `extends`/`implements` edges point at (mixins first), then, for Swift,
     /// the conformances the project only extends, which have no node.
-    fn supertype_items(&mut self, tn: &KNode) -> Res<Vec<SupertypeItem>> {
+    fn supertype_items(&mut self, tn: &KNode, r: &ResolveRefIn) -> Res<Vec<SupertypeItem>> {
         let mut targets = self.mixin_nodes(tn)?;
         for n in self.supertype_nodes(&tn.id)? {
             if !targets.iter().any(|t| t.id == n.id) {
@@ -1470,7 +1477,7 @@ Ok(self.dart_member_of(type_name, method, r, false)?
         }
         let mut items: Vec<SupertypeItem> = targets.into_iter().map(SupertypeItem::Node).collect();
         if tn.language == "swift" {
-            for name in self.swift_extended_conformances(tn)?.iter() {
+            for name in self.swift_extended_conformances(tn, r)?.iter() {
                 if *name != tn.name && !items.iter().any(|i| matches!(i, SupertypeItem::Name(n) if n == name)) {
                     items.push(SupertypeItem::Name(name.clone()));
                 }
@@ -1516,7 +1523,7 @@ Ok(self.dart_member_of(type_name, method, r, false)?
             let inherits = node.language == r.language
                 && (is_supertype_bearing_kind(&node.kind) || (node.language == "scala" && node.kind == "module"));
             if depth < 4 && inherits {
-                let next = self.supertype_items(&node)?;
+                let next = self.supertype_items(&node, r)?;
                 if let Some(via) = self.resolve_method_on_supertype_items(next, method, r, confidence, resolved_by, preferred_fqn, depth + 1)? {
                     return Ok(Some(via));
                 }
