@@ -250,6 +250,25 @@ impl KernelResolver {
         let unread = std::mem::replace(&mut self.rust_ambiguous_module, ambiguous);
         module.is_none() && !unread
     }
+    fn rust_written_foreign(&mut self, w: &Written, leaf: &str, head: &str) -> Res<bool> {
+        if self.rust_written_outside(w, leaf, head)? {
+            return Ok(true);
+        }
+        let Some((first, _)) = head.split_once("::") else { return Ok(false) };
+        if self.rust_visible_uses(&w.file, w.at).iter().any(|(local, _, _)| local == first) {
+            return Ok(false);
+        }
+        let Some((source, tree)) = self.rust_tree_for(&w.file) else { return Ok(false) };
+        let at = w.at.min(source.text().len());
+        let node = tree.root_node().named_descendant_for_byte_range(at, at).unwrap_or(tree.root_node());
+        let from = RustModule {
+            file: w.file.clone(),
+            inline: rust_inline_at(node, source.text()),
+            parent: None,
+            choices: Vec::new(),
+        };
+        Ok(self.rust_head_is_foreign(first, &from))
+    }
     pub(super) fn rust_type_decls(&mut self, w: &Written) -> Res<Vec<Arc<KNode>>> {
         let (head, _, _) = type_head(&w.text);
         let leaf = head.rsplit("::").next().unwrap_or(&head);
@@ -1568,6 +1587,10 @@ impl KernelResolver {
             } else {
                 inherent.push(method);
             }
+        }
+        // A dependency's type (`walkdir::DirEntry`) has no inherent method here.
+        if is_std && !inherent.is_empty() && self.rust_written_foreign(w, leaf, &head)? {
+            inherent.clear();
         }
         if inherent.len() == 1 {
             return Ok(inherent.pop());
