@@ -404,6 +404,7 @@ pub(super) struct SourceFile {
     rust_scope_uses: OnceCell<name_scope::RustScopeUses>,
     java_static_imports: OnceCell<name_scope::JavaStaticImports>,
     php_file_scope: OnceCell<php_scope::PhpFileScope>,
+    php_anonymous_classes: OnceCell<bool>,
     rust_code_lines: OnceCell<Vec<String>>,
     cpp_code_lines: OnceCell<Vec<String>>,
     cpp_unnamed_namespaces: OnceCell<Vec<(cpp_translation_unit::Position, cpp_translation_unit::Position)>>,
@@ -424,6 +425,7 @@ impl SourceFile {
             rust_scope_uses: OnceCell::new(),
             java_static_imports: OnceCell::new(),
             php_file_scope: OnceCell::new(),
+            php_anonymous_classes: OnceCell::new(),
             rust_code_lines: OnceCell::new(),
             cpp_code_lines: OnceCell::new(),
             cpp_unnamed_namespaces: OnceCell::new(),
@@ -513,6 +515,13 @@ impl SourceFile {
     /// The file's PHP `namespace` and header `use` imports (phpFileScope).
     pub(super) fn php_file_scope(&self) -> &php_scope::PhpFileScope {
         self.php_file_scope.get_or_init(|| php_scope::collect_php_file_scope(self.text()))
+    }
+
+    /// Whether the PHP file writes an anonymous class; most have none.
+    pub(super) fn php_has_anonymous_class(&self) -> bool {
+        *self.php_anonymous_classes.get_or_init(|| {
+            re!(r"(?i)(?-u:\b)new\s+(?:#\[[^\]]*\]\s*)*(?:readonly\s+)?class(?-u:\b)").is_match(self.text())
+        })
     }
 }
 
@@ -791,6 +800,8 @@ pub struct KernelResolver {
     java_supers_memo: HashMap<String, Rc<Vec<String>>>,
     /// phpSupertypeQns, by declaration id.
     php_supers_memo: HashMap<String, Rc<Vec<String>>>,
+    /// A PHP file's anonymous classes, by path.
+    php_anonymous_memo: HashMap<String, Rc<Vec<Rc<php_scope::PhpAnonymousClass>>>>,
     /// dartSupertypesOf, by type name.
     vb: vbnet::VbMemo,
     pascal: pascal_scope::PasMemo,
@@ -1158,6 +1169,7 @@ impl KernelResolver {
             go_build_twins_memo: HashMap::new(),
             java_supers_memo: HashMap::new(),
             php_supers_memo: HashMap::new(),
+            php_anonymous_memo: HashMap::new(),
             vb: vbnet::VbMemo::default(),
             pascal: pascal_scope::PasMemo::default(),
             js_objects: Default::default(),
