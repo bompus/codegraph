@@ -52,6 +52,8 @@ describe('codegraph_explore — discussed in earlier sessions', () => {
 
     const text = await explore('flushRingBuffer');
     expect(text).toContain('**Discussed in earlier sessions**');
+    // The tool is unlisted by default, so the pointer is a command that names the project.
+    expect(text).toMatch(/`codegraph sessions <name> --path "[^"]+"` in a shell/);
     expect(text).toContain('- `flushRingBuffer`: aaaa-1 (2026-09-20)');
     expect(text).not.toContain('bbbb-2');
   });

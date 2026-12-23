@@ -4,7 +4,7 @@
  * answers are merged. Synthetic projects only; transcripts sit where Claude
  * Code keeps them (CLAUDE_CONFIG_DIR/projects/<slug>).
  */
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -192,7 +192,9 @@ describe('codegraph_sessions projects argument', () => {
   it('answers a projects-only call with no default project, even when none of them is indexed, and bounds the list', async () => {
     __setLoadCodeGraphForTests(CodeGraph);
     const handler = new ToolHandler(null);
+    vi.stubEnv('CODEGRAPH_MCP_TOOLS', 'sessions');
     const schema = handler.getTools().find((t) => t.name === 'codegraph_sessions')!;
+    vi.unstubAllEnvs();
     expect(schema.inputSchema.required).toEqual(['query']);
     const none = Array.from({ length: 7 }, (_, i) => path.join(fixtureDir(), `none-${i}`));
     const res = await handler.execute('codegraph_sessions', { query: 'sprocket flange', projects: none });
