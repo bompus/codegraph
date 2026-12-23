@@ -2478,7 +2478,7 @@ export const tools: ToolDefinition[] = [
   },
   {
     name: 'codegraph_node',
-    description: 'One symbol by name: location, signature, callers and callees. includeCode adds its source, safe to Edit from.',
+    description: 'One symbol by name: location, signature, callers and callees. includeCode adds its source, safe to Edit from. With only file: that file\'s current text, line-numbered.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -2499,6 +2499,8 @@ export const tools: ToolDefinition[] = [
           type: 'number',
           description: 'Pick the definition at or near this line.',
         },
+        offset: { type: 'number', description: 'File: first line.' },
+        limit: { type: 'number', description: 'File: line count.' },
         projectPath: projectPathProperty,
       },
       required: [],
@@ -2510,7 +2512,7 @@ export const tools: ToolDefinition[] = [
   },
   {
     name: 'codegraph_explore',
-    description: 'Map of the code relevant to a question or to named symbols: signatures, file:line, the call path between them (dynamic dispatch included), callers. Use it first for how code works, where something is, or what the working changes affect.',
+    description: 'The code relevant to a question or to named symbols: signatures, file:line, the call path between them (dynamic dispatch included), callers. Use it first for how code works, where something is, or what the working changes affect.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -2723,7 +2725,14 @@ function withRequiredProjectPath(defs: ToolDefinition[]): ToolDefinition[] {
     if (required.includes('projectPath')) return tool;
     return {
       ...tool,
-      inputSchema: { ...tool.inputSchema, required: [...required, 'projectPath'] },
+      inputSchema: {
+        ...tool.inputSchema,
+        properties: {
+          ...tool.inputSchema.properties,
+          projectPath: { type: 'string', description: 'The indexed project to query: an absolute path in it. This session has no default project.' },
+        },
+        required: [...required, 'projectPath'],
+      },
     };
   });
 }
@@ -2738,10 +2747,30 @@ export function getStaticTools(): ToolDefinition[] {
   const raw = process.env.CODEGRAPH_MCP_TOOLS;
   if (!raw || !raw.trim()) {
     const surface = defaultSurfaceFor(exploreModeWithoutProject() ?? DEFAULT_EXPLORE_MODE);
-    return tools.filter(t => surface.has(t.name.replace(/^codegraph_/, '')));
+    return withExploreBodies(tools.filter(t => surface.has(t.name.replace(/^codegraph_/, ''))));
   }
   const allow = new Set(raw.split(',').map(s => s.trim().replace(/^codegraph_/, '')).filter(Boolean));
-  return allow.size ? tools.filter(t => allow.has(t.name.replace(/^codegraph_/, ''))) : tools;
+  return withExploreBodies(allow.size ? tools.filter(t => allow.has(t.name.replace(/^codegraph_/, ''))) : tools);
+}
+
+/**
+ * Explore's `mode` argument, listed only where `codegraph_node` is not: it is
+ * then the one way to a body, and explore's own follow-up line names it. Beside
+ * `codegraph_node` it stays out, because agents told about it ask for whole
+ * source instead of the map (docs/benchmarks/mcp-context-cost-2026-12-23.md).
+ */
+function withExploreBodies(defs: ToolDefinition[]): ToolDefinition[] {
+  if (defs.some(t => t.name === 'codegraph_node')) return defs;
+  return defs.map(t => t.name !== 'codegraph_explore' ? t : {
+    ...t,
+    inputSchema: {
+      ...t.inputSchema,
+      properties: {
+        ...t.inputSchema.properties,
+        mode: { type: 'string', enum: ['map', 'snippets', 'source'], description: 'map: no bodies. source: line-numbered source.' },
+      },
+    },
+  });
 }
 
 /**
@@ -3101,9 +3130,9 @@ export class ToolHandler {
     // DEFAULT_MCP_TOOLS for the evidence). An allowlist replaces the
     // default entirely, so any defined tool can be re-enabled.
     const surface = this.defaultSurface();
-    let visible = allow
+    let visible = withExploreBodies(allow
       ? tools.filter(t => allow.has(t.name.replace(/^codegraph_/, '')))
-      : tools.filter(t => surface.has(t.name.replace(/^codegraph_/, '')));
+      : tools.filter(t => surface.has(t.name.replace(/^codegraph_/, ''))));
     // No default project loaded → no-root-index case (#993): a gateway server
     // started outside any repo, or a monorepo root whose indexes live in
     // sub-projects. With nothing to fall back to, EVERY call needs an explicit

@@ -2,7 +2,7 @@
 
 Question: does CodeGraph save an agent anything once its own text is counted, and does it have to be an MCP server? An October run on Claude models had found fewer tool calls but 34–61% more tokens.
 
-**Result.** The bloat is gone, and what is left is a small saving, not a large one. As an MCP server CodeGraph is now about even with the built-in tools. Called from the shell, it left 13% less in the context window. No setup changed how many answers were right.
+**Result.** The bloat is gone, and what is left is a small saving, not a large one. As an MCP server CodeGraph now reads as many tokens as the built-in tools do, with a small saving in final context and cost that these runs do not prove. Called from the shell, it left 13% less in the context window. No setup changed how many answers were right.
 
 ## Setup
 
@@ -24,7 +24,7 @@ Question: does CodeGraph save an agent anything once its own text is counted, an
 | Setup | Sessions | Tokens read, all requests | Final context | List cost | Tool calls | Time |
 |---|---:|---:|---:|---:|---:|---:|
 | MCP, before | 78 | +11% (p=0.015) | +6% (p=0.23) | −6% (p=0.21) | −9% (p=0.19) | −10% (p=0.015) |
-| MCP, after | 130 | +5% (p=0.32) | −4% (p=0.31) | −5% (p=0.27) | +6% (p=0.37) | +3% (p=0.50) |
+| MCP, after | 195 | 0% (p=0.95) | −6% (p=0.12) | −7% (p=0.080) | +4% (p=0.53) | 0% (p=0.97) |
 | Shell command | 260 | −9% (p=0.17) | **−13% (p=0.021)** | −13% (p=0.046) | −6% (p=0.38) | −3% (p=0.45) |
 
 All but one of the sessions in the table answered correctly, built-in tools included, so these questions cannot show a quality difference.

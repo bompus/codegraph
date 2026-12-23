@@ -29,6 +29,11 @@ export const SERVER_INSTRUCTIONS = `CodeGraph is a prebuilt index of this reposi
 - If a project isn't indexed, use your built-in tools there. Indexing is the user's decision (\`codegraph init\`).
 `;
 
+/** For a session whose explore returns source: there is no map to follow up, and codegraph_node is not listed. */
+export const SERVER_INSTRUCTIONS_SOURCE_MODE = SERVER_INSTRUCTIONS
+  .replace('It returns a compact map: symbols, `file:line`, call path, callers.', 'It returns the line-numbered source of the relevant symbols, their call path and callers; treat that source as already read.')
+  .replace(/^- Then fetch only the bodies.*\n/m, '');
+
 /**
  * Instructions variant sent when the server's own root has NO codegraph index.
  *
@@ -44,9 +49,9 @@ export const SERVER_INSTRUCTIONS = `CodeGraph is a prebuilt index of this reposi
 export const SERVER_INSTRUCTIONS_NO_ROOT_INDEX = `# Codegraph — available (per-project; pass projectPath)
 
 Codegraph is a SQLite knowledge graph of a codebase's symbols, edges, and
-files (30+ languages): one \`codegraph_explore\` call returns the verbatim, line-numbered source
-of the relevant symbols PLUS the call paths between them and a blast-radius
-summary — replacing a grep + Read loop with one round-trip.
+files (30+ languages): one \`codegraph_explore\` call returns a compact map of the
+relevant symbols (\`file:line\`, signatures), the call paths between them and
+what depends on them, so you read only the bodies you need.
 
 This server started somewhere with no \`.codegraph/\` of its own, so there is no
 default project — but the tools are available and work **per project**:
@@ -82,9 +87,9 @@ export const SERVER_INSTRUCTIONS_UNINDEXED_WORKTREE = (notice: string): string =
   `# Codegraph — available (this git worktree is not indexed yet)
 
 Codegraph is a SQLite knowledge graph of a codebase's symbols, edges, and
-files (30+ languages): one \`codegraph_explore\` call returns the verbatim, line-numbered source
-of the relevant symbols PLUS the call paths between them and a blast-radius
-summary — replacing a grep + Read loop with one round-trip.
+files (30+ languages): one \`codegraph_explore\` call returns a compact map of the
+relevant symbols (\`file:line\`, signatures), the call paths between them and
+what depends on them, so you read only the bodies you need.
 
 ${notice}
 
