@@ -61,6 +61,7 @@ import { clamp, validatePathWithinRoot, validateProjectPath, isConfigLeafNode, C
 import { guardLabel, guardsForFileSync, siteKey, supportsBranchGuards, warmBranchGuardGrammars } from '../graph/branch-guards';
 import { findDynamicBoundaries, type BoundarySite } from '../graph/dynamic-boundary-report';
 import { countImplementers } from '../graph/type-hierarchy';
+import { isTestCode, type SourceReader } from '../graph/test-code';
 import { isNameGuess } from '../graph/edge-trust';
 import { isDocumentationNode } from '../graph/traversal';
 import { describeSynthesizedHop } from '../graph/synthesized-hop';
@@ -2343,9 +2344,10 @@ export interface ToolResult {
 export interface ExecuteOptions {
   /**
    * Start the call now or not at all: when the handler is closing, the
-   * project's post-open catch-up is still running, or every warm pool worker
-   * is busy, `execute` returns {@link NOT_STARTED} at once instead of waiting
-   * or queueing. For a caller with its own way to answer, the prompt hook
+   * project's post-open catch-up is still running, or an attached pool has no
+   * idle warm worker (all busy, none started yet, or the pool gave up),
+   * `execute` returns {@link NOT_STARTED} at once instead of waiting, queueing
+   * or running on this thread. Without a pool the call runs in-process. For a caller with its own way to answer, the prompt hook
    * (#3284), which should not hold a prompt behind other work.
    */
   startNow?: boolean;
@@ -4004,6 +4006,9 @@ export class ToolHandler {
         // Started, but not done within the pool's own limit: still no answer.
         if (opts.startNow && isBusyAnswer(raw)) return NOT_STARTED;
       } else {
+        // A pool that cannot take the call: running it here would hold this
+        // thread, and with it every session the daemon serves.
+        if (opts.startNow && this.queryPool) return NOT_STARTED;
         raw = await this.executeReadTool(toolName, dispatchArgs);
       }
       const answeredFrom = raw._cgAnswerFiles;
@@ -5010,6 +5015,33 @@ export class ToolHandler {
   }
 
   /**
+   * Whether a caller is test code, for one blast-radius section. A Rust unit
+   * test is told by its file's source (an inline `#[cfg(test)]` module, or the
+   * parent's `#[cfg(test)] mod tests;`), so each file is read once.
+   */
+  private testCodeReading(cg: CodeGraph): (node: Node) => boolean {
+    const root = cg.getProjectRoot();
+    const sources = new Map<string, string | undefined>();
+    const readSource: SourceReader = (filePath) => {
+      if (!sources.has(filePath)) {
+        let text: string | undefined;
+        try {
+          const abs = validatePathWithinRoot(root, filePath);
+          text = abs === null ? undefined : readFileSync(abs, 'utf-8');
+        } catch { /* unreadable → not known to be test code */ }
+        sources.set(filePath, text);
+      }
+      return sources.get(filePath);
+    };
+    const verdicts = new Map<string, boolean>();
+    return (node) => {
+      let v = verdicts.get(node.id);
+      if (v === undefined) verdicts.set(node.id, (v = isTestCode(node, readSource)));
+      return v;
+    };
+  }
+
+  /**
    * Compact "blast radius" for the entry symbols of an explore result: who
    * depends on each (callers) and which test files cover it — LOCATIONS ONLY,
    * no source, so the agent knows what to update / re-verify before editing
@@ -5129,6 +5161,7 @@ export class ToolHandler {
     const FILE_CAP = 4; // caller files listed per symbol before "+N more"
     const TEMPLATE_VIEW_FILE = /\.(?:cshtml|razor|vue|svelte|astro)$/i;
     const rel = (p: string) => p.replace(/\\/g, '/');
+    const isTest = this.testCodeReading(cg);
     const entries: string[] = [];
     for (const root of roots) {
       const dups = this.nearDuplicateNote(cg, root);
@@ -5147,9 +5180,10 @@ export class ToolHandler {
         continue;
       }
 
-      const callerFiles = [...new Set(uniq.map((n) => rel(n.filePath)))];
-      const testFiles = callerFiles.filter((f) => isTestFile(f));
-      const nonTest = callerFiles.filter((f) => !isTestFile(f));
+      // By caller, not by file: a Rust file holds its `#[cfg(test)] mod tests`
+      // next to the production code it tests.
+      const testFiles = [...new Set(uniq.filter(isTest).map((n) => rel(n.filePath)))];
+      const nonTest = [...new Set(uniq.filter((n) => !isTest(n)).map((n) => rel(n.filePath)))];
 
       // A view depends on a helper across a layer, and is easily outnumbered by
       // same-language callers: one flat cap showed none of a helper's 22 views
@@ -5164,7 +5198,7 @@ export class ToolHandler {
       const where = (codeFiles.length > 0 ? ` in ${shown}${more}` : '') + views;
       const tests = testFiles.length > 0
         ? `; tests: ${testFiles.slice(0, FILE_CAP).map((f) => `\`${f}\``).join(', ')}${testFiles.length > FILE_CAP ? ` +${testFiles.length - FILE_CAP}` : ''}`
-        : this.indirectTestNote(cg, callers, rel);
+        : this.indirectTestNote(cg, callers, rel, isTest);
 
       entries.push(
         `- \`${root.name}\` (${rel(root.filePath)}:${root.startLine}) — ${uniq.length} caller${uniq.length === 1 ? '' : 's'}${where}${tests}${dupNote}`,
@@ -5237,13 +5271,17 @@ export class ToolHandler {
    * A production helper can reach a test through another caller, so search
    * up to three hops. Report exhaustion separately to keep absence claims honest.
    */
-  private callerTests(cg: CodeGraph, directCallers: Array<{ node: Node; edge: Edge }>): {
+  private callerTests(
+    cg: CodeGraph,
+    directCallers: Array<{ node: Node; edge: Edge }>,
+    isTest: (n: Node) => boolean = (n) => isTestPath(n.filePath),
+  ): {
     callers: Array<{ node: Node; edge: Edge }>; exhausted: boolean;
   } {
     const MAX_HOPS = 3; // direct callers are hop 1
     const BUDGET = 64;  // getCallers lookups per entry — bounds god-fan-in symbols
     let budget = BUDGET;
-    const direct = directCallers.filter(c => isTestPath(c.node.filePath));
+    const direct = directCallers.filter(c => isTest(c.node));
     if (direct.length > 0) return { callers: direct, exhausted: false };
     const visited = new Set(directCallers.map(c => c.node.id));
     let frontier = directCallers;
@@ -5260,7 +5298,7 @@ export class ToolHandler {
         const n = c?.node;
         if (!n || visited.has(n.id)) continue;
         visited.add(n.id);
-        if (isTestPath(n.filePath)) found.push(c);
+        if (isTest(n)) found.push(c);
         else next.push(c);
       }
       if (found.length > 0) return { callers: found, exhausted: budget <= 0 };
@@ -5269,8 +5307,10 @@ export class ToolHandler {
     return { callers: [], exhausted: budget <= 0 };
   }
 
-  private indirectTestNote(cg: CodeGraph, directCallers: Array<{ node: Node; edge: Edge }>, rel: (p: string) => string): string {
-    const found = this.callerTests(cg, directCallers);
+  private indirectTestNote(cg: CodeGraph, directCallers: Array<{ node: Node; edge: Edge }>, rel: (p: string) => string, isTest: (n: Node) => boolean): string {
+    // An example or a fixture is no test, so a path still counts only by isTestPath.
+    const found = this.callerTests(cg, directCallers,
+      (n) => isTestPath(n.filePath) || (isTest(n) && !isTestFile(n.filePath)));
     const files = [...new Set(found.callers.map(c => rel(c.node.filePath)))];
     if (files.length > 0) {
       const shown = files.slice(0, 2).map(f => `\`${f}\``).join(', ');
