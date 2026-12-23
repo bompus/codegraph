@@ -45,6 +45,7 @@
 //!
 //! Files with parse errors are walked like any other (tree-sitter's recovery is canonical; buffers::parse_collapse_warning reports a collapsed parse).
 
+mod macros;
 mod uses;
 mod refs;
 use crate::buffers::{
@@ -926,6 +927,10 @@ impl<'t> Walker<'t> {
         // Rocket route macros: handler paths live in a raw token tree.
         if kind == "macro_invocation" {
             self.extract_rust_route_macro(node);
+            let from = self.top_row();
+            for (name, kind, at) in macros::arg_refs(node, self.src) {
+                self.push_ref_at(from, &name, kind, at);
+            }
         }
 
         if kind == "call_expression" {
