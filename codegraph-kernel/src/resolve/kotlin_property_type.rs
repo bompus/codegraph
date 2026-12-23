@@ -906,18 +906,25 @@ impl KernelResolver {
         };
         let pkg = binding.source.rsplit_once('.').map(|(p, _)| p.to_string()).unwrap_or_default();
         let mut extensions: Vec<Arc<KNode>> = Vec::new();
-        for n in self
-            .nodes_by_qualified_name(&format!("{}::{}", binding.exported_name, method))?
-            .iter()
-        {
+        // Either file may name the type through an import alias: `fun
+        // DeclAlias.pad()`, indexed as `DeclAlias::pad`, extends the type its
+        // file imports as `DeclAlias`, whatever the calling file calls it.
+        for n in self.nodes_by_name(&method)?.iter() {
             if n.kind != "method" || n.language != "kotlin" {
                 continue;
             }
-            if !self.is_kotlin_top_level_visible(n, r)? {
+            let receiver = n.qualified_name.rsplit_once("::").map_or("", |(receiver, _)| receiver);
+            let mappings = self.import_mappings(&n.file_path)?;
+            let alias = mappings.iter().find(|m| m.local_name == receiver && m.local_name != m.exported_name);
+            let extends_type = match alias {
+                Some(alias) => alias.source == binding.source,
+                None => receiver == binding.exported_name,
+            };
+            if !extends_type || !self.is_kotlin_top_level_visible(n, r)? {
                 continue;
             }
             let scope = self.kotlin_file_scope(&n.file_path);
-            if scope.imports.contains(&binding.source) || scope.stars.contains(&pkg) {
+            if alias.is_some() || scope.imports.contains(&binding.source) || scope.stars.contains(&pkg) {
                 extensions.push(n.clone());
             }
         }
