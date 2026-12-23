@@ -14,6 +14,7 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
+import * as net from 'net';
 import * as os from 'os';
 import * as path from 'path';
 import { spawn, spawnSync } from 'node:child_process';
@@ -203,6 +204,24 @@ describe('exploreViaDaemon — the hook asking a running daemon (#3284)', () => 
     const started = Date.now();
     await expect(exploreViaDaemon(root, 'how does placeOrder work', 300)).resolves.toEqual({ status: 'timed-out' });
     expect(Date.now() - started).toBeLessThan(2_000);
+  });
+
+  it('lets go of a peer that never says hello at the deadline, so the hook can exit', async () => {
+    const root = await indexedProject();
+    const where = daemonBindPath(root);
+    if (process.platform !== 'win32') fs.mkdirSync(path.dirname(where), { recursive: true });
+    let letGo!: () => void;
+    const closed = new Promise<void>((resolve) => { letGo = resolve; });
+    const server = net.createServer((peer) => { peer.on('error', () => {}); peer.on('close', letGo); peer.resume(); });
+    await new Promise<void>((resolve) => server.listen(where, resolve));
+    try {
+      const started = Date.now();
+      await expect(exploreViaDaemon(root, 'how does placeOrder work', 100)).resolves.toEqual({ status: 'timed-out' });
+      await closed;
+      expect(Date.now() - started).toBeLessThan(600); // the handshake's own limit is 1 s
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });
 
