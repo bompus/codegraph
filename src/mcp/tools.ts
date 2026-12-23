@@ -3917,6 +3917,10 @@ export class ToolHandler {
       }
 
       const project = await this.getCodeGraph(args.projectPath as string | undefined);
+      if (opts.startNow && project.hasPendingIndexRecovery?.()) {
+        void this.awaitIndexRecovery(project); // not time-boxed, so started but not waited on
+        return NOT_STARTED;
+      }
       await this.awaitIndexRecovery(project);
       // Recover a watcher disabled by prolonged lock contention on the next call.
       // The stale banner remains until the watcher finishes its full scan;

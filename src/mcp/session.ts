@@ -433,7 +433,12 @@ export class MCPSession {
       this.transport.sendError(request.id, ErrorCodes.InvalidParams, 'Missing query');
       return;
     }
-    await this.retryInitIfNeeded();
+    // Still opening the project, or it failed to: no retry here, which would open
+    // it a second time beside the first. An MCP session's next call retries.
+    if (!this.engine.hasDefaultCodeGraph()) {
+      this.transport.sendResult(request.id, PROMPT_EXPLORE_BUSY);
+      return;
+    }
     // The hook names no advertised mode; its agent's proxy advertised the same
     // environment's mode, or the default.
     // Start now or say busy: the hook has its own explore to fall back on, so
