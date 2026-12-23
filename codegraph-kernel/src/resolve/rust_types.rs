@@ -120,6 +120,16 @@ fn own_wrapper_method(ty: &str, name: &str) -> bool {
     names.split_whitespace().any(|s| s == name)
 }
 
+/// Whether `pattern`'s text holds `name` as a whole identifier, so it could bind it.
+fn pattern_mentions(pattern: tree_sitter::Node<'_>, name: &str, text: &str) -> bool {
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    let pattern = rust_text(pattern, text);
+    if name.chars().all(is_word) {
+        pattern.split(|c| !is_word(c)).any(|word| word == name)
+    } else {
+        pattern.contains(name)
+    }
+}
 fn rust_named_call<'a>(
     at: tree_sitter::Node<'a>,
     text: &str,
@@ -512,6 +522,9 @@ impl KernelResolver {
         }
         Ok(Some(w.with(generic_substitute(&w.text, &params))))
     }
+    /// The type `name` has at `at`. A declaration's value is typed only when its
+    /// pattern can bind `name`: typing every earlier `let` recurses into each of
+    /// their operands in turn, which is exponential in a long function.
     fn rust_binding_type(
         &mut self,
         name: &str,
@@ -544,6 +557,9 @@ impl KernelResolver {
                     let Some(pattern) = decl.child_by_field_name("pattern") else {
                         continue;
                     };
+                    if !pattern_mentions(pattern, name, text) {
+                        continue;
+                    }
                     let value = if let Some(ty) = decl.child_by_field_name("type") {
                         Some(Written {
                             text: rust_text(ty, text).into(),
@@ -583,7 +599,10 @@ impl KernelResolver {
                 }
             }
             if scope.kind() == "for_expression" {
-                if let Some(pattern) = scope.child_by_field_name("pattern") {
+                if let Some(pattern) = scope
+                    .child_by_field_name("pattern")
+                    .filter(|p| pattern_mentions(*p, name, text))
+                {
                     let ty = if let Some(value) = scope.child_by_field_name("value") {
                         self.rust_iter_type(value, text, file, r, depth + 1)?
                     } else {
@@ -596,7 +615,11 @@ impl KernelResolver {
                     }
                 }
             }
-            if scope.kind() == "match_arm" {
+            if scope.kind() == "match_arm"
+                && scope
+                    .child_by_field_name("pattern")
+                    .is_some_and(|p| pattern_mentions(p, name, text))
+            {
                 let scrutinee = scope
                     .parent()
                     .and_then(|n| n.parent())
@@ -623,7 +646,10 @@ impl KernelResolver {
             if matches!(scope.kind(), "if_expression" | "while_expression") {
                 if let Some(condition) = scope.child_by_field_name("condition") {
                     if condition.kind() == "let_condition" {
-                        if let Some(pattern) = condition.child_by_field_name("pattern") {
+                        if let Some(pattern) = condition
+                            .child_by_field_name("pattern")
+                            .filter(|p| pattern_mentions(*p, name, text))
+                        {
                             let ty = if let Some(v) = condition.child_by_field_name("value") {
                                 self.rust_expr_type(v, text, file, r, depth + 1)?
                             } else {
@@ -1403,6 +1429,9 @@ impl KernelResolver {
         }
         let mut inherent = Vec::new();
         let mut impl_methods = Vec::new();
+        // The call's first argument is the same for every impl. Typing it can come
+        // back here for the same call, so typing it per impl multiplies at each level.
+        let mut actual: Option<Option<Written>> = None;
         for method in owned {
             let Some((source, tree)) = self.rust_tree_for(&method.file_path) else {
                 continue;
@@ -1470,28 +1499,12 @@ impl KernelResolver {
                 }
                 let (_, trait_args, _) = type_head(rust_text(tr, source.text()));
                 if !trait_args.is_empty() {
-                    if let Some((call_source, call_tree)) = self.rust_tree_for(&r.file_path) {
-                        if let Some(call) = rust_named_call(
-                            rust_at(&call_tree, call_source.text(), r.line, r.column),
-                            call_source.text(),
-                            &r.reference_name,
-                        ) {
-                            if let Some(arg) = call
-                                .child_by_field_name("arguments")
-                                .and_then(|a| rust_children(a).first().copied())
-                            {
-                                if let Some(actual) = self.rust_expr_type(
-                                    arg,
-                                    call_source.text(),
-                                    &r.file_path,
-                                    r,
-                                    depth + 1,
-                                )? {
-                                    if type_leaf(&trait_args[0]) != type_leaf(&actual.text) {
-                                        continue;
-                                    }
-                                }
-                            }
+                    if actual.is_none() {
+                        actual = Some(self.rust_first_argument_type(r, depth)?);
+                    }
+                    if let Some(Some(actual)) = &actual {
+                        if type_leaf(&trait_args[0]) != type_leaf(&actual.text) {
+                            continue;
                         }
                     }
                 }
@@ -1704,6 +1717,20 @@ impl KernelResolver {
             &["impl_item", "trait_item"],
         )
         .map(|n| n.start_byte())
+    }
+    /// The type of the first argument of the call `r` names.
+    fn rust_first_argument_type(&mut self, r: &ResolveRefIn, depth: usize) -> Res<Option<Written>> {
+        let Some((source, tree)) = self.rust_tree_for(&r.file_path) else {
+            return Ok(None);
+        };
+        let text = source.text();
+        let argument = rust_named_call(rust_at(&tree, text, r.line, r.column), text, &r.reference_name)
+            .and_then(|call| call.child_by_field_name("arguments"))
+            .and_then(|a| rust_children(a).first().copied());
+        match argument {
+            Some(argument) => self.rust_expr_type(argument, text, &r.file_path, r, depth + 1),
+            None => Ok(None),
+        }
     }
     fn rust_trait_in_scope_for_type(
         &mut self,
