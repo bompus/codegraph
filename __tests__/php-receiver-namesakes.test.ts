@@ -196,6 +196,25 @@ for (const [name, uses] of Object.entries(SPELLINGS)) {
   FILES[`spell/use${name}.php`] = `<?php\nnamespace Spell;\n\n${uses}\n\nclass ${name}\n{\n    public function run($socket)\n    {\n        return $socket->open();\n    }\n}\n`;
 }
 
+/** One caller each: its imports, its body, what `ref` in it reaches. */
+const CALLS: Record<string, { uses: string; ns?: string; body: string; ref: string; reaches: string[] }> = {
+  // The one method of the name is inherited by the namesake.
+  OutsideInherited: { uses: 'use Vendor\\Gadget;', body: '$gadget->renderAccess()', ref: 'gadget.renderAccess', reaches: [] },
+  OutsideStatic: { uses: 'use Vendor\\Gadget;', body: 'Gadget::make()', ref: 'Gadget.make', reaches: [] },
+  // An import wins over a class of the caller's own namespace.
+  OutsideStaticOwnNamespace: { uses: 'use Vendor\\Gadget;', ns: 'Shop', body: 'Gadget::make()', ref: 'Gadget.make', reaches: [] },
+  ImportedStatic: { uses: 'use Tools\\Gadget;', ns: 'Shop', body: 'Gadget::make()', ref: 'Gadget.make', reaches: ['Tools::Gadget::make'] },
+  OwnNamespaceStatic: { uses: '', ns: 'Shop', body: 'Gadget::make()', ref: 'Gadget.make', reaches: ['Shop::Gadget::make'] },
+};
+FILES['shop/Gadget.php'] = '<?php\nnamespace Shop;\n\nabstract class GadgetBase\n{\n    public function renderAccess() { return 1; }\n}\n\nclass Gadget extends GadgetBase\n{\n    public static function make() { return 1; }\n}\n';
+FILES['tools/Gadget.php'] = '<?php\nnamespace Tools;\n\nclass Gadget\n{\n    public static function make() { return 2; }\n}\n';
+// What a parent takes from a trait is inherited too; what the class takes itself is its own.
+FILES['panel/Panel.php'] = '<?php\nnamespace Panels;\n\ntrait Shown\n{\n    public function shown() { return 1; }\n}\n\ntrait Sized\n{\n    public function sized() { return 1; }\n}\n\nabstract class PanelBase\n{\n    use Shown;\n}\n\nclass Panel extends PanelBase\n{\n    use Sized;\n\n    public function a() { $panel = $this->next(); return $panel->shown(); }\n\n    public function b() { $panel = $this->next(); return $panel->sized(); }\n}\n';
+FILES['panel/PanelExecutable.php'] = '<?php\nnamespace Panels\\Run;\n\nclass PanelExecutable\n{\n    public function shown() { return 2; }\n}\n';
+for (const [name, c] of Object.entries(CALLS)) {
+  FILES[`calls/${name}.php`] = `<?php\nnamespace ${c.ns ?? 'Calls'};\n\n${c.uses}\n\nclass ${name}\n{\n    public function run($gadget)\n    {\n        return ${c.body};\n    }\n}\n`;
+}
+
 beforeAll(async () => {
   root = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-php-namesakes-'));
   for (const [rel, content] of Object.entries(FILES)) {
@@ -243,5 +262,15 @@ describe('a PHP variable named after a class', () => {
 
   it.each(Object.keys(SPELLINGS))('is the imported class however the import spells it: %s', (name) => {
     expect(callees(`Spell::${name}::run`, 'socket.open')).toEqual(name === 'Outside' ? [] : ['App\\Net::Socket::open']);
+  });
+
+  it.each(Object.keys(CALLS))('and so does a written class name: %s', (name) => {
+    const c = CALLS[name]!;
+    expect(callees(`${c.ns ?? 'Calls'}::${name}::run`, c.ref)).toEqual(c.reaches);
+  });
+
+  it('inside that class, takes its own traits\' methods, not those a parent took from one', () => {
+    expect(callees('Panels::Panel::a', 'panel.shown')).toEqual(['Panels\\Run::PanelExecutable::shown']);
+    expect(callees('Panels::Panel::b', 'panel.sized')).toEqual(['Panels::Sized::sized']);
   });
 });

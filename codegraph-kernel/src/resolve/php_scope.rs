@@ -210,12 +210,36 @@ impl KernelResolver {
         Ok(Some(nodes))
     }
 
-    /// Whether a PHP class has `method` from a parent class, not declaring it
-    /// nor taking it from a trait.
-    pub(super) fn php_inherited_from_parent(&mut self, method: &KNode, cls: &KNode) -> Res<bool> {
+    /// The qualified names of every PHP type the project declares by a short
+    /// name, in any letter case.
+    pub(super) fn php_types_of_name(&mut self, name: &str) -> Res<Vec<String>> {
+        let named = self.nodes_by_lower_name(&name.to_lowercase())?;
+        Ok(named.iter().filter(|n| n.language == "php" && is_php_type_kind(&n.kind)).map(|n| n.qualified_name.clone()).collect())
+    }
+
+    /// Whether a PHP class declares `method` itself or takes it from a trait it
+    /// uses, directly or through another trait, rather than from a parent.
+    pub(super) fn php_declares_or_uses(&mut self, cls: &KNode, method: &KNode) -> Res<bool> {
         let owner = method.qualified_name.rsplit_once("::").map_or("", |(owner, _)| owner);
-        Ok(owner != cls.qualified_name
-            && !self.nodes_by_qualified_name(owner)?.iter().any(|n| n.language == "php" && n.kind == "trait"))
+        if owner == cls.qualified_name {
+            return Ok(true);
+        }
+        let mut queue: Vec<String> = self.php_supertype_qns(cls)?.as_ref().clone();
+        let mut seen: HashSet<String> = HashSet::new();
+        while let Some(qn) = queue.pop() {
+            let traits: Vec<Arc<KNode>> =
+                self.nodes_by_qualified_name(&qn)?.iter().filter(|n| n.language == "php" && n.kind == "trait").cloned().collect();
+            if traits.is_empty() || !seen.insert(qn.clone()) {
+                continue;
+            }
+            if qn == owner {
+                return Ok(true);
+            }
+            for used in &traits {
+                queue.extend(self.php_supertype_qns(used)?.iter().cloned());
+            }
+        }
+        Ok(false)
     }
 
     /// phpReceiverReaches (name-matcher.ts): whether a PHP receiver is named
@@ -480,7 +504,8 @@ impl KernelResolver {
         } else {
             format!("{}\\{}", scope.namespace, cls.name).to_ascii_lowercase()
         };
-        if fqn == short {
+        // An import of the short name hides the namespace's own class.
+        if fqn == short && scope.uses.get(&cls.name.to_lowercase()).is_none_or(|used| used.eq_ignore_ascii_case(&fqn)) {
             return Ok(true);
         }
         Ok(scope.uses.values().any(|used| used.to_ascii_lowercase() == fqn))
