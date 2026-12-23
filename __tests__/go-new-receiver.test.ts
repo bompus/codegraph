@@ -62,6 +62,14 @@ func (b *Base) Ping() {}
 
 type Derived struct{ Base }
 `,
+  'param.go': `package p
+
+type T struct{}
+
+func (t *T) Ping() {}
+
+type Pinger interface{ Ping() }
+`,
   'use.go': `package p
 
 import (
@@ -111,6 +119,14 @@ func viaRepeated() *Route {
 
 func viaOutside() {
 	new(spline.Reticulator).Reticulate("x")
+}
+
+func viaParam[T interface{ Ping() }]() {
+	new(T).Ping()
+}
+
+func viaNamedParam[T Pinger]() {
+	new(T).Ping()
 }
 `,
   'sub/route.go': `package sub
@@ -220,5 +236,10 @@ describe('Go calls on a builtin call resolve on the type it writes', () => {
 
   it("links nothing for a type from outside the project, rather than a namesake's method", () => {
     expect(calls('viaOutside')).toEqual([]);
+  });
+
+  it("reads a type parameter as its constraint, not as the package's type of that name", () => {
+    expect(calls('viaParam')).toEqual([]);
+    expect(calls('viaNamedParam').map((c) => c.split(' ')[1])).toEqual(['param.go::Pinger::Ping']);
   });
 });

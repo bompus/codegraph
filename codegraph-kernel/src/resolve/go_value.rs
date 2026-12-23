@@ -1008,7 +1008,16 @@ impl KernelResolver {
         }
         let Some(m) = re!(r"^(?:new|make)\((.+)\)\.([A-Za-z_]\w*)$").captures(&r.reference_name) else { return Ok(None) };
         let written = m[1].split('[').next().unwrap_or(&m[1]);
-        self.go_method_on_declared_type(written, &r.file_path, &m[2], r).map(Some)
+        // A type parameter is its constraint, as in go_expr_type.
+        let constraint = if written.contains('.') { None } else { self.go_type_param_constraint(written, r)? };
+        let written = match &constraint {
+            Some(constraint) => match Self::go_named_type(constraint) {
+                Some(named) => named,
+                None => return Ok(Some(None)),
+            },
+            None => written.to_string(),
+        };
+        self.go_method_on_declared_type(&written, &r.file_path, &m[2], r).map(Some)
     }
 
     /// matchGoIndexedCall + matchGoChainedCall — a bare `calls` name whose
