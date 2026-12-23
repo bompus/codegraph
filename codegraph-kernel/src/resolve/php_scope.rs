@@ -29,10 +29,12 @@ pub(super) fn collect_php_file_scope(text: &str) -> PhpFileScope {
         .unwrap_or(text.len());
     let mut uses = HashMap::new();
     // `use A\B [as C], D\E;` and the grouped `use A\{B, C as D};`.
-    for m in re!(r"(?m)^\s*use\s+(?:function\s+|const\s+)?([A-Za-z0-9_\\\s,{}]+?)\s*;")
-        .captures_iter(&text[..header_end])
-    {
+    // `use function` and `use const` name no class.
+    for m in re!(r"(?m)^\s*use\s+([A-Za-z0-9_\\\s,{}]+?)\s*;").captures_iter(&text[..header_end]) {
         let body = &m[1];
+        if re!(r"(?i)^(?:function|const)\s").is_match(body) {
+            continue;
+        }
         let (prefix, items) = match (body.find('{'), body.rfind('}')) {
             (Some(open), Some(close)) if open < close => (body[..open].trim(), &body[open + 1..close]),
             _ => ("", body),
@@ -182,6 +184,38 @@ impl KernelResolver {
             return Ok(PhpScope::UnseenAncestor);
         }
         Ok(PhpScope::Out)
+    }
+
+    /// The project's declarations of the class a PHP file's `use` gives the
+    /// short name `name`: empty for a class from outside the project. None
+    /// when no `use` does, or it names a Laravel facade, whose name what it
+    /// hands out shares (`$validator = Validator::make(…)`).
+    pub(super) fn php_imported_class(&mut self, name: &str, file: &str) -> Res<Option<Vec<Arc<KNode>>>> {
+        let Some(source) = self.read_file(file) else { return Ok(None) };
+        let Some(fqn) = source.php_file_scope().uses.get(&name.to_lowercase()).cloned() else { return Ok(None) };
+        let qn = self.php_type_qn(&format!("\\{fqn}"), file);
+        // PHP reads a class name without regard to case.
+        let short = qn.rsplit("::").next().unwrap_or(&qn).to_lowercase();
+        let nodes: Vec<Arc<KNode>> = self
+            .nodes_by_lower_name(&short)?
+            .iter()
+            .filter(|n| n.language == "php" && is_php_type_kind(&n.kind) && n.qualified_name.eq_ignore_ascii_case(&qn))
+            .cloned()
+            .collect();
+        for node in nodes.iter().filter(|n| n.kind == "class") {
+            if self.php_supertype_qns(node)?.iter().any(|qn| qn.ends_with("::Facade")) {
+                return Ok(None);
+            }
+        }
+        Ok(Some(nodes))
+    }
+
+    /// Whether a PHP class has `method` from a parent class, not declaring it
+    /// nor taking it from a trait.
+    pub(super) fn php_inherited_from_parent(&mut self, method: &KNode, cls: &KNode) -> Res<bool> {
+        let owner = method.qualified_name.rsplit_once("::").map_or("", |(owner, _)| owner);
+        Ok(owner != cls.qualified_name
+            && !self.nodes_by_qualified_name(owner)?.iter().any(|n| n.language == "php" && n.kind == "trait"))
     }
 
     /// phpReceiverReaches (name-matcher.ts): whether a PHP receiver is named
@@ -493,7 +527,8 @@ impl KernelResolver {
     }
 
     /// Eloquent's static methods that hand back a model of the class they are
-    /// called on: `$post = PostStringPrimaryKey::query()->create([…])`.
+    /// called on: `$post = PostStringPrimaryKey::query()->create([…])`, through
+    /// Laravel's `tap(…)`, which hands back what it is given.
     pub(super) fn php_model_factory_local_type(&mut self, receiver: &str, r: &ResolveRefIn) -> Res<Option<String>> {
         if !re!(r"^\w+$").is_match(receiver) {
             return Ok(None);
@@ -503,7 +538,7 @@ impl KernelResolver {
         let to = ((r.line - 1).max(0) as usize).min(lines.len());
         let variable = format!("${receiver}");
         let pattern = Self::cached_regex(
-            r"^\s*(?:(?:\$\w+\s*=\s*)*)(\\?[A-Z][\w\\]*)::(?:query\(\)\s*->\s*)?(?:create|forceCreate|firstOrCreate|firstOrNew|updateOrCreate|find|findOrFail)\s*\(",
+            r"^\s*(?:(?:\$\w+\s*=\s*)*)(?:tap\s*\(\s*)?(\\?[A-Z][\w\\]*)::(?:query\(\)\s*->\s*)?(?:create|createQuietly|forceCreate|forceCreateQuietly|createOrFirst|firstOrCreate|firstOrNew|updateOrCreate|incrementOrCreate|find|findOrFail|findOrNew|findSole|firstOrFail|sole)\s*\(",
         )?;
         for i in (from..=to).rev() {
             let Some(line) = lines.get(i) else { continue };

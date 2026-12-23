@@ -1863,6 +1863,13 @@ if inferred.is_none() && r.language == "dart" {
                 !(matches!(m.name.as_str(), "get"|"post"|"put"|"patch"|"delete"|"head"|"options"|"index"|"show"|"store"|"update"|"destroy"|"create"|"edit"|"list"|"retrieve"|"partial_update") && re!(r"(?:View|ViewSet|APIView|Controller|Endpoint|ViewMixin)$").is_match(owner))
             });
             narrowed |= target.len() != before;
+            // A PHP variable named after a class imported from outside the
+            // project holds that one, not a project class of the same name.
+            if r.language == "php" && self.php_imported_class(&capitalized, &r.file_path)?.is_some_and(|c| c.is_empty()) {
+                let before = target.len();
+                target.retain(|m| m.qualified_name.rsplit("::").nth(1).is_none_or(|owner| !owner.eq_ignore_ascii_case(&capitalized)));
+                narrowed |= target.len() != before;
+            }
             if !is_test_path(&r.file_path) { target.retain(|n| !super::resolver_upstream::test_suite_path(&n.file_path)); }
             let mut visible=Vec::new();for n in target {if self.language_type_visible(&n,r)? {visible.push(n);}}target=visible;
             // Nor is it a method of a class another function declares: a
@@ -2181,6 +2188,19 @@ if inferred.is_none() && r.language == "dart" {
             named.extend(rest);
             candidates = named;
         }
+        // A variable named after a class the file's `use` imports holds that
+        // class, when it has the method, never a namesake. One from outside the
+        // project leaves none: `$url` under `use Drupal\Core\Url;` is no views
+        // field plugin `Url`.
+        if r.language == "php" && resolved_by == "instance-method" {
+            if let Some(meant) = self.php_imported_class(class_name, &r.file_path)? {
+                let mut has_method = meant.is_empty();
+                for c in &meant {
+                    has_method = has_method || self.php_type_method(&c.qualified_name, method)?.flatten().is_some();
+                }
+                if has_method { candidates = meant; }
+            }
+        }
         for c in &candidates {
             let class_like = matches!(c.kind.as_str(), "class" | "struct" | "union" | "interface")
                 || (c.language == "scala" && c.kind == "module");
@@ -2227,6 +2247,13 @@ if inferred.is_none() && r.language == "dart" {
                     self.php_unnamed_class_method(c, method, only_of_name)?
                 };
                 if let Some(found) = found {
+                    // Inside the class a variable is named after, it is another
+                    // instance of that class by name alone, for what the class
+                    // declares or its traits give, not what it inherits: `$view`
+                    // in the views area plugin `View` holds a `ViewExecutable`.
+                    let inside = resolved_by == "instance-method" && c.file_path == r.file_path
+                        && c.start_line <= r.line && c.end_line >= r.line;
+                    if inside && self.php_inherited_from_parent(&found, c)? { continue; }
                     return Ok(Some(KCand { node: found, confidence, resolved_by }));
                 }
                 continue;
