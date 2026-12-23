@@ -462,7 +462,7 @@ impl KernelResolver {
                 return Ok(Some(None));
             }
             for qn in &anonymous.traits {
-                match self.php_type_method_any_case(qn, name)? {
+                match self.php_type_method(qn, name)? {
                     Some(Some(method)) => from_traits.push(method),
                     Some(None) => {}
                     None => seen_all = false,
@@ -478,7 +478,7 @@ impl KernelResolver {
             }
         }
         let Some(parent) = &anonymous.parent else { return Ok(seen_all.then_some(None)) };
-        match self.php_type_method_any_case(parent, name)? {
+        match self.php_type_method(parent, name)? {
             Some(Some(method)) => hit(method),
             // A parent the project declares, through ancestors it declares too, lacks it.
             Some(None) if !self.php_ancestry(vec![parent.clone()])?.1 => Ok(Some(None)),
@@ -664,13 +664,17 @@ impl KernelResolver {
         Ok(qns)
     }
 
-    /// The method `name` a PHP type declares itself, in its own file.
+    /// The method `name` a PHP type declares itself, in its own file. PHP finds
+    /// a method without regard to letter case.
     pub(super) fn php_own_method(&mut self, cls: &KNode, name: &str) -> Res<Option<Arc<KNode>>> {
-        let owner = format!("{}::{name}", cls.qualified_name);
         Ok(self
             .nodes_in_file(&cls.file_path)?
             .iter()
-            .find(|n| n.kind == "method" && n.name == name && n.qualified_name == owner)
+            .find(|n| {
+                n.kind == "method"
+                    && n.name.eq_ignore_ascii_case(name)
+                    && n.qualified_name.rsplit_once("::").is_some_and(|(owner, _)| owner == cls.qualified_name)
+            })
             .cloned())
     }
 
@@ -734,29 +738,6 @@ impl KernelResolver {
         }
         self.php_type_methods_memo.insert(key, found.clone());
         Ok(found)
-    }
-
-    /// `php_type_method`, for a method written in another letter case too: PHP
-    /// finds a method without regard to it.
-    fn php_type_method_any_case(&mut self, qn: &str, name: &str) -> Res<Option<Option<Arc<KNode>>>> {
-        let exact = self.php_type_method(qn, name)?;
-        if !matches!(exact, Some(None)) {
-            return Ok(exact);
-        }
-        let mut declared: Vec<String> = self
-            .nodes_by_lower_name(&name.to_lowercase())?
-            .iter()
-            .filter(|n| n.language == "php" && n.kind == "method" && n.name != name)
-            .map(|n| n.name.clone())
-            .collect();
-        declared.sort();
-        declared.dedup();
-        for spelling in declared {
-            if let Some(Some(method)) = self.php_type_method(qn, &spelling)? {
-                return Ok(Some(Some(method)));
-            }
-        }
-        Ok(exact)
     }
 
     /// Whether the PHP file names `cls` by its short name: its own namespace or
