@@ -77,6 +77,11 @@ Route::get('/listed/{id}', [UserController::class, 'index']);
     // Outside the project, though its path under the controllers folder exists.
     'routes/outside-path.php': routes('use Admin\\UserController;',
       "Route::get('/outside-path/{id}', [UserController::class, 'show']);\nRoute::get('/outside-fq/{id}', [\\Admin\\UserController::class, 'show']);"),
+    // A braced namespace, which the index leaves out of the class's qualified name.
+    'app/Http/Controllers/Braced/ReportController.php':
+      '<?php\nnamespace App\\Http\\Controllers\\Braced {\n  class ReportController { public function show($id) { return 1; } }\n}\n',
+    'routes/braced.php': routes('use App\\Http\\Controllers\\Braced\\ReportController;\nuse Vendor\\ReportController as VendorReports;',
+      "Route::get('/braced/{id}', [ReportController::class, 'show']);\nRoute::get('/vendor-reports/{id}', [VendorReports::class, 'show']);"),
     'src/Billing/odd-name.php': controller('Acme\\Billing', 'Invoices', ['show']),
     'src/Other/Invoices.php': controller('Acme\\Other', 'Invoices', ['show']),
     'routes/billing.php': routes('use Acme\\Billing\\Invoices;',
@@ -137,6 +142,8 @@ describe('a Laravel route controller named through the routes file imports', () 
   it('links the imported class alone, however it is spelled and wherever it sits', () => {
     expect(servedBy('GET /outside/{id}')).toEqual([]);
     expect(servedBy('GET /case/{id}')).toEqual([`show ${ADMIN}`]);
+    expect(servedBy('GET /braced/{id}')).toEqual(['show app/Http/Controllers/Braced/ReportController.php']);
+    expect(servedBy('GET /vendor-reports/{id}')).toEqual([]);
     expect(servedBy('GET /outside-path/{id}')).toEqual([]);
     expect(servedBy('GET /outside-fq/{id}')).toEqual([]);
     expect(servedBy('GET /invokable-case')).toEqual(['ShowDashboard app/Http/Controllers/Admin/ShowDashboard.php']);
