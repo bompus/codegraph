@@ -82,8 +82,10 @@ export const laravelResolver: FrameworkResolver = {
       return null;
     }
 
-    // Pattern 5: a resource route's controller, named by string or `::class`.
-    if (ref.referenceKind === 'imports' && ref.fromNodeId.includes(':RESOURCE:')) {
+    // Pattern 5: a resource route's controller, named by string or `::class`,
+    // or an invokable one a route names from the root.
+    if ((ref.referenceKind === 'imports' && ref.fromNodeId.includes(':RESOURCE:')) ||
+      (ref.referenceKind === 'references' && ref.fromNodeId.startsWith('route:') && ref.referenceName.startsWith('\\') && !ref.referenceName.includes('@'))) {
       const result = resolveControllerClass(ref.referenceName, context);
       if (result) {
         return { original: ref, targetNodeId: result, confidence: 0.9, resolvedBy: 'framework' };
@@ -646,11 +648,11 @@ function phpClassesNamed(fqn: string, context: ResolutionContext): Node[] {
 /** Resolve a controller's written path without choosing an unrelated namespace. */
 function findController(controller: string, context: ResolutionContext): Node | null {
   // A class the routes file named through its imports (#2975, #3292): that
-  // class, wherever it sits, never a same-named controller elsewhere. A name no
-  // project class has is read as a path below.
+  // class, wherever it sits, never a same-named controller elsewhere, nor one
+  // under the controllers root when no project class has the name.
   if (controller.startsWith('\\')) {
     const named = phpClassesNamed(controller, context);
-    if (named.length > 0) return named.length === 1 ? named[0]! : null;
+    return named.length === 1 ? named[0]! : null;
   }
   const rel = controllerPath(controller).replace(/\\/g, '/');
   const className = rel.split('/').pop()!;

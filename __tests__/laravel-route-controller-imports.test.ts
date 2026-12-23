@@ -72,6 +72,11 @@ Route::get('/listed/{id}', [UserController::class, 'index']);
       "Route::get('/outside/{id}', [UserController::class, 'show']);"),
     'routes/case.php': routes('use app\\http\\controllers\\admin\\usercontroller;\nuse function Other\\UserController;',
       "Route::get('/case/{id}', [UserController::class, 'show']);"),
+    'routes/invokable-case.php': routes('use app\\http\\controllers\\admin\\showdashboard;',
+      "Route::get('/invokable-case', ShowDashboard::class);\nRoute::get('/invokable-fq', \\app\\http\\controllers\\admin\\ShowDashboard::class);\nRoute::resource('case-users', \\app\\http\\controllers\\admin\\usercontroller::class);"),
+    // Outside the project, though its path under the controllers folder exists.
+    'routes/outside-path.php': routes('use Admin\\UserController;',
+      "Route::get('/outside-path/{id}', [UserController::class, 'show']);\nRoute::get('/outside-fq/{id}', [\\Admin\\UserController::class, 'show']);"),
     'src/Billing/odd-name.php': controller('Acme\\Billing', 'Invoices', ['show']),
     'src/Other/Invoices.php': controller('Acme\\Other', 'Invoices', ['show']),
     'routes/billing.php': routes('use Acme\\Billing\\Invoices;',
@@ -132,6 +137,10 @@ describe('a Laravel route controller named through the routes file imports', () 
   it('links the imported class alone, however it is spelled and wherever it sits', () => {
     expect(servedBy('GET /outside/{id}')).toEqual([]);
     expect(servedBy('GET /case/{id}')).toEqual([`show ${ADMIN}`]);
+    expect(servedBy('GET /outside-path/{id}')).toEqual([]);
+    expect(servedBy('GET /outside-fq/{id}')).toEqual([]);
+    expect(servedBy('GET /invokable-case')).toEqual(['ShowDashboard app/Http/Controllers/Admin/ShowDashboard.php']);
+    expect(servedBy('GET /invokable-fq')).toEqual(['ShowDashboard app/Http/Controllers/Admin/ShowDashboard.php']);
     expect(servedBy('GET /billing/{id}')).toEqual(['show src/Billing/odd-name.php']);
     expect(servedBy('GET /billing-missing/{id}')).toEqual([]);
   });
