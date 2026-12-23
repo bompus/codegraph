@@ -90,10 +90,13 @@ const MAX_ANSWER_CHARS = 8 * 1024 * 1024;
 
 const REQUEST_ID = 1;
 
-async function connectToDaemon(projectRoot: string): Promise<net.Socket | null> {
+/** Walks the candidates until `deadlineAt`: a connect still open past it would keep the hook alive. */
+async function connectToDaemon(projectRoot: string, deadlineAt: number): Promise<net.Socket | null> {
   for (const socketPath of getDaemonSocketCandidates(projectRoot)) {
+    const left = deadlineAt - Date.now();
+    if (left <= 0) return null;
     if (!boundByThisUser(socketPath)) continue;
-    const socket = await connectProven(socketPath, HANDSHAKE_TIMEOUT_MS);
+    const socket = await connectProven(socketPath, Math.min(HANDSHAKE_TIMEOUT_MS, left));
     if (socket) return socket;
   }
   return null;
@@ -214,9 +217,11 @@ export async function exploreViaDaemon(projectRoot: string, query: string, deadl
   let socket: net.Socket | null = null;
   let settled = false;
   let timer: NodeJS.Timeout | undefined;
+  const deadlineAt = Date.now() + deadlineMs;
   const asked = (async (): Promise<DaemonExplore> => {
-    socket = await connectToDaemon(projectRoot);
-    if (!socket) return UNAVAILABLE;
+    socket = await connectToDaemon(projectRoot, deadlineAt);
+    // A handshake cut off by the deadline is the deadline's to report.
+    if (!socket) return deadlineAt - Date.now() <= 1 ? { status: 'timed-out' } : UNAVAILABLE;
     // The deadline passed while this was still connecting.
     if (settled) { socket.destroy(); return UNAVAILABLE; }
     return ask(socket, query);

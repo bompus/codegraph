@@ -15,7 +15,7 @@
 import * as path from 'path';
 import { JsonRpcRequest, JsonRpcNotification, JsonRpcTransport, ErrorCodes } from './transport';
 import { MCPEngine } from './engine';
-import { NOT_STARTED, tools } from './tools';
+import { DEFAULT_EXPLORE_MODE, NOT_STARTED, tools } from './tools';
 import { PROMPT_EXPLORE_BUSY, PROMPT_EXPLORE_METHOD } from './prompt-explore';
 import {
   SERVER_INSTRUCTIONS,
@@ -434,10 +434,12 @@ export class MCPSession {
       return;
     }
     await this.retryInitIfNeeded();
+    // The hook names no advertised mode; its agent's proxy advertised the same
+    // environment's mode, or the default.
     // Start now or say busy: the hook has its own explore to fall back on, so
     // it should never wait behind the catch-up, a queue of agent calls or a
     // daemon on its way out, nor inject what such a wait answers with.
-    const result = await this.engine.getToolHandler().execute('codegraph_explore', { query }, undefined, this.exploreMode, undefined, undefined, { startNow: true });
+    const result = await this.engine.getToolHandler().execute('codegraph_explore', { query }, undefined, this.exploreMode, this.exploreMode || DEFAULT_EXPLORE_MODE, undefined, { startNow: true });
     this.transport.sendResult(request.id, result === NOT_STARTED ? PROMPT_EXPLORE_BUSY : result);
   }
 

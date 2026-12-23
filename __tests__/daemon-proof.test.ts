@@ -11,6 +11,7 @@
  * key, which only this user can read, answers it with the right HMAC.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createRequire, syncBuiltinESMExports } from 'node:module';
 import * as fs from 'fs';
 import * as net from 'net';
 import * as os from 'os';
@@ -97,6 +98,32 @@ describe('the daemon key (#3284)', () => {
 
     expect(readDaemonKey(link)).toBeNull();
     expect(daemonKey(link)).toBeNull();
+  });
+
+  it.runIf(posix)('is read from the file that was checked, even when the path is swapped in between', () => {
+    const file = path.join(tempDir('cg-key-'), 'daemon.key');
+    const mine = daemonKey(file)!;
+    let swapped = false;
+    const swap = (): void => {
+      if (swapped) return;
+      swapped = true;
+      fs.unlinkSync(file);
+      fs.writeFileSync(file, Buffer.alloc(32, 7), { mode: 0o600 });
+    };
+    const builtin = createRequire(import.meta.url)('fs') as typeof fs;
+    const { lstatSync, fstatSync } = builtin;
+    builtin.lstatSync = ((...args: Parameters<typeof lstatSync>) => { const s = lstatSync(...args); swap(); return s; }) as typeof lstatSync;
+    builtin.fstatSync = ((...args: Parameters<typeof fstatSync>) => { const s = fstatSync(...args); swap(); return s; }) as typeof fstatSync;
+    syncBuiltinESMExports();
+    let read: Buffer | null;
+    try {
+      read = readDaemonKey(file);
+    } finally {
+      Object.assign(builtin, { lstatSync, fstatSync });
+      syncBuiltinESMExports();
+    }
+    expect(swapped).toBe(true);
+    expect(read!.equals(mine)).toBe(true);
   });
 
   it('is replaced when the file is too short to be a key', () => {

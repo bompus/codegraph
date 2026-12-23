@@ -41,14 +41,21 @@ export function daemonKeyPath(): string {
 
 /** The key, when the file holds one that only this user can read; null otherwise. Never creates. */
 export function readDaemonKey(file: string = daemonKeyPath()): Buffer | null {
+  let fd: number | undefined;
   try {
-    const stat = fs.lstatSync(file);
+    // Check and read one open file, never the path twice: where others can write
+    // to ~/.codegraph, they could swap the file between the two. A symlink or a
+    // FIFO in its place is refused (O_NOFOLLOW) or not waited on (O_NONBLOCK).
+    fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0));
+    const stat = fs.fstatSync(fd);
     if (!stat.isFile()) return null;
     if (process.platform !== 'win32' && (stat.uid !== process.getuid?.() || (stat.mode & 0o077) !== 0)) return null;
-    const key = fs.readFileSync(file);
+    const key = fs.readFileSync(fd);
     return key.length >= KEY_BYTES ? key : null;
   } catch {
     return null;
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
   }
 }
 
