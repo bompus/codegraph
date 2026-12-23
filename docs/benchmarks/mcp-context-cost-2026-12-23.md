@@ -37,6 +37,6 @@ The compact map is 4,000 characters against 23,000–26,000 for `mode: "source"`
 
 ## Not shown
 
-- One model, one mid-size repository, short sessions. Larger repositories, long sessions and other vendors' models were not run with this build.
+- One model, one mid-size repository, short sessions. Long sessions and other vendors' models were not run with this build. On this repository (2,170 indexed files) 8 short questions, 32 sessions per setup, showed the shell command reading 15% fewer tokens, not clearly (p=0.11).
 - A first run of 78 sessions per setup showed −13% tokens for a prototype of the trimmed text; a later 78 showed none. The table pools every valid run of the shipped text and of the shell command.
 - Runs in which the MCP server failed to connect are excluded: with `CODEGRAPH_NO_DAEMON=1`, parallel sessions on one project lock each other out. Check the `mcp_servers` status in the `init` event before believing an arm.

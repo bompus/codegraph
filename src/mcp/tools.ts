@@ -5040,7 +5040,7 @@ export class ToolHandler {
       if (mentions.size === 0) return '';
       const how = this.isToolServed('codegraph_sessions')
         ? 'codegraph_sessions with the name reads them'
-        : '`codegraph sessions <name>` in a shell reads them';
+        : `\`codegraph sessions <name> --path ${JSON.stringify(projectRoot)}\` in a shell reads them`;
       const lines = [`**Discussed in earlier sessions** (${how})`, ''];
       for (const [name, { total, recent }] of mentions) {
         const list = recent.map((m) => `${m.session} (${String(m.ts).slice(0, 10)})`).join(', ');
