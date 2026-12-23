@@ -15,10 +15,12 @@
 import * as path from 'path';
 import { JsonRpcRequest, JsonRpcNotification, JsonRpcTransport, ErrorCodes } from './transport';
 import { MCPEngine } from './engine';
-import { tools } from './tools';
+import { DEFAULT_EXPLORE_MODE, NOT_STARTED, resolveExploreMode, tools } from './tools';
+import { PROMPT_EXPLORE_BUSY, PROMPT_EXPLORE_METHOD } from './prompt-explore';
 import {
   SERVER_INSTRUCTIONS,
   SERVER_INSTRUCTIONS_NO_ROOT_INDEX,
+  SERVER_INSTRUCTIONS_SOURCE_MODE,
   SERVER_INSTRUCTIONS_UNINDEXED_WORKTREE,
 } from './server-instructions';
 import { CodeGraphPackageVersion } from './version';
@@ -111,6 +113,9 @@ export function toolCallArguments(params: { arguments?: unknown }): Record<strin
  * and falling back to the process cwd.
  */
 const ROOTS_LIST_TIMEOUT_MS = 5000;
+
+// The prompt hook's request (#3284); defined apart so the hook loads no server code.
+export { PROMPT_EXPLORE_METHOD, PROMPT_EXPLORE_BUSY } from './prompt-explore';
 
 /**
  * Convert a file:// URI to a filesystem path. Handles URL encoding and
@@ -236,6 +241,9 @@ export class MCPSession {
       case 'tools/call':
         if (isRequest) await this.handleToolsCall(message as JsonRpcRequest);
         break;
+      case PROMPT_EXPLORE_METHOD:
+        if (isRequest) await this.handlePromptExplore(message as JsonRpcRequest);
+        break;
       case 'ping':
         if (isRequest) this.transport.sendResult((message as JsonRpcRequest).id, {});
         break;
@@ -319,7 +327,10 @@ export class MCPSession {
     // pending), cwd is the best predictor of where the default will resolve.
     // A root in a sensitive folder resolves to null here as in the engine, so
     // that session gets the no-default-project variant too.
-    const indexed = resolveServerRoot(explicitPath ?? process.cwd()).root !== null;
+    const { root } = resolveServerRoot(explicitPath ?? process.cwd());
+    const playbook = root !== null && resolveExploreMode(undefined, root, process.env, this.exploreMode) === 'source'
+      ? SERVER_INSTRUCTIONS_SOURCE_MODE
+      : SERVER_INSTRUCTIONS;
 
     // Respond to the handshake BEFORE doing any heavy init — see issue #172.
     this.transport.sendResult(request.id, {
@@ -327,7 +338,7 @@ export class MCPSession {
       capabilities: { tools: {} },
       serverInfo: SERVER_INFO,
       instructions: initializeInstructions(
-        indexed ? SERVER_INSTRUCTIONS : this.noRootIndexInstructions(explicitPath ?? process.cwd()),
+        root !== null ? playbook : this.noRootIndexInstructions(explicitPath ?? process.cwd()),
       ),
     });
 
@@ -402,6 +413,10 @@ export class MCPSession {
     }
 
     if (process.env.CODEGRAPH_MCP_DEBUG) process.stderr.write(`[mcp-debug] toolsCall ${toolName} id=${String(request.id)} pre-init\n`);
+    // Before any init or dispatch, so a direct session's liveness watchdog
+    // covers this call from its start (#3250). Optional: an engine stand-in
+    // that predates the hook still serves calls.
+    this.engine.noteToolCall?.();
     await this.retryInitIfNeeded();
 
     if (process.env.CODEGRAPH_MCP_DEBUG) process.stderr.write(`[mcp-debug] toolsCall ${toolName} id=${String(request.id)} dispatch\n`);
@@ -418,6 +433,27 @@ export class MCPSession {
     // After the reply is on the wire — telemetry must never delay a tool
     // response (in-memory increment only; see src/telemetry).
     getTelemetry().recordUsage('mcp_tool', toolName, !result.isError, this.clientInfo);
+  }
+
+  private async handlePromptExplore(request: JsonRpcRequest): Promise<void> {
+    const query = (request.params as { query?: unknown } | undefined)?.query;
+    if (typeof query !== 'string') {
+      this.transport.sendError(request.id, ErrorCodes.InvalidParams, 'Missing query');
+      return;
+    }
+    // Still opening the project, or it failed to: no retry here, which would open
+    // it a second time beside the first. An MCP session's next call retries.
+    if (!this.engine.hasDefaultCodeGraph()) {
+      this.transport.sendResult(request.id, PROMPT_EXPLORE_BUSY);
+      return;
+    }
+    // The hook names no advertised mode; its agent's proxy advertised the same
+    // environment's mode, or the default.
+    // Start now or say busy: the hook has its own explore to fall back on, so
+    // it should never wait behind the catch-up, a queue of agent calls or a
+    // daemon on its way out, nor inject what such a wait answers with.
+    const result = await this.engine.getToolHandler().execute('codegraph_explore', { query }, undefined, this.exploreMode, this.exploreMode || DEFAULT_EXPLORE_MODE, undefined, { startNow: true });
+    this.transport.sendResult(request.id, result === NOT_STARTED ? PROMPT_EXPLORE_BUSY : result);
   }
 
   /**

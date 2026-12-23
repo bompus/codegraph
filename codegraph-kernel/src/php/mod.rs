@@ -497,6 +497,16 @@ impl<'t> Walker<'t> {
         let md_owner = self.top_row();
         self.markdown_refs_from_string(node, md_owner);
 
+        // A `require`/`include` in a body includes its file there, so the
+        // function depends on it (#3296). Its children are still walked below.
+        if matches!(
+            kind,
+            "include_expression" | "include_once_expression" | "require_expression"
+                | "require_once_expression"
+        ) {
+            self.extract_import(node);
+        }
+
         if matches!(
             kind,
             "function_call_expression" | "member_call_expression" | "scoped_call_expression"

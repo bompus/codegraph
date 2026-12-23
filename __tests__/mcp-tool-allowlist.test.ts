@@ -17,14 +17,12 @@ describe('CODEGRAPH_MCP_TOOLS allowlist', () => {
 
   const listed = () => new ToolHandler(null).getTools().map(t => t.name).sort();
 
-  it('exposes codegraph_explore and codegraph_sessions by default when unset', () => {
+  it('exposes only codegraph_explore by default when unset (source mode)', () => {
     delete process.env[ENV];
-    // The default set (see DEFAULT_MCP_TOOLS) is explore — the one code tool that
-    // earns its place (verbatim source grouped by file) — plus sessions, which
-    // searches a different corpus (the project's agent transcripts).
-    // node/search/callers/callees/impact/files/status stay defined and executable
-    // but unlisted; CODEGRAPH_MCP_TOOLS re-enables them.
-    expect(listed()).toEqual(['codegraph_explore', 'codegraph_sessions']);
+    // The suite runs in source mode, where explore returns the bodies itself.
+    // Every other tool, sessions included, costs its definition on each request
+    // (see DEFAULT_MCP_TOOLS), so it stays unlisted until CODEGRAPH_MCP_TOOLS names it.
+    expect(listed()).toEqual(['codegraph_explore']);
   });
 
   it('re-enables an unlisted tool via the allowlist (impact)', () => {
@@ -44,7 +42,7 @@ describe('CODEGRAPH_MCP_TOOLS allowlist', () => {
 
   it('treats an empty/whitespace value as unset (default surface)', () => {
     process.env[ENV] = '   ';
-    expect(listed()).toEqual(['codegraph_explore', 'codegraph_sessions']);
+    expect(listed()).toEqual(['codegraph_explore']);
   });
 
   it('rejects a disabled tool on execute (defense in depth)', async () => {
