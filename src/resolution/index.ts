@@ -1812,7 +1812,9 @@ export class ReferenceResolver {
     const winner = candidates.reduce((best, curr) => (curr.confidence > best.confidence ? curr : best));
     // The kernel's own winner already took (or declined) the alias forward
     // under the object-literal rules; the tail's regex hop would overrule it.
-    if (verdict && candidates.indexOf(winner) >= frameworkCount) return verdict;
+    // One it refused at a gate of its own stays refused: nothing here repeats
+    // the kernel's language rules (a Python `import time` names no function).
+    if (candidates.indexOf(winner) >= frameworkCount) return verdict ?? this.applyResolveTail(null, ref);
     return this.applyResolveTail(this.gateTargetKind(winner, ref), ref);
   }
 
@@ -3581,6 +3583,10 @@ export class ReferenceResolver {
     if (ref.referenceKind === 'imports') {
       const target = this.nodeById(result.targetNodeId);
       if (target?.kind === 'import' && target.filePath === ref.filePath) return null;
+      // The module a Python import statement names is a module, whatever a
+      // framework's naming says (`import router` is no FastAPI `router = …`).
+      if (target && ref.language === 'python' && target.kind !== 'file' && target.kind !== 'module' &&
+          (this.kernelResolver ?? this.liveKernel(1)).isPythonImportModule(this.pythonKernelRef(ref))) return null;
       return target && !isImportableKind(target.kind) ? null : result;
     }
 
