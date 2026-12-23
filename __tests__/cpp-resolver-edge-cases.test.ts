@@ -239,20 +239,38 @@ describe('C++ calls', () => {
     }
   });
 
+  const pick = async (literal: string, ...overloads: string[]) => {
+    const cg = await indexed({ 'take.cc': lines(...overloads.map((p) => `void Take(${p}) {}`), `void Run() { Take(${literal}); }`) });
+    try {
+      return reached(cg, 'Run', 'calls').map((r) => overloads[Number(r.split(' ')[0]!.split(':')[1]) - 1]);
+    } finally {
+      cg.close();
+    }
+  };
+
   it("takes a string literal only for a pointer to its own character type, an array parameter included", async () => {
-    const pick = async (literal: string, ...overloads: string[]) => {
-      const cg = await indexed({ 'take.cc': lines(...overloads.map((p) => `void Take(${p}) {}`), `void Run() { Take(${literal}); }`) });
-      try {
-        return reached(cg, 'Run', 'calls').map((r) => overloads[Number(r.split(' ')[0]!.split(':')[1]) - 1]);
-      } finally {
-        cg.close();
-      }
-    };
     expect(await pick('"x"', 'const char16_t* wide', 'const std::string& text')).toEqual(['const std::string& text']);
     expect(await pick('u"x"', 'const char* narrow', 'const std::u16string& text')).toEqual(['const std::u16string& text']);
     expect(await pick('u"x"', 'const std::u16string& text', 'const char16_t* wide')).toEqual(['const char16_t* wide']);
     expect(await pick('"x"', 'const void* data', 'const char text[]')).toEqual(['const char text[]']);
     expect(await pick('"x"', 'const std::string& text', 'const void* __restrict data')).toEqual(['const void* __restrict data']);
+    // The pointer has to take the literal: constant, of plain characters, annotated or not.
+    expect(await pick('"x"', 'char* text', 'const void* data')).toEqual(['const void* data']);
+    expect(await pick('"x"', 'const unsigned char* text', 'const std::string& text')).toEqual(['const std::string& text']);
+    expect(await pick('"x"', 'const std::string& text', 'const char* __restrict text')).toEqual(['const char* __restrict text']);
+    expect(await pick('"x"', 'const std::string& text', '_In_ char const* const& text')).toEqual(['_In_ char const* const& text']);
+    expect(await pick('"x"', 'const std::string& text', 'const void* const& data')).toEqual(['const void* const& data']);
+    // A literal is no `const void*` object for a plain reference to bind.
+    expect(await pick('"x"', 'const void*& data', 'const std::string& text')).toEqual(['const std::string& text']);
+    expect(await pick('"x"', 'const std::string& text', 'const Char* text')).toEqual(['const Char* text']);
+  });
+
+  it("takes a literal with a suffix for the string it makes", async () => {
+    for (const [literal, text] of [['"x"s', 'const std::string& text'], ['"x"_sv', 'const std::string_view& text']] as const) {
+      expect(await pick(literal, 'const char* text', text), literal).toEqual([text]);
+      expect(await pick(literal, text, 'const char* text'), literal).toEqual([text]);
+    }
+    expect(await pick('"x" "s" PRIu64 "y"', 'const std::string& text', 'const char* text')).toEqual(['const char* text']);
   });
 
   it("takes a string literal for a `const char*` ahead of a `const void*`", async () => {
