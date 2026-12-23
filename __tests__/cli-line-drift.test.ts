@@ -131,4 +131,21 @@ describe('callers, callees and impact flag files edited since the last index (#3
       cg.destroy();
     }
   });
+
+  it('flags a changed file reached through an in-root link to a folder outside', async () => {
+    const outside = path.join(root, 'outside');
+    fs.mkdirSync(outside);
+    fs.writeFileSync(path.join(outside, 'vendored.ts'), 'export function vendored() { return 1; }\n');
+    fs.symlinkSync(outside, path.join(dir, 'linked'), 'junction');
+    const cg = await CodeGraph.open(dir);
+    try {
+      await cg.indexAll();
+      expect(cg.getFile('linked/vendored.ts')).not.toBeNull();
+      expect(filesChangedSinceIndexed(cg, ['linked/vendored.ts'])).toEqual([]);
+      fs.writeFileSync(path.join(outside, 'vendored.ts'), '// moved down\nexport function vendored() { return 1; }\n');
+      expect(filesChangedSinceIndexed(cg, ['linked/vendored.ts'])).toEqual(['linked/vendored.ts']);
+    } finally {
+      cg.destroy();
+    }
+  });
 });

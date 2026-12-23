@@ -34,7 +34,7 @@ export interface DriftIndex {
  * the file's text, saves that read.
  *
  * The stat goes by the lexical path, which reads no bytes. The link-following
- * check that keeps a read inside the project (#527) costs about a millisecond
+ * check before a read costs about a millisecond
  * a file on Windows, so only a file that has to be read pays it.
  */
 export function fileDrift(index: DriftIndex, relPath: string, content?: string): 'current' | 'changed' | 'missing' | 'unknown' {
@@ -47,7 +47,9 @@ export function fileDrift(index: DriftIndex, relPath: string, content?: string):
     if (!existsSync(lexical)) return 'missing';
     const st = statSync(lexical);
     if (st.size === rec.size && Math.floor(st.mtimeMs) === Math.floor(rec.modifiedAt)) return 'current';
-    const absPath = validatePathWithinRoot(root, relPath);
+    // Follow an in-root link that leads outside, as extraction does (#935): the
+    // bytes are only hashed here, never shown.
+    const absPath = validatePathWithinRoot(root, relPath, { allowSymlinkEscape: true });
     if (!absPath) return 'unknown';
     const data = indexedHashInput(st.size, () => content ?? readFileSync(absPath, 'utf-8'));
     return createHash('sha256').update(data).digest('hex') === rec.contentHash ? 'current' : 'changed';
