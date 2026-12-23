@@ -919,7 +919,18 @@ impl KernelResolver {
         let Some(qn) = self.ruby_lexical_constant(&spelled, r)? else {
             return Ok(candidates);
         };
-        Ok(candidates.into_iter().filter(|n| !is_const(n) || n.qualified_name.trim_start_matches("::") == qn).collect())
+        let mut named = candidates;
+        named.retain(|n| !is_const(n) || n.qualified_name.trim_start_matches("::") == qn);
+        // Another suite's class of the same full name is not loaded here; a
+        // loose script's is no evidence of which one is. (A plain reference
+        // weighs those itself, in ruby_constant_pool.)
+        let loaded = |n: &KNode| !is_const(n) || !super::ruby_suites::ruby_hidden(n, r);
+        if r.reference_kind != "references"
+            && named.iter().any(|n| is_const(n) && loaded(n) && !super::ruby_suites::ruby_loose_script(n))
+        {
+            named.retain(|n| loaded(n));
+        }
+        Ok(named)
     }
 
     /// rubyConstantQn: the class or module a constant written inside `scope`

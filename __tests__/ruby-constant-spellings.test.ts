@@ -52,6 +52,18 @@ end
   end
 end
 `),
+  // One program's class beside another suite's of the same full name, which sorts first and sits as near.
+  'lib/report.rb': klass('Report', 'build'),
+  'lib/printing.rb': 'module Printing\nend\n',
+  'activemodel/test/models/report.rb': klass('Report', 'build') + 'module Printing\nend\n',
+  'activerecord/test/cases/summary.rb': `class Summary < Report
+  include Printing
+
+  def made
+    Report.new
+  end
+end
+`,
   'lib/mixed.rb': `class Mixed
   include First
   include Second
@@ -91,6 +103,18 @@ describe('a Ruby constant with namesakes', () => {
     expect(targets('Admin::Panel::made', 'instantiates')).toEqual(['lib/widget.rb']);
     expect(targets('Admin::Panel', 'extends')).toEqual(['lib/parent.rb']);
     expect(targets('Admin::Panel', 'implements')).toEqual(['lib/helper.rb']);
+  });
+
+  it("is the class the suite loads, not another suite's of the same full name", () => {
+    const targets = (qualified: string, kind: string) => {
+      const from = [...cg.getNodesByKind('class'), ...cg.getNodesByKind('method')].find((n) => n.qualifiedName === qualified)!;
+      return cg.getOutgoingEdges(from.id).filter((e) => e.kind === kind).map((e) => cg.getNode(e.target)!.filePath);
+    };
+    expect({
+      made: targets('Summary::made', 'instantiates'),
+      inherited: targets('Summary', 'extends'),
+      mixedIn: targets('Summary', 'implements'),
+    }).toEqual({ made: ['lib/report.rb'], inherited: ['lib/report.rb'], mixedIn: ['lib/printing.rb'] });
   });
 
   it.each([

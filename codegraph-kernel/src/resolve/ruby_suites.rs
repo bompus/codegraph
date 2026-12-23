@@ -47,6 +47,12 @@ pub(super) fn ruby_hidden(n: &KNode, r: &ResolveRefIn) -> bool {
     r.language == "ruby" && n.language == "ruby" && !ruby_declared_in(n, ruby_run_of(&r.file_path))
 }
 
+/// A script outside `lib/` and `app/` that no test suite holds: no folder says
+/// which program it is part of (a guide's, an example's).
+pub(super) fn ruby_loose_script(n: &KNode) -> bool {
+    ruby_run_of(&n.file_path).is_empty() && !n.file_path.split('/').any(|folder| matches!(folder, "lib" | "app"))
+}
+
 impl KernelResolver {
     /// The Ruby classes and modules of the qualified name `qn` that the run
     /// sees. One written from the top level, `class ::Foo`, is indexed with
@@ -138,10 +144,7 @@ impl KernelResolver {
         }
         if candidates.len() > 1 && candidates.len() as i64 <= self.ambiguous_ceiling {
             if let Some(nearest) = self.find_best_match(r, &candidates) {
-                let script = |d: &KNode| {
-                    ruby_run_of(&d.file_path).is_empty() && !d.file_path.split('/').any(|folder| matches!(folder, "lib" | "app"))
-                };
-                if declares(&nearest) || (others_hidden && ruby_hidden(&nearest, r) && decls.iter().all(|d| script(d))) {
+                if declares(&nearest) || (others_hidden && ruby_hidden(&nearest, r) && decls.iter().all(|d| ruby_loose_script(d))) {
                     return Ok(candidates);
                 }
             }
