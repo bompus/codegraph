@@ -223,6 +223,10 @@ impl KernelResolver {
             }
             return Ok(hit);
         }
+        // fit_csharp_extension chose it already; the count below would take its `this` for an argument.
+        if r.language == "csharp" && self.is_csharp_extension_method(&hit.node) {
+            return Ok(hit);
+        }
         let Some(own) = self.declaration_arity(&hit.node, r) else {
             return Ok(hit);
         };
