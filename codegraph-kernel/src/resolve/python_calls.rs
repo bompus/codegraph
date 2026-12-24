@@ -78,9 +78,9 @@ impl KernelResolver {
     }
 
     /// Whether a builtin's name can only mean the builtin (#3232): written
-    /// bare, in a file that defines nothing of the name, imports nothing under
-    /// it and star-imports no module that might export it, where no local,
-    /// parameter or other binding has it either.
+    /// bare, in a file that binds nothing of the name at its own level and
+    /// star-imports no module that might export it, where neither the class
+    /// body nor a function, a lambda or a comprehension around it binds it.
     pub(super) fn python_unbound_builtin(&mut self, r: &ResolveRefIn) -> Res<bool> {
         if !PYTHON_BUILTIN_NAMES.contains(r.reference_name.as_str()) {
             return Ok(false);
@@ -100,10 +100,10 @@ impl KernelResolver {
             }
         }
         Ok(!star
-            && !self.nodes_in_file(&r.file_path)?.iter().any(|n| n.name == r.reference_name)
             && !self.import_mappings(&r.file_path)?.iter().any(|m| m.local_name == r.reference_name)
-            && innermost_binding(&self.bindings(&r.file_path)?, &r.reference_name, Some(r.line)).is_none()
-            && !self.python_expression_binds(&r.reference_name, r))
+            && !self.python_function_binding(&r.reference_name, r)?
+            && !self.python_expression_binds(&r.reference_name, r)
+            && !self.python_module_binds(&r.file_path, &r.reference_name)?)
     }
 
     /// Whether the function around `r`, or one enclosing it, binds `name`: a
@@ -130,6 +130,13 @@ impl KernelResolver {
             line.strip_prefix("global ").is_some_and(|names| names.split([',', ';']).any(|n| n.trim() == name))
         });
         Ok(!global)
+    }
+
+    /// Whether any function around `r` binds `name`, a function or a class
+    /// defined in it included.
+    fn python_function_binding(&mut self, name: &str, r: &ResolveRefIn) -> Res<bool> {
+        let rows = self.bindings(&r.file_path)?;
+        Ok(rows.iter().any(|b| b.name == name && b.scope_start <= r.line && b.scope_end >= r.line && self.python_function_scope(b, &r.file_path)))
     }
 
     /// Whether a binding's scope is a function's, not a class body's or the module's.
