@@ -2343,7 +2343,6 @@ impl KernelResolver {
         if !same_language_family(&container.language, &r.language) {
             return Ok(None);
         }
-        let in_file = self.nodes_in_file(&container.file_path)?;
         let callable =
             |n: &KNode| n.kind == "function" || n.kind == "method";
         let accepts = |n: &KNode| {
@@ -2356,30 +2355,8 @@ impl KernelResolver {
                     || n.kind == "constant"
             }
         };
-        // rangeWithin / sameRange (name-matcher.ts).
-        let range_within = |inner: &KNode, outer: &KNode| {
-            !(inner.start_line < outer.start_line
-                || inner.end_line > outer.end_line
-                || (inner.start_line == outer.start_line
-                    && inner.start_column < outer.start_column)
-                || (inner.end_line == outer.end_line && inner.end_column > outer.end_column))
-        };
-        let same_range = |a: &KNode, b: &KNode| {
-            a.start_line == b.start_line
-                && a.start_column == b.start_column
-                && a.end_line == b.end_line
-                && a.end_column == b.end_column
-        };
-        let inside: Vec<Arc<KNode>> = in_file
-            .iter()
-            .filter(|n| n.id != container.id && range_within(n, container))
-            .cloned()
-            .collect();
-        let mut candidates: Vec<Arc<KNode>> = inside
-            .iter()
-            .filter(|n| n.name == member && accepts(n))
-            .cloned()
-            .collect();
+        let mut candidates = self.nodes_inside_named(container, member)?;
+        candidates.retain(|(n, _)| accepts(n));
         if candidates.is_empty() {
             return Ok(None);
         }
@@ -2388,7 +2365,7 @@ impl KernelResolver {
         match self.object_literal_property(container, member) {
             LiteralProperty::Absent | LiteralProperty::Found { binding: Some(_), .. } => return Ok(None),
             LiteralProperty::Found { start, end, binding: None } => {
-                candidates.retain(|c| self.literal_property_contains(container, c, start, end));
+                candidates.retain(|(c, _)| self.literal_property_contains(container, c, start, end));
                 if candidates.is_empty() {
                     return Ok(None);
                 }
@@ -2396,16 +2373,11 @@ impl KernelResolver {
             LiteralProperty::Unreadable => {}
         }
         // Drop members nested inside another callable's body in the literal.
-        let bodies: Vec<&Arc<KNode>> = inside.iter().filter(|n| callable(n)).collect();
-        candidates.retain(|c| {
-            !bodies
-                .iter()
-                .any(|b| b.id != c.id && !same_range(b, c) && range_within(c, b))
-        });
+        candidates.retain(|(_, in_function)| !in_function);
         if candidates.is_empty() {
             return Ok(None);
         }
-        candidates.sort_by(|a, b| {
+        candidates.sort_by(|(a, _), (b, _)| {
             let ca = if callable(a) { 0 } else { 1 };
             let cb = if callable(b) { 0 } else { 1 };
             ca.cmp(&cb)
@@ -2413,7 +2385,7 @@ impl KernelResolver {
                 .then(a.start_column.cmp(&b.start_column))
         });
         Ok(Some(KCand {
-            node: candidates[0].clone(),
+            node: candidates.swap_remove(0).0,
             confidence,
             resolved_by,
         }))

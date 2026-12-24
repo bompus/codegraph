@@ -2586,6 +2586,15 @@ if inferred.is_none() && r.language == "dart" {
     fn js_binding_says_nothing(&mut self, binding: &KBinding, name: &str, r: &ResolveRefIn) -> Res<bool> {
         let Some(source) = self.read_file(&r.file_path) else { return Ok(true) };
         let Some(line) = source.get((binding.line - 1).max(0) as usize) else { return Ok(true) };
+        if line.len() <= LONG_LINE { return self.js_line_says_nothing(&source, line, binding, name, r); }
+        let key = (name.to_string(), binding.line, r.line);
+        if let Some(hit) = source.js_says_nothing.borrow().get(&key) { return Ok(*hit); }
+        let nothing = self.js_line_says_nothing(&source, line, binding, name, r)?;
+        source.js_says_nothing.borrow_mut().insert(key, nothing);
+        Ok(nothing)
+    }
+
+    fn js_line_says_nothing(&mut self, source: &SourceFile, line: &str, binding: &KBinding, name: &str, r: &ResolveRefIn) -> Res<bool> {
         let escaped = regex::escape(name);
         if self.js_name_annotated(line, name)? {
             return Ok(false);
@@ -2594,7 +2603,7 @@ if inferred.is_none() && r.language == "dart" {
         // annotation is known — upstream's jsDeclarationReading (#2589) —
         // even though the binding itself carries none.
         if self
-            .untyped_local_call_type(&source, (binding.line - 1).max(0) as usize, name, r, false)?
+            .untyped_local_call_type(source, (binding.line - 1).max(0) as usize, name, r, false)?
             .is_some()
         {
             return Ok(false);
