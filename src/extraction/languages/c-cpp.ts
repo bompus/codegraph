@@ -1601,14 +1601,19 @@ export function blankLoneMacroLines(source: string, rules: LoneMacroRules = C_LO
   const codeLines = stripCommentsForRegex(source, 'cpp').split('\n');
   const content = (l: string): string => l.replace(/\r$/, '').trim();
   let changed = false;
-  // The nearest line above whose content is not blank, as the lines are now
-  // (a macro blanked above is blank): kept as the loop goes rather than
+  // The code of the nearest line above that holds any, past blank lines,
+  // comments and macros blanked above: kept as the loop goes rather than
   // looked for, which walked back over every macro blanked before it.
-  let prev = -1;
+  let prevCode = '';
   const firstCode = new Map<number, string | null>();
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i] as string;
-    if (i > 0 && content(lines[i - 1] as string) !== '') prev = i - 1;
+    if (i > 0) {
+      const above = (codeLines[i - 1] ?? '').trim();
+      if (above !== '') prevCode = above;
+      // Below `public:` and a comment, a macro starts a declaration.
+      else if (prevCode.endsWith(':') && content(lines[i - 1] as string) !== '') prevCode = '';
+    }
     const m = LONE_MACRO_LINE_RE.exec(line);
     if (!m) continue;
     // Underscore requirement rides the macro convention (FMT_BEGIN_NAMESPACE,
@@ -1619,7 +1624,6 @@ export function blankLoneMacroLines(source: string, rules: LoneMacroRules = C_LO
     // while `CURLE_TOO_LARGE, /* 100 */` continues with its comma. A template
     // head (`template<typename T, typename... Args>`) before a declaration
     // continues nothing either.
-    const prevCode = prev >= 0 ? (codeLines[prev] ?? '').trim() : '';
     const directiveEnds = prevCode.startsWith('#') && !prevCode.endsWith('\\');
     if (prevCode !== '' && !directiveEnds && !/^template\s*</.test(prevCode) && LONE_MACRO_CONTINUATION_END_RE.test(prevCode)) continue;
     const first = firstCodeCharAfter(lines, i + 1, firstCode);
@@ -1628,6 +1632,7 @@ export function blankLoneMacroLines(source: string, rules: LoneMacroRules = C_LO
     const start = line.indexOf(m[1] as string);
     lines[i] =
       line.slice(0, start) + ' '.repeat((m[1] as string).length) + line.slice(start + (m[1] as string).length);
+    codeLines[i] = '';
     changed = true;
   }
   return changed ? lines.join('\n') : source;
