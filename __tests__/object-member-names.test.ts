@@ -14,7 +14,7 @@ import { ToolHandler } from '../src/mcp/tools';
 import { findListedMembers, memberNameWords } from '../src/search/object-member-names';
 
 describe('a list of member names', () => {
-  const names = 'api.Base.Url retries db { host pool { max min } } #flags { beta } max_idle HTTP.Proxy.URL';
+  const names = 'apiBaseUrl retries db { host pool { max min } } #flags { beta } max_idle HTTPProxyURL';
   const lines = '2 1 1+9 1 1+3 1 1 7+2 1 2 1';
   const find = (term: string, limit = 10) => findListedMembers(names, lines, memberNameWords(term), limit)
     .map((m) => `${[...m.path, m.name].join('.')}:${m.startLine}${m.endLine > m.startLine ? `-${m.endLine}` : ''}/${m.match}${m.hasNode ? '#' : ''}`);
@@ -34,8 +34,7 @@ describe('a list of member names', () => {
     for (const term of ['ase', 'apiUrl', 'urlBase', 'poolMax', 'apBase', '深', '']) expect(find(term), term).toEqual([]);
   });
 
-  it('takes a step back, and gives nothing from two strings that disagree', () => {
-    expect(findListedMembers('late early', '5 -2', ['early'], 5)[0]).toMatchObject({ startLine: 3 });
+  it('gives nothing from two strings that disagree', () => {
     expect(findListedMembers('a b c', '1', ['c'], 5)).toEqual([]);
   });
 });

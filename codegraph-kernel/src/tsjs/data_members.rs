@@ -37,14 +37,13 @@ fn is_name(name: &str) -> bool {
         && name.bytes().next().is_some_and(|b| !b.is_ascii_digit())
 }
 
-/// The members of one owner's literals by name, whether they have a node or
-/// not: the two strings src/search/object-member-names.ts describes.
+/// An owner's members by name, as src/search/object-member-names.ts describes.
 #[derive(Default)]
 struct MemberList {
     names: String,
     lines: String,
     /// The line of the last member listed.
-    line: u32,
+    line: usize,
 }
 
 impl MemberList {
@@ -55,40 +54,16 @@ impl MemberList {
         self.names.push_str(token);
     }
 
-    /// Adds `name`, a `.` before each word a capital begins (`api.Base.Url`,
-    /// `HTML.Parser`), and where the member is: lines after the one before it
-    /// (`-` for back), and with `+` how many more it runs.
+    /// Adds `name` and where it is: how many lines after the member before it,
+    /// and with `+` how many more it runs.
     fn add(&mut self, name: &str, member: Node) {
-        self.token("");
-        let bytes = name.as_bytes();
-        for (i, &b) in bytes.iter().enumerate() {
-            let ends_run = i > 0 && bytes[i - 1].is_ascii_uppercase() && bytes.get(i + 1).is_some_and(u8::is_ascii_lowercase);
-            if b.is_ascii_uppercase() && i > 0 && (bytes[i - 1].is_ascii_lowercase() || bytes[i - 1].is_ascii_digit() || ends_run) {
-                self.names.push('.');
-            }
-            self.names.push(b as char);
-        }
-        let (line, end) = (member.start_position().row as u32 + 1, member.end_position().row as u32 + 1);
-        if !self.lines.is_empty() {
-            self.lines.push(' ');
-        }
-        if line < self.line {
-            self.lines.push('-');
-        }
-        push_base36(&mut self.lines, line.abs_diff(self.line));
-        if end > line {
-            self.lines.push('+');
-            push_base36(&mut self.lines, end - line);
-        }
-        self.line = line;
+        self.token(name);
+        let (start, end) = (member.start_position().row, member.end_position().row);
+        let gap = if self.lines.is_empty() { "" } else { " " };
+        let more = if end > start { format!("+{}", end - start) } else { String::new() };
+        self.lines.push_str(&format!("{gap}{}{more}", start + 1 - self.line));
+        self.line = start + 1;
     }
-}
-
-fn push_base36(out: &mut String, n: u32) {
-    if n >= 36 {
-        push_base36(out, n / 36);
-    }
-    out.push(char::from_digit(n % 36, 36).unwrap_or('0'));
 }
 
 impl<'t> Walker<'t> {

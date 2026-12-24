@@ -4,23 +4,20 @@
  * (codegraph-kernel/src/tsjs/data_members.rs), one row for each declaration
  * whose literal is longer than its signature shows:
  *
- *   names  `api.Base.Url retries db { host pool { max } } #flags { beta }`
- *   lines  `c 1 1+9 1 1+2 1 3+4 1`
+ *   names  `apiBaseUrl retries db { host pool { max } } #flags { beta }`
+ *   lines  `12 1 1+9 1 1+2 1 7+2 1`
  *
- * `names` holds one token for each member, in source order, with a `.` before
- * each word a capital begins. `{` and `}` enclose the members of the literal
- * the name before them holds. `#` marks a name that has a `field` node.
- * `lines` holds one entry for each name, in base 36: how many lines it starts
- * after the name before it, `-` for back, and after `+` how many more it runs.
+ * `names` holds one token for each member, in source order. `{` and `}` enclose
+ * the members of the literal the name before them holds. `#` marks a name that
+ * has a `field` node. `lines` holds one entry for each name: how many lines it
+ * starts after the name before it, and after `+` how many more it runs.
  */
 
-/** A member found in a list. */
 export interface ListedMember {
   name: string;
   /** The members that hold it, outermost first. */
   path: string[];
-  startLine: number;
-  endLine: number;
+  startLine: number; endLine: number;
   /** 3 when the words are the whole name, 2 when the name begins with them, 1 when it holds them. */
   match: 1 | 2 | 3;
   /** Whether it has a `field` node, which says more of it than the list does. */
@@ -43,25 +40,21 @@ export function findListedMembers(names: string, lines: string, words: readonly 
   const places = lines.split(' ');
   const path: string[] = [];
   const found: ListedMember[] = [];
-  let name = '';
-  let line = 0;
-  let index = 0;
+  let [name, line, index] = ['', 0, 0];
   for (const token of names.split(' ')) {
-    if (token === '{') path.push(name.replace(/[.#]/g, ''));
+    if (token === '{') path.push(name.replace('#', ''));
     else if (token === '}') path.pop();
     else {
       name = token;
-      const place = places[index++] ?? '';
-      const plus = place.indexOf('+');
-      line += parseInt(place, 36);
-      const lower = token.toLowerCase();
-      if (!lower.includes(longest)) continue;
-      const own = lower.match(/[a-z0-9]+/g) ?? [];
+      const [step, more = '0'] = (places[index++] ?? '').split('+');
+      line += parseInt(step!, 10);
+      if (!token.toLowerCase().includes(longest)) continue;
+      const own = memberNameWords(token);
       const at = own.findIndex((_, i) => words.every((word, k) => (k < words.length - 1 ? own[i + k] === word : own[i + k]?.startsWith(word))));
       if (at < 0 || !Number.isFinite(line)) continue;
-      const whole = at === 0 && own.length === words.length && own[at + words.length - 1] === words[words.length - 1];
+      const whole = at === 0 && own.length === words.length && own.at(-1) === words.at(-1);
       found.push({
-        name: token.replace(/[.#]/g, ''), path: [...path], startLine: line, endLine: line + (plus < 0 ? 0 : parseInt(place.slice(plus + 1), 36)),
+        name: token.replace('#', ''), path: [...path], startLine: line, endLine: line + Number(more),
         match: whole ? 3 : at === 0 ? 2 : 1, hasNode: token.startsWith('#'),
       });
     }

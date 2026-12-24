@@ -102,9 +102,8 @@ CREATE TABLE IF NOT EXISTS unresolved_refs (
     FOREIGN KEY (from_node_id) REFERENCES nodes(id) ON DELETE CASCADE
 );
 
--- The members of a named object literal, by name, for those too long for the
--- owner's signature: the two strings search/object-member-names.ts describes.
--- A node for each would be a thousand bytes where this is about thirty.
+-- The members of a named object literal, by name: the two strings
+-- search/object-member-names.ts describes, about thirty bytes a member.
 CREATE TABLE IF NOT EXISTS object_members (
     id INTEGER PRIMARY KEY,
     owner TEXT NOT NULL UNIQUE,
