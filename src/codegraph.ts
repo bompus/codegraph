@@ -2853,6 +2853,11 @@ export class CodeGraph {
     return this.queries.getUnresolvedReferenceNamesFrom(nodeIds, kinds);
   }
 
+  /** See {@link QueryBuilder.getUnresolvedSites}. */
+  getUnresolvedSites(name: string): Array<{ id: string; line: number }> {
+    return this.queries.getUnresolvedSites(name);
+  }
+
   /**
    * Every symbol that refers to each of the given names, by reference kind,
    * where the resolver could not follow it: for `implements`, every class that
