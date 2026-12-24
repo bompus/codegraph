@@ -45,6 +45,8 @@ use tables::{PASCAL_SYSTEM_NAMES, RTL_PROCEDURAL_TYPES};
 mod pascal_locals;
 #[path = "pascal_helpers.rs"]
 mod pascal_helpers;
+#[path = "pascal_inherited.rs"]
+mod pascal_inherited;
 #[path = "pascal_interface.rs"]
 mod pascal_interface;
 #[path = "pascal_types.rs"]
@@ -162,6 +164,7 @@ pub(super) struct PasMemo {
     locals: Option<Rc<pascal_locals::PascalLocals>>,
     with_outlines: HashMap<String, Rc<pascal_with::WithOutline>>,
     helpers: Option<Rc<pascal_helpers::PascalHelpers>>,
+    inherited_chains: HashMap<String, Rc<Vec<Arc<KNode>>>>,
     /// By unit file, the routines its interface declares; None without an implementation section.
     interface_names: HashMap<String, Option<HashSet<String>>>,
     /// By file, `with` statement and subject.
@@ -428,6 +431,10 @@ impl KernelResolver {
         let Some(target) = self.node_by_id(tid)? else {
             return Ok(out);
         };
+        // (An `inherited` call is settled where it is matched, its overload too.)
+        if self.is_pascal_inherited_call(r) {
+            return Ok(out);
+        }
         let bare = self.pascal_is_bare_call(r)?;
         if bare {
             if let Some(member) = self.pascal_with_member(&r.reference_name.to_lowercase(), r)? {

@@ -1150,6 +1150,8 @@ if super::lang_scope::is_dart_member_read(r) {
         if self.python_receiver_uncertain(r)? { return Ok(ResolveOutcome::unresolved()); }
         if let Some(outcome) = self.resolve_dart_written(r)? { return Ok(outcome); }
         if let Some(outcome) = self.resolve_vb_explicit(r)? { return Ok(outcome); }
+        // An `inherited` call runs an ancestor's method, never a guess by name.
+        if let Some(outcome) = self.match_pascal_inherited_call(r)? { return Ok(outcome); }
         // A Pascal name written without parentheses (#2514) links only to
         // a routine its scope reaches, or through a receiver to a method
         // of the receiver's declared type; data of that name links nothing.

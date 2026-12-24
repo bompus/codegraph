@@ -60,6 +60,11 @@ impl KernelResolver {
         Ok(supers)
     }
 
+    /// The type a helper helps, one its unit sees. None for any other class.
+    pub(super) fn pascal_helped_type(&mut self, cls: &KNode) -> Res<Option<Arc<KNode>>> {
+        helper_head(cls).map_or(Ok(None), |(_, helped)| self.pascal_visible_class_named(&helped, &cls.file_path))
+    }
+
     /// Whether a helper's unit sees all of the types its head names.
     pub(super) fn pascal_helper_whole(&mut self, helper: &KNode) -> Res<bool> {
         let named = helper_head(helper).map_or(0, |(parent, _)| 1 + usize::from(parent.is_some()));
@@ -68,7 +73,7 @@ impl KernelResolver {
 
     /// The class a name means in a file, when the file's unit declares it or a
     /// unit it uses does: not a project namesake of an outside type.
-    fn pascal_visible_class_named(&mut self, name: &str, from_file: &str) -> Res<Option<Arc<KNode>>> {
+    pub(super) fn pascal_visible_class_named(&mut self, name: &str, from_file: &str) -> Res<Option<Arc<KNode>>> {
         let cls = self.pascal_class_named(name, from_file)?;
         let rank = |this: &mut Self, file: &str| this.pascal_unit_rank(file, from_file);
         Ok(match cls {
@@ -100,7 +105,7 @@ impl KernelResolver {
     }
 
     /// The helpers `helper` descends from, itself first.
-    fn pascal_helper_chain(&mut self, helper: Option<Arc<KNode>>) -> Res<Vec<Arc<KNode>>> {
+    pub(super) fn pascal_helper_chain(&mut self, helper: Option<Arc<KNode>>) -> Res<Vec<Arc<KNode>>> {
         let mut chain = Vec::new();
         let mut next = helper;
         while let Some(helper) = next.filter(|h| chain.len() < MAX_HIERARCHY_DEPTH && !chain.iter().any(|c: &Arc<KNode>| c.id == h.id)) {

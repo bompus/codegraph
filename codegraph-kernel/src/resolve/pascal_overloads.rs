@@ -33,7 +33,7 @@ fn past_blanks(code: &[u8], mut at: usize) -> Option<usize> {
 
 /// The parts of the bracketed list that opens at `open`, split at `separator`;
 /// strings are kept, comments are left out. None when the list never closes.
-fn list_parts(text: &str, open: usize, separator: u8) -> Option<Vec<String>> {
+pub(super) fn list_parts(text: &str, open: usize, separator: u8) -> Option<Vec<String>> {
     let code = text.as_bytes();
     let mut parts = vec![String::new()];
     let (mut depth, mut at) = (0usize, open);
