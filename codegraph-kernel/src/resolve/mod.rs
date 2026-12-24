@@ -407,6 +407,14 @@ enum McShape {
 // Tiny LRU for file contents (queries.fileCache equivalent).
 // ---------------------------------------------------------------------------
 
+type TextRange = (usize, usize);
+/// A node of the tree of a file's whole text, the same in each parse of it: its
+/// kind, start and end. (A Rust macro's arguments have a tree of their own.)
+type NodeSpan = (u16, usize, usize);
+fn node_span(node: tree_sitter::Node<'_>) -> NodeSpan {
+    (node.kind_id(), node.start_byte(), node.end_byte())
+}
+
 /// The nodes hidden from a reference: class expressions' members, mocks.
 type NodeView = (bool, bool);
 type LineTypeKey = (String, i64, bool, NodeView);
@@ -444,6 +452,15 @@ pub(super) struct SourceFile {
     js_braces: OnceCell<object_literal::BraceScopes>,
     /// The names a JS file hangs on the global object, `window.btoa = …`.
     js_global_assignments: OnceCell<HashSet<String>>,
+    /// The `using`s of a C# scope.
+    csharp_directives: RefCell<HashMap<NodeSpan, Rc<language_type_scope::CsharpDirectives>>>,
+    /// By name and scope, `scala_closed_binder`'s answer, and by name and node, the
+    /// first text in it that binds the name.
+    scala_closed_binders: RefCell<HashMap<(String, NodeSpan), Option<i64>>>,
+    scala_binders: RefCell<HashMap<(String, NodeSpan), Option<TextRange>>>,
+    /// The `use`s written straight inside a Rust node, and where its `let`s start.
+    rust_node_uses: RefCell<HashMap<NodeSpan, Rc<rust_modules::rust_paths::NodeUses>>>,
+    rust_node_lets: RefCell<HashMap<NodeSpan, Rc<[usize]>>>,
     /// `lines_containing` memo, by needle.
     needle_lines: RefCell<HashMap<String, Rc<[u32]>>>,
 }
@@ -472,6 +489,11 @@ impl SourceFile {
             line_units: OnceCell::new(),
             js_braces: OnceCell::new(),
             js_global_assignments: OnceCell::new(),
+            csharp_directives: RefCell::default(),
+            scala_closed_binders: RefCell::default(),
+            scala_binders: RefCell::default(),
+            rust_node_uses: RefCell::default(),
+            rust_node_lets: RefCell::default(),
             needle_lines: RefCell::new(HashMap::new()),
         }
     }
@@ -1533,6 +1555,14 @@ impl KernelResolver {
         let b = crate::textutil::is_generated_file(path);
         self.gen_path_memo.insert(path.to_string(), b);
         b
+    }
+
+    /// How many of `nodes` are in generated files. A file's nodes follow each other.
+    fn generated_count(&mut self, nodes: &[Arc<KNode>]) -> usize {
+        nodes.chunk_by(|a, b| a.file_path == b.file_path)
+            .filter(|run| self.is_gen_path(&run[0].file_path))
+            .map(<[_]>::len)
+            .sum()
     }
 
     /// `SELECT generated FROM files WHERE path = ?` — the join's fallback

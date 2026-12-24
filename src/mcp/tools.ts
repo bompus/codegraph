@@ -4238,6 +4238,7 @@ export class ToolHandler {
     const results = cg.searchNodes(query, {
       limit,
       kinds: kind ? [kind as NodeKind] : undefined,
+      listedMembers: true,
     });
 
     if (results.length === 0) {
