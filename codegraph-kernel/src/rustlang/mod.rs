@@ -1035,6 +1035,11 @@ impl<'t> Walker<'t> {
         {
             return None;
         }
+        self.variant_owner(node)
+    }
+
+    /// The enum an enum variant's path names, and where: `Mode` in `m::Mode::A`.
+    fn variant_owner<'n>(&self, node: Node<'n>) -> Option<(String, Node<'n>)> {
         let member = node.child_by_field_name("name")?;
         let mut recv = node.child_by_field_name("path");
         if let Some(r) = recv {
