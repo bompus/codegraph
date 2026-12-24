@@ -240,13 +240,20 @@ impl KernelResolver {
     /// for a name some function imports as `global`. A call runs the import.
     pub(super) fn python_import_behind_none(&mut self, binding: &KBinding, r: &ResolveRefIn) -> Res<Option<KBinding>> {
         let Some(file) = self.read_file(&r.file_path) else { return Ok(None) };
+        // Asked for every call of a name the file binds, so what most lack is looked for first.
+        if !file.line((binding.line - 1).max(0) as usize).is_some_and(|line| line.contains("None")) {
+            return Ok(None);
+        }
+        let rows = self.bindings(&r.file_path)?;
+        if !rows.iter().any(|b| b.name == binding.name && b.kind == "import") {
+            return Ok(None);
+        }
         // (`name = None` anywhere on its line: `except ImportError: name = None`, `other = name = None`.)
         let none = Self::cached_regex(&format!(r"(?:^|[;:=])\s*{}\s*(?::[^=;]*)?=\s*(?:[A-Za-z_]\w*\s*=\s*)*(?:None|\(\s*None\s*\))\s*(?:;|$)", regex::escape(&binding.name)))?;
         let placeholder = file.python_file().stmt((binding.line - 1).max(0) as usize).is_some_and(|(_, code)| none.is_match(code));
         if !placeholder {
             return Ok(None);
         }
-        let rows = self.bindings(&r.file_path)?;
         for row in rows.iter().filter(|b| b.name == binding.name && b.kind == "import") {
             let same_scope = row.scope_start == binding.scope_start && row.scope_end == binding.scope_end;
             if same_scope || (!self.python_function_scope(binding, &r.file_path) && self.python_declares_global(row, &r.file_path)) {
