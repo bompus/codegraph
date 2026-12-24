@@ -1313,7 +1313,7 @@ export function jsModuleFile(ref: UnresolvedRef, context: ResolutionContext): st
  * module declares. A Python reference is {@link pythonImportBindingTail}'s,
  * by its whole name only.
  */
-export function importBindingTail(ref: UnresolvedRef, context: ResolutionContext, typeHead?: string): string | undefined {
+export function importBindingTail(ref: UnresolvedRef, context: ResolutionContext, typeHead?: string, typeFile?: string): string | undefined {
   if (ref.language === 'python') return pythonImportBindingTail(ref, context);
   if (!ESM_IMPORT_LANGUAGES.has(ref.language)) return undefined;
   // An import's dotted name is a path, not a member.
@@ -1321,6 +1321,9 @@ export function importBindingTail(ref: UnresolvedRef, context: ResolutionContext
   const name = receiver ?? ref.referenceName;
   if (!receiver && !IDENTIFIER.test(name)) return undefined;
   const mappings = context.getImportMappings(ref.filePath, ref.language);
+  // A receiver typed by another file's signature waits for that file, whose
+  // edit may give it a project type.
+  if (typeFile && receiver) return moduleTail(typeFile) || undefined;
   const binding = mappings.find((m) => m.localName === name) ??
     (receiver && ref.referenceKind === 'calls' ? localTypeBinding(typeHead, mappings) : undefined);
   if (!binding) return undefined;

@@ -688,6 +688,7 @@ mod store;
 mod esm_scope;
 mod call_shape;
 mod kotlin_calls;
+mod ts_flow;
 mod declared_member;
 mod declarations_upstream;
 mod live_conn;
@@ -900,6 +901,12 @@ pub struct KernelResolver {
     pkg_folder_memo: HashMap<String, String>,
     /// tsAliasedType, by (file, type name).
     ts_aliased_memo: HashMap<(String, String), Option<Arc<KNode>>>,
+    /// Declarations, assignments and type guards of the TS/JS files read last.
+    ts_flow_files: Lru<Rc<ts_flow::FlowFile>>,
+    /// What a binding with no type of its own holds, by file and offset.
+    ts_flow_reads: HashMap<(String, usize), Option<ts_flow::TsRead>>,
+    /// The other files the last reference's receiver type was read from.
+    ts_type_from: Vec<String>,
     /// The members a JS file assigns to an object itself (`X.prototype.m = …`).
     js_assigned_members: HashMap<String, Rc<HashSet<String>>>,
     /// lexicalScopeOf, by candidate id: the scoping function body's lines.
@@ -1223,6 +1230,9 @@ impl KernelResolver {
             pkg_manifest_memo: HashMap::new(),
             pkg_folder_memo: HashMap::new(),
             ts_aliased_memo: HashMap::new(),
+            ts_flow_files: Lru::new(32),
+            ts_flow_reads: HashMap::new(),
+            ts_type_from: Vec::new(),
             js_assigned_members: HashMap::new(),
             lexical_scope_memo: HashMap::new(),
             js_decl_scope_memo: HashMap::new(),
@@ -1472,10 +1482,14 @@ impl KernelResolver {
         let mut out = Vec::with_capacity(refs.len());
         for r in refs {
             let t0 = PROF_ON.then(std::time::Instant::now);
+            self.ts_type_from.clear();
             let mut o = match per_ref(&r, ResolveOutcome::unresolved(), || self.resolve_ref(&r)) {
                 Ok(o) => o,
                 Err(Halt::Napi(e)) => return Err(e),
             };
+            if !self.ts_type_from.is_empty() && o.type_from.is_none() {
+                o.type_from = Some(std::mem::take(&mut self.ts_type_from));
+            }
             if o.status == "unresolved" {
                 o.type_head = match per_ref(&r, None, || self.local_type_head(&r)) {
                     Ok(head) => head,

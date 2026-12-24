@@ -2303,7 +2303,7 @@ export class ReferenceResolver {
     const scoped = gateRustScope(gateTypeParameter(settled, ref, this.context), ref, this.context);
     const result = gateSuperSelfCall(scoped, ref, this.context);
     if (result && outcome.typeFrom?.length) result.metadata = { ...result.metadata, typeFrom: outcome.typeFrom };
-    if (!result) ref.nameTail = importBindingTail(ref, this.context, outcome.typeHead);
+    if (!result) ref.nameTail = importBindingTail(ref, this.context, outcome.typeHead, outcome.typeFrom?.[0]);
     return { ref, result };
   }
 

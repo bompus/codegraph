@@ -457,6 +457,15 @@ if super::lang_scope::is_dart_member_read(r) {
 
         // A rust `inner().method` chain types the inner call's return before
         // the bound-receiver claim can bind the whole text to its first link.
+        // A receiver whose type only another declaration says.
+        if let Some(found) = self.ts_flow_receiver_call(r)? {
+            let gated = self.gate_language(found, r);
+            let Some(found) = gated else { return Ok(self.refused()) };
+            return match self.gate_target_kind(found, r)? {
+                Some(found) => self.finish(r, found, None, true),
+                None => Ok(self.refused()),
+            };
+        }
 // matchBoundReceiverCall — claimed refs are terminal either way.
         let namespace_chain = is_unresolved_js_member_call(r)
             && self.import_mappings(&r.file_path)?.iter().any(|m| m.is_namespace

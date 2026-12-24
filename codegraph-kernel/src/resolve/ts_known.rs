@@ -116,7 +116,7 @@ impl KernelResolver {
     /// as written (`Disposable`, `lsp.Emitter`): what it extends (an interface
     /// may extend several), then what it implements. None when the head
     /// extends something that isn't a name, like a mixin call.
-    fn ts_head_supertypes(&mut self, cls: &KNode) -> Option<Vec<String>> {
+    pub(super) fn ts_head_supertypes(&mut self, cls: &KNode) -> Option<Vec<String>> {
         let source = self.read_file(&cls.file_path)?;
         // Multiline interface heads can exceed the shared class-head scan's
         // eight-line budget; bound this read by the declaration's own extent.
@@ -171,7 +171,7 @@ impl KernelResolver {
 
     /// ts_named_type for a name written in `file`, which `from_id` (a node
     /// there, or empty) is not itself.
-    fn ts_named_type_in(&mut self, written: &str, file: &str, language: &str, from_id: &str, at: &ResolveRefIn) -> Res<TsNamedType> {
+    pub(super) fn ts_named_type_in(&mut self, written: &str, file: &str, language: &str, from_id: &str, at: &ResolveRefIn) -> Res<TsNamedType> {
         let head = written.split('.').next().unwrap_or("");
         let mapping = self.import_mappings(file)?.iter().find(|i| i.local_name == head).cloned();
         // A name the file declares is looked up past `from_id` itself.
@@ -292,7 +292,7 @@ impl KernelResolver {
     /// is a package's class, so a missing method has no project declaration;
     /// a supertype that can't be found, or a property of that name (a
     /// function-typed field), leaves the answer incomplete.
-    fn ts_method_up_chain(&mut self, cls: &Arc<KNode>, name: &str, at: &ResolveRefIn, depth: usize) -> Res<(Option<Arc<KNode>>, bool)> {
+    pub(super) fn ts_method_up_chain(&mut self, cls: &Arc<KNode>, name: &str, at: &ResolveRefIn, depth: usize) -> Res<(Option<Arc<KNode>>, bool)> {
         let members: Vec<Arc<KNode>> = self
             .nodes_in_file(&cls.file_path)?
             .iter()
@@ -304,9 +304,11 @@ impl KernelResolver {
             })
             .cloned()
             .collect();
-        if let Some(own) = members.iter().find(|n| n.kind == "method") {
+        // An instance never calls a static method while a supertype has one of its own.
+        if let Some(own) = members.iter().find(|n| n.kind == "method" && !n.is_static) {
             return Ok((Some(own.clone()), true));
         }
+        let on_class = members.iter().find(|n| n.kind == "method").cloned();
         if let Some(scan) = self.ts_scope_scan(&cls.file_path) {
             if let Some(block) = scan.blocks.iter().find(|b| b.ambient && b.contains(cls.start_line, cls.start_column)) {
                 let module = block.name.clone();
@@ -321,9 +323,9 @@ impl KernelResolver {
         // A property of that name is what the call calls, but no method to
         // link, so the answer is left to the lookups that follow.
         if members.iter().any(|n| matches!(n.kind.as_str(), "property" | "field")) || depth >= TS_BASE_WALK_DEPTH {
-            return Ok((None, false));
+            return Ok((on_class, false));
         }
-        let Some(supers) = self.ts_head_supertypes(cls) else { return Ok((None, false)) };
+        let Some(supers) = self.ts_head_supertypes(cls) else { return Ok((on_class, false)) };
         let mut complete = true;
         for written in supers {
             match self.ts_named_type(&written, cls, at)? {
@@ -339,7 +341,7 @@ impl KernelResolver {
                 }
             }
         }
-        Ok((None, complete))
+        Ok((on_class, complete))
     }
 
     /// tsKnownTypeCall: a TS/JS member call on a value of the class or

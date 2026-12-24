@@ -573,6 +573,9 @@ impl KernelResolver {
                 if local.is_empty() { fns } else { local }
             }
         };
+        if m.get(3).is_none() && candidates.iter().any(|n| self.is_overloaded_function(n, site)) {
+            return Ok(None);
+        }
         // Copies of one declaration (vendored trees) count as one when they
         // agree on the annotation.
         let mut anns = candidates
