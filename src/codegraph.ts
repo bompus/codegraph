@@ -390,7 +390,7 @@ export class CodeGraph {
     // Open the live file FIRST — if that throws (e.g. mid-recreate), the old
     // handle stays in place and the caller retries on the next query, rather
     // than leaving this instance with no connection at all.
-    const fresh = DatabaseConnection.open(dbPath, { readOnly: this.db.readOnly });
+    const fresh = DatabaseConnection.open(dbPath, { readOnly: this.db.readOnly, compactConnection: this.db.compactConnection });
     const stale = this.db;
     this.db = fresh;
     this.queries = new QueryBuilder(fresh.getDb());
