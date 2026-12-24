@@ -27,7 +27,7 @@ import { SynthSkips, SYNTH_SKIPS_VERSION, skipped, recordSkip } from './synth-sk
 import type { NodeScanFilter, QueryBuilder } from '../db/queries';
 import type { ResolutionContext } from './types';
 import { isGeneratedFile } from '../extraction/generated-detection';
-import { stripCommentsForRegex, withStripMemo } from './strip-comments';
+import { blankNonCode, stripCommentsForRegex, withStripMemo } from './strip-comments';
 import { escapeRegExp } from '../utils';
 import { cFnPointerDispatchEdges } from './c-fnptr-synthesizer';
 import { goFuncFieldEdges } from './go-func-field-synthesizer';
@@ -4819,6 +4819,7 @@ const VUEX_FANOUT_CAP = 120;
 // file a store file default-imports as its actions, mutations or getters is a
 // store file too, holding that collection.
 const VUEX_COLLECTION_IMPORT = /\bimport\s+(?:actions|mutations|getters)\s+from\b/;
+const VUEX_COLLECTION_OBJECT = /(?<![\w$.])(actions|mutations|getters)\s*:\s*\{/g;
 const VUEX_COLLECTION_NAMES: ReadonlySet<string> = new Set(['actions', 'mutations', 'getters']);
 
 /** A path segment (dir or filename stem) equals `seg` — `…/modules/user.js` has
@@ -4866,12 +4867,34 @@ async function vuexDispatchEdges(ctx: ResolutionContext, onYield: MaybeYield): P
     return collectionFiles.get(file);
   };
   const isStoreFile = (file: string): boolean => hasStoreSignals(file) || collectionOf(file) !== undefined;
+  // Where a store written as one object, `export default { mutations: {…},
+  // actions: {…} }`, has each collection, by offset. Its functions carry no owner.
+  const spanCache = new Map<string, { lineStarts: number[]; spans: Array<{ name: string; start: number; end: number }> }>();
+  const collectionAround = (n: Node): string | undefined => {
+    let read = spanCache.get(n.filePath);
+    if (!read) {
+      const code = blankNonCode(ctx.readFile(n.filePath) ?? '');
+      const spans: Array<{ name: string; start: number; end: number }> = [];
+      for (const m of code.matchAll(VUEX_COLLECTION_OBJECT)) {
+        const start = m.index + m[0].length - 1;
+        const body = braceBody(code, start);
+        if (body !== null) spans.push({ name: m[1]!, start, end: start + body.length + 1 });
+      }
+      const lineStarts = [0];
+      for (let i = code.indexOf('\n'); i !== -1; i = code.indexOf('\n', i + 1)) lineStarts.push(i + 1);
+      spanCache.set(n.filePath, (read = { lineStarts, spans }));
+    }
+    const at = (read.lineStarts[n.startLine - 1] ?? 0) + n.startColumn;
+    // (The innermost starts last: a nested module's `actions` over what holds the module.)
+    return read.spans.filter((s) => s.start < at && at < s.end).pop()?.name;
+  };
   // The collection a function is known to be in: its owner's name (`const
-  // mutations = { … }` holds `mutations::SET_TOKEN`), else its file's.
+  // mutations = { … }` holds `mutations::SET_TOKEN`), else the object it is
+  // written in, else its file's.
   const collectionHolding = (n: Node): string | undefined => {
     const cut = n.qualifiedName.lastIndexOf('::');
     const owner = cut < 0 ? '' : n.qualifiedName.slice(0, cut);
-    return VUEX_COLLECTION_NAMES.has(owner) ? owner : collectionOf(n.filePath);
+    return VUEX_COLLECTION_NAMES.has(owner) ? owner : collectionAround(n) ?? collectionOf(n.filePath);
   };
 
   const resolve = (verb: string, key: string, dispatchFile: string): Node | null => {
