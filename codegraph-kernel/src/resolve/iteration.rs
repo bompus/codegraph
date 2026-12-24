@@ -87,6 +87,28 @@ pub(super) fn named_children<'t>(node: TsNode<'t>) -> Vec<TsNode<'t>> {
     node.named_children(&mut cursor).collect()
 }
 
+/// A node's named children that have text on a row, found without going through those before it.
+pub(super) fn children_on_row<'t>(node: TsNode<'t>, row: usize) -> Vec<TsNode<'t>> {
+    let mut cursor = node.walk();
+    let mut out = Vec::new();
+    if cursor.goto_first_child_for_point(tree_sitter::Point::new(row, 0)).is_none() && !cursor.goto_first_child() {
+        return out;
+    }
+    loop {
+        let child = cursor.node();
+        if child.start_position().row > row {
+            break;
+        }
+        if child.is_named() && child.end_position().row >= row {
+            out.push(child);
+        }
+        if !cursor.goto_next_sibling() {
+            break;
+        }
+    }
+    out
+}
+
 /// descendantsOfType (tree.ts): preorder, the node itself included.
 fn descendants_of_type<'t>(node: TsNode<'t>, kind: &str, out: &mut Vec<TsNode<'t>>) {
     if node.kind() == kind {
