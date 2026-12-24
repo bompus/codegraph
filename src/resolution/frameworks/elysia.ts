@@ -127,6 +127,8 @@ interface ElysiaFile {
   mounts: MountSite[];
   /** The module's top-level bindings, `default` for an anonymous default export. */
   owners: Set<string>;
+  /** A top-level name for another one's instance: `const routes = users`, `const app = createApp()`. */
+  aliases: Map<string, string>;
   /** Exported name → the binding it exports (`export default app`, `export { a as b }`). */
   exports: Map<string, string>;
   /** A binding that holds a lazily imported module's export: the module, and the export (`default` unless named). */
@@ -204,7 +206,9 @@ function constructorPrefix(safe: string, open: number, structure: string): strin
   if (objectAt < 0) return '';
   if (inner[objectAt] !== '{') return null;
   const key = /(?<![\w$.])prefix\s*(?::\s*|(?=[,}]))|\.\.\.|(?<=[{,]\s*)\[/g;
+  let prefix = '';
   let m: RegExpExecArray | null;
+  // Every entry counts: a spread after the prefix can hold another.
   while ((m = key.exec(inner)) !== null) {
     let depth = 0;
     for (let k = objectAt; k < m.index; k++) {
@@ -216,9 +220,11 @@ function constructorPrefix(safe: string, open: number, structure: string): strin
     if (!m[0].endsWith(':') && !/:\s*$/.test(m[0])) return null;
     const valueAt = m.index + m[0].length;
     const value = /^(['"`])[^'"`]*\1(?=\s*[,}])/.exec(inner.slice(valueAt));
-    return value ? literalArg(safe, open + 1 + valueAt, value[0]) : null;
+    const literal = value ? literalArg(safe, open + 1 + valueAt, value[0]) : null;
+    if (literal === null) return null;
+    prefix = literal;
   }
-  return '';
+  return prefix;
 }
 
 /** The binding a `new Elysia(…)` at `at` initializes: `const app = new Elysia()`. */
@@ -253,6 +259,12 @@ function topLevelOwners(search: string): { at: number[]; names: string[] } {
   return { at, names };
 }
 
+/** `const routes = users` and `const app = createApp()` at the top of a module: name → the name it holds. */
+function aliasesOf(search: string): Map<string, string> {
+  const alias = /^(?:export[ \t]+)?(?:const|let|var)[ \t]+([A-Za-z_$][\w$]*)[ \t]*(?::[^=;\n]*)?=[ \t]*(?:await[ \t]+)?([A-Za-z_$][\w$]*)[ \t]*(?:\([^()\n]*\))?[ \t]*;?[ \t]*$/gm;
+  return new Map([...search.matchAll(alias)].filter((m) => !KEYWORDS.has(m[2]!)).map((m) => [m[1]!, m[2]!]));
+}
+
 /** Exported name → binding, for the forms that name a binding other than their own name. */
 function exportsOf(search: string): Map<string, string> {
   const out = new Map<string, string>();
@@ -282,7 +294,7 @@ function walkElysia(safe: string): ElysiaFile {
   const search = blankStringContents(safe);
   const lineAt = makeLineAt(safe, 1);
   const top = topLevelOwners(search);
-  const file: ElysiaFile = { routes: [], mounts: [], owners: new Set(top.names), exports: exportsOf(search), lazyImports: new Map() };
+  const file: ElysiaFile = { routes: [], mounts: [], owners: new Set(top.names), aliases: aliasesOf(search), exports: exportsOf(search), lazyImports: new Map() };
   LAZY_BINDING.lastIndex = 0;
   for (let m = LAZY_BINDING.exec(safe); m !== null; m = LAZY_BINDING.exec(safe)) {
     // The `import(` must be code, not text in a string.
@@ -635,12 +647,12 @@ function routeRefs(safe: string, code: string, lineOf: (at: number) => number, s
 }
 
 /** The instance a `.use()` argument names, keyed by file and binding; null when it is no project instance. */
-function mountedInstance(target: string, file: string, walks: ReadonlyMap<string, ElysiaFile>, context: ResolutionContext): string | null {
+function mountedInstance(target: string, file: string, walks: ReadonlyMap<string, ElysiaFile>, context: ResolutionContext, depth = 0): string | null {
   const language = languageOf(file);
   const lazy = /^(?:await\s+)?import\s*\(\s*(['"`])([^'"`]+)\1\s*\)$/.exec(target);
   if (lazy) {
     const resolved = resolveImportPath(lazy[2]!, file, language, context);
-    return resolved ? exportedInstance(resolved, 'default', walks, context, 0) : null;
+    return resolved ? exportedInstance(resolved, 'default', walks, context, depth) : null;
   }
   const ref = /^([A-Za-z_$][\w$]*)(?:\s*\.\s*([A-Za-z_$][\w$]*))?\s*(?:\([\s\S]*\))?$/.exec(target);
   if (!ref) return null;
@@ -655,15 +667,21 @@ function mountedInstance(target: string, file: string, walks: ReadonlyMap<string
       : member !== undefined && member !== 'default'
         ? undefined
         : mapping.isDefault ? 'default' : mapping.exportedName;
-    return name ? exportedInstance(resolved, name, walks, context, 0) : null;
+    return name ? exportedInstance(resolved, name, walks, context, depth) : null;
   }
   const lazyImport = walks.get(file)?.lazyImports.get(head);
   if (lazyImport) {
     const resolved = resolveImportPath(lazyImport.specifier, file, language, context);
-    return resolved ? exportedInstance(resolved, member ?? lazyImport.member, walks, context, 0) : null;
+    return resolved ? exportedInstance(resolved, member ?? lazyImport.member, walks, context, depth) : null;
   }
   if (member !== undefined && member !== 'default') return null;
-  return walks.get(file)?.owners.has(head) ? instanceKey(file, head) : null;
+  return walks.get(file)?.owners.has(head) ? ownInstance(file, head, walks, context, depth) : null;
+}
+
+/** The instance `name`, a top-level binding of `file`, holds: its own, or that of the name it is another name for. */
+function ownInstance(file: string, name: string, walks: ReadonlyMap<string, ElysiaFile>, context: ResolutionContext, depth: number): string | null {
+  const held = walks.get(file)?.aliases.get(name);
+  return held === undefined || depth >= 8 ? instanceKey(file, name) : mountedInstance(held, file, walks, context, depth + 1);
 }
 
 /** The binding `file` exports as `name`, following the barrels that pass it on. */
@@ -671,7 +689,7 @@ function exportedInstance(file: string, name: string, walks: ReadonlyMap<string,
   const walk = walks.get(file);
   if (walk) {
     const owner = walk.exports.get(name) ?? name;
-    if (walk.owners.has(owner)) return instanceKey(file, owner);
+    if (walk.owners.has(owner)) return ownInstance(file, owner, walks, context, depth);
   }
   if (depth >= 8) return null;
   const language = languageOf(file);

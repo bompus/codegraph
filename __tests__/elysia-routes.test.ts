@@ -209,7 +209,7 @@ const doc = \`new Elysia().get('/in-a-string', h)\`
   // path under a prefix that can't be read is not known, so it has no route.
   it('has no route under a prefix that is not a literal', () => {
     const one = (head: string): string[] => names(`import { Elysia } from 'elysia'\n${head}\n`);
-    for (const options of ['{ prefix: WEBROOT }', '{ prefix }', '{ prefix: `/${v}` }', "{ prefix: '/a' + b }", '{ ...config }', '{ [key]: 1 }', 'config']) {
+    for (const options of ['{ prefix: WEBROOT }', '{ prefix }', '{ prefix: `/${v}` }', "{ prefix: '/a' + b }", '{ ...config }', "{ prefix: '/v1', ...config }", "{ prefix: '/v1', [key]: 1 }", '{ [key]: 1 }', 'config']) {
       expect(one(`new Elysia(${options}).get('/kept', h).group('/g', (app) => app.get('/x', h))`), options).toEqual([]);
     }
     expect(one("new Elysia().group(prefix, (app) => app.get('/x', h)).get('/after', h)")).toEqual(['GET /after']);
@@ -292,6 +292,24 @@ export const users = new Elysia({ prefix: '/users' })
   .get('/:id', ({ params }) => UserService.findById(params.id))
   .post('/', createUser)
 `;
+
+  it('knows a plugin by another name for it, or by the call that makes it', async () => {
+    const cg = await CodeGraph.init(project({
+      'src/service.ts': SERVICE,
+      'src/users.ts': `${USERS}export const routes = users\n`,
+      'src/made.ts': "import { Elysia } from 'elysia'\nconst create = () => new Elysia({ prefix: '/made' }).get('/:id', h)\nexport const made = create()\n",
+      // Two names that hold each other end at nothing.
+      'src/loop.ts': "import { Elysia } from 'elysia'\nexport const a = b\nexport const b = a\nexport const own = new Elysia().get('/own', h)\n",
+      'src/index.ts':
+        "import { Elysia } from 'elysia'\nimport { routes } from './users'\nimport { made } from './made'\nimport { a } from './loop'\n" +
+        "const again = routes\nexport const app = new Elysia({ prefix: '/api' }).use(again).use(made).use(a)\n",
+    }), { index: true });
+    try {
+      expect(cg.getNodesByKind('route').map((n) => n.name).sort()).toEqual(['GET /api/made/:id', 'GET /api/users/:id', 'GET /own', 'POST /api/users']);
+    } finally {
+      cg.close();
+    }
+  });
 
   it('puts a plugin under the prefix of the .use() that mounts it, and links the handlers', async () => {
     const dir = project({
