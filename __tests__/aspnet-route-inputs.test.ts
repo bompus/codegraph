@@ -115,4 +115,29 @@ describe('a controller whose base class is in another file', () => {
     });
     expect(names()).toEqual(['GET /two/A/x', 'GET /two/B/x']);
   });
+
+  it.each([['A', 'Z'], ['Z', 'A']])('gives a controller the same route whichever file is read first (%s derives from Y, %s from X)', async (fromY, fromX) => {
+    // Two pairs of namesakes that name each other as bases.
+    await index({
+      'X1.cs': 'namespace N1;\npublic class X : Y { }\n',
+      'X2.cs': 'namespace N2;\n[Route("[area]/t")]\npublic class X { }\n',
+      'Y1.cs': 'namespace N1;\npublic class Y : X { }\n',
+      'Y2.cs': 'namespace N2;\n[Area("A")]\npublic class Y { }\n',
+      [`${fromY}Controller.cs`]: `public class ${fromY}Controller : Y { [HttpGet("y")] public IActionResult Get() => Ok(); }\n`,
+      [`${fromX}Controller.cs`]: `public class ${fromX}Controller : X { [HttpGet("x")] public IActionResult Get() => Ok(); }\n`,
+    });
+    expect(names()).toEqual(['GET /A/t/x', 'GET /A/t/y']);
+  });
+
+  it('reads an area and a template from the two halves of a partial base', async () => {
+    await index({
+      'Base.Area.cs': '[Area("Admin")]\npublic partial class ApiBase : ControllerBase { }\n',
+      'Base.Area2.cs': '[Route("[area]/[controller]")]\npublic partial class ApiBase { }\n',
+      'Base2.A.cs': '[Route("[area]/[controller]")]\npublic partial class OtherBase : ControllerBase { }\n',
+      'Base2.B.cs': '[Area("Shop")]\npublic partial class OtherBase { }\n',
+      'AController.cs': 'public class AController : ApiBase { [HttpGet] public IActionResult Get() => Ok(); }\n',
+      'BController.cs': 'public class BController : OtherBase { [HttpGet] public IActionResult Get() => Ok(); }\n',
+    });
+    expect(names()).toEqual(['GET /Admin/A', 'GET /Shop/B']);
+  });
 });

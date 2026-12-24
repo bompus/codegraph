@@ -335,6 +335,7 @@ const INHERITED_ROUTE = '::aspnet-base:';
  */
 function inheritedControllerRoutes(context: ResolutionContext): Node[] {
   const updates: Node[] = [];
+  const declarations = inheritedDeclarations(context);
   const bases = new Map<string, InheritedBase>();
   for (const route of context.getNodesByKind('route')) {
     if (route.language !== 'csharp') continue;
@@ -346,7 +347,8 @@ function inheritedControllerRoutes(context: ResolutionContext): Node[] {
     } catch {
       continue;
     }
-    const base = inheritedBase(made.base, context, bases);
+    const base = bases.get(made.base) ?? inheritedBase(made.base, declarations);
+    bases.set(made.base, base);
     const name = `${made.method} ${aspnetRoutePath(base.template, made.template, made.controller, made.action, made.area ?? base.area)}`;
     if (name !== route.name) updates.push({ ...route, name });
   }
@@ -358,32 +360,47 @@ interface InheritedBase {
   area: string | null;
 }
 
+interface InheritedDeclaration extends InheritedBase {
+  next: string | null;
+}
+
 /**
- * The first `[Route]` template and the `[Area]` the C# class `name` passes to
- * its subclasses: its own, or its nearest base's. A class already being read
- * (`walking`) ends the walk, since names that repeat can lead back to it; what
- * such a walk found is kept in `memo` only for the class it started from.
+ * The first `[Route]` template and the first `[Area]` the C# class `name`
+ * passes to its subclasses: its own, or its nearest base's. Each class is read
+ * once in a walk, since names that repeat can lead back to it, and a walk is
+ * kept only for the class it starts from, so no controller's route depends on
+ * which was read before it.
  */
-function inheritedBase(name: string, context: ResolutionContext, memo: Map<string, InheritedBase>, walking = new Set<string>()): InheritedBase & { cut: boolean } {
-  const hit = memo.get(name);
-  if (hit) return { ...hit, cut: false };
-  if (walking.has(name)) return { template: null, area: null, cut: true };
-  walking.add(name);
-  const found = { template: null as string | null, area: null as string | null, cut: false };
-  for (const decl of context.getNodesByName(name)) {
-    if (decl.language !== 'csharp' || decl.kind !== 'class') continue;
-    const content = context.readFile(decl.filePath);
-    const declared = content ? aspnetDeclaredTemplates(stripCommentsForRegex(content, 'csharp'), name) : null;
-    if (!declared) continue;
-    const above = declared.next ? inheritedBase(declared.next, context, memo, walking) : null;
-    found.template ??= declared.templates[0] ?? above?.template ?? null;
-    found.area ??= declared.area ?? above?.area ?? null;
-    found.cut ||= above?.cut ?? false;
-    if (found.template !== null) break;
+function inheritedBase(name: string, declarations: (name: string) => InheritedDeclaration[]): InheritedBase {
+  const found: InheritedBase = { template: null, area: null };
+  const seen = new Set([name]);
+  const ahead = [...declarations(name)].reverse();
+  while (ahead.length > 0 && (found.template === null || found.area === null)) {
+    const { template, area, next } = ahead.pop()!;
+    found.template ??= template;
+    found.area ??= area;
+    if (next === null || seen.has(next)) continue;
+    seen.add(next);
+    ahead.push(...[...declarations(next)].reverse());
   }
-  walking.delete(name);
-  if (!found.cut || walking.size === 0) memo.set(name, { template: found.template, area: found.area });
   return found;
+}
+
+/** What each declaration of a C# class passes to its subclasses, read once per class; `next` is its base in another file. */
+function inheritedDeclarations(context: ResolutionContext): (name: string) => InheritedDeclaration[] {
+  const read = new Map<string, InheritedDeclaration[]>();
+  return (name) => {
+    let declared = read.get(name);
+    if (!declared) {
+      declared = context.getNodesByName(name).flatMap((decl) => {
+        const content = decl.language === 'csharp' && decl.kind === 'class' ? context.readFile(decl.filePath) : null;
+        const passed = content ? aspnetDeclaredTemplates(stripCommentsForRegex(content, 'csharp'), name) : null;
+        return passed ? [{ template: passed.templates[0] ?? null, area: passed.area, next: passed.next }] : [];
+      });
+      read.set(name, declared);
+    }
+    return declared;
+  };
 }
 
 /**
