@@ -378,7 +378,7 @@ function escapeRegExp(s: string): string {
  * outside a multiline value; the lines of a value that spans several are
  * folded into the key statement that opened it.
  */
-function scanTomlStatements(content: string): TomlStatement[] {
+export function scanTomlStatements(content: string): TomlStatement[] {
   const statements: TomlStatement[] = [];
   const state: TomlLexState = { multilineString: null, arrayDepth: 0, inlineTableDepth: 0 };
   let table: string[] | null = [];

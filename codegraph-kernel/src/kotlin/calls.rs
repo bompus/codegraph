@@ -183,10 +183,11 @@ impl<'t> Walker<'t> {
     }
 
     /// extractInheritance — delegation_specifier: user_type ?? its
-    /// constructor_invocation's user_type → ONE `extends` ref named by the
-    /// user_type's type_identifiers joined with `.` (`Outer.Inner`, type
-    /// arguments left out), at the first one (interfaces ride extends too;
-    /// `by`-delegation emits NOTHING).
+    /// constructor_invocation's user_type ?? its explicit_delegation's
+    /// user_type (`I by impl`) → ONE `extends` ref named by the user_type's
+    /// type_identifiers joined with `.` (`Outer.Inner`, type arguments left
+    /// out), at the first one (interfaces ride extends too; a function-type
+    /// delegation names no class and emits nothing).
     pub(super) fn extract_inheritance(&mut self, node: Node<'t>, class_row: u32) {
         let extends_kind = crate::buffers::EDGE_EXTENDS;
         for i in 0..node.named_child_count() {
@@ -198,7 +199,10 @@ impl<'t> Walker<'t> {
                 .find(|c| c.kind() == "user_type");
             let ctor_inv = named_kids(child)
                 .find(|c| c.kind() == "constructor_invocation");
-            let target = user_type.or(ctor_inv);
+            let delegated = named_kids(child)
+                .find(|c| c.kind() == "explicit_delegation")
+                .and_then(|d| named_kids(d).find(|c| c.kind() == "user_type"));
+            let target = user_type.or(ctor_inv).or(delegated);
             let Some(target) = target else { continue };
             let type_node: Option<Node> = if target.kind() == "user_type" {
                 Some(target)

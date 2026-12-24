@@ -145,7 +145,14 @@ impl KernelResolver {
         Ok(Some((line_of(start), line_of(end))))
     }
 
-    fn js_arrow_member(&mut self,n: &KNode) -> bool {
+    /// The function or method `n` is declared in the body of.
+    fn js_function_around(&mut self, n: &KNode) -> Res<Option<Arc<KNode>>> {
+        let Some((outer, _)) = n.qualified_name.rsplit_once("::") else { return Ok(None) };
+        Ok(self.nodes_by_qualified_name(outer)?.iter().find(|p| p.file_path == n.file_path
+            && matches!(p.kind.as_str(), "function" | "method") && p.start_line <= n.start_line && p.end_line >= n.end_line).cloned())
+    }
+
+    pub(super) fn js_arrow_member(&mut self,n: &KNode) -> bool {
         self.read_file(&n.file_path).and_then(|src| {
             src.get((n.start_line - 1).max(0) as usize).map(|line| {
                 re!(r"^(?:async\s*)?(?:[(<]|[A-Za-z_$][\w$]*\s*=>)")
@@ -159,6 +166,12 @@ impl KernelResolver {
         if let Some(hit) = self.js_objects.this_callers.get(&caller.id) { return Ok(hit.clone()); }
         let mut current = caller.clone();
         for _ in 0..8 {
+            // An arrow function written in a member's body has the member's `this`.
+            if !literal_owner(&current) && self.js_arrow_member(&current) && self.js_member_owner(&current)?.is_none() {
+                let Some(around) = self.js_function_around(&current)? else { break };
+                current = around;
+                continue;
+            }
             let owner = if literal_owner(&current) { Some(current.clone()) }
                 else if self.js_arrow_member(&current) { self.js_member_owner(&current)? }
                 else { None };

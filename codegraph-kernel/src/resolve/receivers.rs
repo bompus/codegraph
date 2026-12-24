@@ -38,6 +38,12 @@ impl KernelResolver {
             if n.language != language {
                 continue;
             }
+            // A Pascal routine's range is its implementation, and the data it
+            // reads is declared before that (the class's fields, the unit's
+            // variables): only a routine nested in another bounds the scan.
+            if language == "pascal" && (n.kind != "function" || !n.qualified_name.contains("::")) {
+                continue;
+            }
             // A Kotlin object expression's code sees the scope it is written in,
             // as when its overrides were local functions: its members open no
             // scope of their own, the declaration holding the object does.
@@ -263,6 +269,9 @@ impl KernelResolver {
         } else {
             None
         };
+        // (A lambda's untyped parameter says nothing itself: a function's of
+        // the same name nearby is the best there is.)
+        let hidden = if site.language == "kotlin" && !self.kotlin_lambda_binds(&scan_receiver, site)? { self.kotlin_hidden_spans(site)? } else { Vec::new() };
         // Every pattern needs the receiver literal in the line, so only the
         // lines containing it are scanned (highest first, as before).
         let scanned = probe!(site, "il:scan", {
@@ -319,6 +328,9 @@ impl KernelResolver {
                 for &i in candidates[..upto].iter().rev() {
                     if (i as usize) < start_idx {
                         break;
+                    }
+                    if hidden.iter().any(|(from, to)| (*from..=*to).contains(&(i64::from(i) + 1))) {
+                        continue;
                     }
                     let line = &lines[i as usize];
                     if let Some(t) = self.infer_match_line(line, &scan_receiver, pats, preserve, &site.language)? {
@@ -1024,11 +1036,12 @@ impl KernelResolver {
             .collect();
         if let Some(cls) = cls {
             let want = format!("{}::{}", cls, method);
-            let hit = candidates.iter().find(|n| {
-                n.qualified_name == want
-                    || n.qualified_name.ends_with(&format!("::{}", want))
-                    || want.ends_with(&format!("::{}", n.qualified_name))
-            });
+            // The class's own member first: `want` also ends with the bare name of
+            // any free function called that.
+            let hit = candidates
+                .iter()
+                .find(|n| n.qualified_name == want || n.qualified_name.ends_with(&format!("::{}", want)))
+                .or_else(|| candidates.iter().find(|n| want.ends_with(&format!("::{}", n.qualified_name))));
             return Ok(hit.and_then(|n| n.return_type.clone()));
         }
         // A bare Go call names a function of the caller's own package.

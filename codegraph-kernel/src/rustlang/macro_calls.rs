@@ -179,6 +179,8 @@ pub fn refs(w: &Walker, tree: &Tree) -> Vec<MacroRef> {
             out.push(MacroRef { macro_start, start, name, kind: crate::buffers::EDGE_REFERENCES });
         }
     }
+    // These names are held before the arena sees one, so they count against its budget here.
+    let mut room = crate::stack::arena_limit();
     let mut pending = vec![(calls.root_node(), None)];
     while let Some((node, parent)) = pending.pop() {
         let Some((macro_start, args)) = within(node.start_byte(), node.end_byte()) else { continue };
@@ -192,6 +194,11 @@ pub fn refs(w: &Walker, tree: &Tree) -> Vec<MacroRef> {
                 if built { w.variant_owner(node) } else { w.static_member(node, parent) }.map(|(name, at)| (name, crate::buffers::EDGE_REFERENCES, at))
             };
             if let Some((name, kind, at)) = found {
+                if name.len() > room {
+                    crate::stack::pass_arena_budget();
+                    return Vec::new();
+                }
+                room -= name.len();
                 out.push(MacroRef { macro_start: *macro_start, start: at.start_byte(), name, kind });
             }
         }

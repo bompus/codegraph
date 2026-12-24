@@ -702,6 +702,14 @@ impl KernelResolver {
         Ok(in_hand.then(|| KCand { node: method.clone(), confidence: 0.7, resolved_by: "instance-method" }))
     }
 
+    /// A method a JS constructor function owns (`Ctor.prototype.m = function ()
+    /// {…}`, `Ctor.m = …`): its owner is a function declared in its file.
+    fn is_constructor_function_method(&mut self, method: &KNode) -> Res<bool> {
+        let Some((owner, _)) = method.qualified_name.rsplit_once("::") else { return Ok(false) };
+        Ok(method.kind == "method"
+            && self.nodes_by_qualified_name(owner)?.iter().any(|n| n.kind == "function" && n.file_path == method.file_path))
+    }
+
     /// Whether a JS file gives an object a function member of that name itself,
     /// `Sha256.prototype.update = function…`, inside the bundle's closure where
     /// the index holds no node for it.
@@ -940,7 +948,7 @@ if inferred.is_none() && r.language == "dart" {
                 // project class: an extension method is the only project
                 // method it has.
                 if r.language == "csharp" && t.chars().next().is_some_and(|c| c.is_ascii_lowercase()) {
-                    return self.unique_csharp_extension_method(&t, &method_name, r);
+                    return self.csharp_extension_call(&t, &method_name, r);
                 }
                 let Some(mut t) = self.inferred_member_type_bound(&t, r)? else { return Ok(None) };
                 if is_esm_family(&r.language) && t.ends_with(']') {
@@ -1069,7 +1077,7 @@ if inferred.is_none() && r.language == "dart" {
             && !object_or_class.contains('.')
             && !local_inferred
         {
-            match self.kotlin_receiver_declared_type(&object_or_class, r, 0)? {
+            match self.kotlin_receiver_declared_type(&object_or_class, r)? {
                 Some(super::kotlin_property_type::KotlinDeclared::External) => return Ok(None),
                 Some(super::kotlin_property_type::KotlinDeclared::Type(declared)) => {
                     if let Some(hit) = self.resolve_method_on_type(
@@ -1264,6 +1272,13 @@ if inferred.is_none() && r.language == "dart" {
                 return Ok(Some(c));
             }
         }
+        // A C# call on a literal (`"hi".Shout()`): an extension method of its
+        // type, or nothing.
+        if r.language == "csharp" && r.reference_kind == "calls" {
+            if let Some((literal, method)) = super::csharp_extensions::csharp_literal_call(&r.reference_name) {
+                return self.csharp_extension_call(literal, method, r);
+            }
+        }
         // PHP `$this->prop.method` takes the declared-type path in both
         // modes (inside method_call_shape).
         let (object_or_class, method_name, inferable, dotted) = match self.method_call_shape(r)? {
@@ -1401,7 +1416,7 @@ if inferred.is_none() && r.language == "dart" {
                 // A C# keyword type names no project class: an extension
                 // method is the only project method it has.
                 if r.language == "csharp" && t.chars().next().is_some_and(|c| c.is_ascii_lowercase()) {
-                    return self.unique_csharp_extension_method(&t, &method_name, r);
+                    return self.csharp_extension_call(&t, &method_name, r);
                 }
                 // A PHP type is the class its name means in the file, and its
                 // supertypes are read from source: the first pass has no
@@ -1433,7 +1448,8 @@ if inferred.is_none() && r.language == "dart" {
                     }
                 }
                 if matches!(r.language.as_str(), "java" | "kotlin" | "csharp") && t.contains('.') {
-                    return self.match_bound_type_member(&t, &method_name, r);
+                    let own = self.match_bound_type_member(&t, &method_name, r)?;
+                    return if own.is_some() { Ok(own) } else { self.csharp_extension_call(&t, &method_name, r) };
                 }
                 // Java/Kotlin: the file's import pins WHICH same-named class.
                 let mut fqn = if r.language == "java" || r.language == "kotlin" {
@@ -1503,7 +1519,7 @@ if inferred.is_none() && r.language == "dart" {
                         }
                     }
                     None if matches!(r.language.as_str(), "java" | "csharp") => {
-                        return self.unique_csharp_extension_method(&t, &method_name, r);
+                        return self.csharp_extension_call(&t, &method_name, r);
                     }
                     // A C# or Ruby receiver whose type is a project class
                     // that carries no such method (nor do its supertypes)
@@ -1513,7 +1529,7 @@ if inferred.is_none() && r.language == "dart" {
                     None if matches!(r.language.as_str(), "csharp" | "ruby")
                         && self.resolve_bound_type(&t, r, 0)?.is_some() =>
                     {
-                        return self.unique_csharp_extension_method(&t, &method_name, r);
+                        return self.csharp_extension_call(&t, &method_name, r);
                     }
                     None => {
                         // A known builtin/primitive receiver is external when
@@ -1630,7 +1646,7 @@ if inferred.is_none() && r.language == "dart" {
             && !object_or_class.contains('.')
             && !local_inferred
         {
-            match self.kotlin_receiver_declared_type(&object_or_class, r, 0)? {
+            match self.kotlin_receiver_declared_type(&object_or_class, r)? {
                 Some(super::kotlin_property_type::KotlinDeclared::External) => return Ok(None),
                 Some(super::kotlin_property_type::KotlinDeclared::Type(declared)) => {
                     if let Some(hit) = self.resolve_method_on_type(
@@ -1876,6 +1892,14 @@ if inferred.is_none() && r.language == "dart" {
                     for n in target { if !self.is_react_lifecycle_method(&n)? { kept.push(n); } }
                     target = kept;
                 }
+                // A test file's own constructor (`function Server () {}`,
+                // `Server.prototype.close = …`) is that file's helper, never
+                // another file's `server.close()`.
+                let mut kept = Vec::with_capacity(target.len());
+                for n in target {
+                    if n.file_path == r.file_path || !is_test_path(&n.file_path) || !self.is_constructor_function_method(&n)? { kept.push(n); }
+                }
+                target = kept;
                 narrowed |= target.len() != before;
             }
             if super::call_shape::is_std_method(&r.language, &method_name)
@@ -1909,6 +1933,14 @@ if inferred.is_none() && r.language == "dart" {
                         && !shares_receiver_word(&object_or_class, m)
                         && !(r.language == "objc" && self.objc_receiver_reaches(&object_or_class, m)?)
                         && !(r.language == "php" && self.php_receiver_reaches(&object_or_class, m)?)
+                }
+                // A JS constructor function's method is the one of that name
+                // only for a receiver that names its constructor: an example's
+                // `User.all` is no `app.all()`.
+                Some(m) if target.len() == 1 && is_js_family(&r.language) && m.file_path != r.file_path => {
+                    !matches!(object_or_class.as_str(), "this" | "self" | "super")
+                        && !shares_receiver_word(&object_or_class, m)
+                        && self.is_constructor_function_method(m)?
                 }
                 _ => false,
             };
@@ -2053,66 +2085,6 @@ if inferred.is_none() && r.language == "dart" {
 
     pub(super) fn is_csharp_extension_method(&mut self, method: &KNode) -> bool {
         self.csharp_this_parameter_type(method).is_some()
-    }
-
-    /// The one C# extension method (`static T M(this Owner o)`) named
-    /// `method` whose `this` parameter can hold a `receiver_type`: that type,
-    /// one of its project supertypes, or a type the project does not
-    /// declare (a generic `T`, `object`, a framework interface). None
-    /// elsewhere.
-    fn unique_csharp_extension_method(&mut self, receiver_type: &str, method: &str, r: &ResolveRefIn) -> Res<Option<KCand>> {
-        if r.language != "csharp" {
-            return Ok(None);
-        }
-        let named: Vec<Arc<KNode>> = self
-            .nodes_by_name(method)?
-            .iter()
-            .filter(|n| n.kind == "method" && n.language == "csharp")
-            .cloned()
-            .collect();
-        let simple = |t: &str| -> String {
-            let t = t.split('<').next().unwrap_or(t);
-            t.rsplit('.').next().unwrap_or(t).to_string()
-        };
-        let receiver = simple(receiver_type);
-        let mut accepts: HashSet<String> = HashSet::from([receiver.clone()]);
-        let mut pending: VecDeque<Arc<KNode>> = self
-            .nodes_by_name(&receiver)?
-            .iter()
-            .filter(|n| n.language == "csharp" && is_class_like(&n.kind))
-            .cloned()
-            .collect();
-        let mut seen: HashSet<String> = HashSet::new();
-        while let Some(n) = pending.pop_front() {
-            if seen.len() >= 40 || !seen.insert(n.id.clone()) {
-                continue;
-            }
-            accepts.insert(n.name.clone());
-            pending.extend(self.supertype_nodes(&n.id)?);
-        }
-        // The ones whose `this` type is known to hold the receiver, and those of a type the index doesn't hold.
-        let (mut known, mut possible) = (Vec::new(), Vec::new());
-        for n in named {
-            let Some(this_type) = self.csharp_this_parameter_type(&n) else { continue };
-            let this_type = simple(&this_type);
-            if accepts.contains(&this_type) {
-                known.push((this_type != receiver, n));
-            } else if !self.nodes_by_name(&this_type)?.iter().any(|d| d.language == "csharp" && is_class_like(&d.kind)) {
-                possible.push(n);
-            }
-        }
-        let hit = |node: &Arc<KNode>| Some(KCand { node: node.clone(), confidence: 0.7, resolved_by: "instance-method" });
-        Ok(match (known.as_slice(), possible.as_slice()) {
-            ([(_, only)], []) | ([], [only]) => hit(only),
-            // Overloads of one class: the receiver's own type first, then the
-            // call's arguments decide (csharp_extension_overload).
-            ([(_, first), rest @ ..], _)
-                if rest.iter().all(|(_, n)| n.qualified_name == first.qualified_name && n.file_path == first.file_path) =>
-            {
-                known.iter().min_by_key(|(inherited, _)| *inherited).and_then(|(_, n)| hit(n))
-            }
-            _ => None,
-        })
     }
 
     /// isImportBinding (name-matcher.ts): is the root of a member call's
@@ -2543,6 +2515,17 @@ if inferred.is_none() && r.language == "dart" {
         // initializer's value: the factory must not revive that type.
         if is_esm_family(&r.language) && self.infer_esm_awaited_call_type(root, r)?.is_some_and(|a| a.rebound) {
             return Ok(None);
+        }
+        // `Model.insertMany()` beside `Model.insertMany = function () {…}`: the
+        // constructor function's own static method.
+        if binding.kind == "decl" && is_js_family(&r.language) {
+            if let Some(owner) = self.node_by_opt_id(binding.node_id.as_deref())?.filter(|n| n.kind == "function") {
+                let own = self.nodes_by_qualified_name(&format!("{}::{method}", owner.qualified_name))?.iter()
+                    .find(|m| m.kind == "method" && m.is_static && m.file_path == owner.file_path).cloned();
+                if let Some(node) = own {
+                    return Ok(Some(KCand { node, confidence: 0.85, resolved_by: "qualified-name" }));
+                }
+            }
         }
         if let Some(hit) = probe!(r, "brc:factory-tail", self.esm_factory_tail(&binding, root, method, r)?) {
             return Ok(Some(hit));
