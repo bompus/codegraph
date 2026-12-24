@@ -12,6 +12,7 @@
  * its own.
  */
 import { describe, it, expect, afterEach, vi } from 'vitest';
+import { execFileSync } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -145,6 +146,18 @@ async function syncEdit(before: Files, after: Files): Promise<{ root: string; gr
   return { root, graph, full: stateOf(fullRoot, await index(fullRoot)) };
 }
 
+/** Leave the stored snapshot as an engine from before folder mains counted wrote it. */
+function forgetFolderManifests(root: string): void {
+  const db = DatabaseConnection.open(getDatabasePath(root));
+  try {
+    const stored = db.getDb().prepare("SELECT value FROM project_metadata WHERE key = 'module_config_snapshot'").get() as { value: string };
+    const old = Object.fromEntries(Object.entries(JSON.parse(stored.value) as Record<string, string>).filter(([rel]) => !rel.endsWith('package.json')));
+    db.getDb().prepare("UPDATE project_metadata SET value = ? WHERE key = 'module_config_snapshot'").run(JSON.stringify(old));
+  } finally {
+    db.close();
+  }
+}
+
 describe('a sync follows a module-config change (#2977)', () => {
   it('tsconfig paths retargeted, the importer untouched', async () => {
     const { root, graph, full } = await syncEdit(TS_BEFORE, { 'tsconfig.json': tsconfig('lib2') });
@@ -226,18 +239,54 @@ describe('a sync follows a module-config change (#2977)', () => {
     const root = tempRoot();
     write(root, FOLDER);
     const graph = await index(root);
-    const db = DatabaseConnection.open(getDatabasePath(root));
-    try {
-      const stored = db.getDb().prepare("SELECT value FROM project_metadata WHERE key = 'module_config_snapshot'").get() as { value: string };
-      const old = Object.fromEntries(Object.entries(JSON.parse(stored.value) as Record<string, string>).filter(([rel]) => !rel.endsWith('package.json')));
-      db.getDb().prepare("UPDATE project_metadata SET value = ? WHERE key = 'module_config_snapshot'").run(JSON.stringify(old));
-    } finally {
-      db.close();
-    }
+    forgetFolderManifests(root);
     write(root, MAIN_B);
     await graph.sync();
     expect(callTargets(graph, 'go')).toEqual(['lib/b.js::b']);
   }, 120_000);
+
+  it('in a git repository large enough for a sync to take the manifests from git, not a walk', async () => {
+    const git = (root: string, ...args: string[]): void => {
+      execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: root, stdio: 'ignore' });
+    };
+    const folders: Files = Object.fromEntries(Array.from({ length: 80 }, (_, i) => [`src/m${i}/index.js`, `exports.own${i} = function own${i} () {}\n`]));
+    const oldMain: Files = { 'lib/package.json': JSON.stringify({ main: 'index.js' }) };
+    const cases: Array<[string, Files, Files, boolean]> = [
+      ['edited', oldMain, MAIN_B, false],
+      ['new', {}, MAIN_B, false],
+      ['old index', oldMain, MAIN_B, true],
+    ];
+    for (const [name, before, after, oldIndex] of cases) {
+      const root = tempRoot();
+      write(root, { '.gitignore': '.codegraph/\n', 'package.json': JSON.stringify({ name: 'app' }), ...folders, ...FOLDER, ...before });
+      git(root, 'init', '-q');
+      git(root, 'add', '-A');
+      git(root, 'commit', '-qm', 'all');
+      const indexed = await index(root);
+      expect(callTargets(indexed, 'go'), name).toEqual(['lib/index.js::a']);
+      indexed.close();
+      if (oldIndex) forgetFolderManifests(root);
+      // As `codegraph sync` does: a process that has walked nothing yet.
+      const graph = await CodeGraph.open(root);
+      write(root, after);
+      const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+      vi.stubEnv('CODEGRAPH_SYNTH_TIMINGS', '1');
+      try {
+        await graph.sync();
+        const manifests = log.mock.calls.map((c) => String(c[0])).find((line) => line.includes('sync-workspace-manifests'));
+        // A manifest git newly lists is worth a walk; an edited one is not.
+        expect(manifests, name).toContain(name === 'new' ? '(walked)' : 'read where the last walk found them');
+      } finally {
+        vi.unstubAllEnvs();
+        log.mockRestore();
+      }
+      expect(callTargets(graph, 'go'), name).toEqual(['lib/b.js::b']);
+      const fullRoot = tempRoot();
+      write(fullRoot, { 'package.json': JSON.stringify({ name: 'app' }), ...folders, ...FOLDER, ...before, ...after });
+      expect(stateOf(root, graph), name).toEqual(stateOf(fullRoot, await index(fullRoot)));
+      graph.close();
+    }
+  }, 240_000);
 
   it('a package.json over the source size limit has no main, for resolution and for the snapshot', async () => {
     const { root, graph, full } = await syncEdit(FOLDER, { 'lib/package.json': JSON.stringify({ main: 'b.js', pad: 'x'.repeat(1024 * 1024) }) });
