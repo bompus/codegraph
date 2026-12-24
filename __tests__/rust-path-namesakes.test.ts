@@ -76,4 +76,43 @@ pub fn nested(g: Option<&inner::Graph>) { g.map(inner::Graph::counts); }
     expect(links('passed')).toEqual(['references src/shapes.rs:2 Graph::counts']);
     expect(links('nested')).toEqual(['references src/lib.rs:5 Graph::counts']);
   });
+
+  it("is a dependency's type for the project's trait impls too, unless the impl is for that type", async () => {
+    const links = await linksOf({
+      'src/lib.rs': `pub struct Error;
+impl std::error::Error for Error { fn source(&self) -> Option<&(dyn std::error::Error + 'static)> { None } }
+pub fn cause(e: std::io::Error) { e.source(); }
+pub fn own(e: Error) { e.source(); }
+
+pub struct Entry;
+pub trait Depth { fn depth(&self) -> u8; }
+impl Depth for Entry { fn depth(&self) -> u8 { 0 } }
+pub trait Hidden { fn hidden(&self) -> bool; }
+impl Hidden for walkdir::Entry { fn hidden(&self) -> bool { false } }
+pub fn walk(e: walkdir::Entry) { e.hidden(); }
+pub fn deep(e: walkdir::Entry) { e.depth(); }
+`,
+    });
+    expect(links('cause')).toEqual([]);
+    expect(links('own')).toEqual(['calls src/lib.rs:2 Error::source']);
+    expect(links('walk')).toEqual(['calls src/lib.rs:10 Entry::hidden']);
+    expect(links('deep')).toEqual([]);
+  });
+
+  it('is what a glob inside the function brings in, ahead of the module around it', async () => {
+    const links = await linksOf({
+      'src/lib.rs': `pub mod shapes;
+use crate::shapes::Graph;
+pub mod inner {
+    pub struct Graph;
+    impl Graph { pub fn counts(&self) -> u32 { 1 } }
+    pub fn through_glob(g: Option<&super::Graph>) { use super::*; g.map(Graph::counts); }
+    pub fn plain(g: Option<&Graph>) { g.map(Graph::counts); }
+}
+`,
+      'src/shapes.rs': 'pub struct Graph;\nimpl Graph { pub fn counts(&self) -> u32 { 0 } }\n',
+    });
+    expect(links('through_glob')).toEqual(['references src/shapes.rs:2 Graph::counts']);
+    expect(links('plain')).toEqual(['references src/lib.rs:5 Graph::counts']);
+  });
 });

@@ -1504,6 +1504,8 @@ impl KernelResolver {
         }
         let mut inherent = Vec::new();
         let mut impl_methods = Vec::new();
+        // For a type the project doesn't hold, whether each impl is for a project namesake.
+        let mut impl_of_namesake = Vec::new();
         // The call's first argument is the same for every impl. Typing it can come
         // back here for the same call, so typing it per impl multiplies at each level.
         let mut actual: Option<Option<Written>> = None;
@@ -1587,14 +1589,24 @@ impl KernelResolver {
                 if !self.rust_trait_in_scope_for_type(&tr, r, &method)? {
                     continue;
                 }
+                if is_std {
+                    let owner = Written { text: rust_text(ty, source.text()).into(), file: method.file_path.clone(), at: imp.start_byte() };
+                    impl_of_namesake.push(!self.rust_type_decls(&owner)?.is_empty());
+                }
                 impl_methods.push(method);
             } else {
                 inherent.push(method);
             }
         }
-        // A dependency's type (`walkdir::DirEntry`) has no inherent method here.
-        if is_std && !inherent.is_empty() && self.rust_written_foreign(w, leaf, &head)? {
+        // A dependency's type (`walkdir::DirEntry`) has no inherent method here,
+        // and of the project's trait impls only those written for it.
+        if is_std
+            && (!inherent.is_empty() || impl_of_namesake.contains(&true))
+            && self.rust_written_foreign(w, leaf, &head)?
+        {
             inherent.clear();
+            let mut namesake = impl_of_namesake.iter();
+            impl_methods.retain(|_| !namesake.next().copied().unwrap_or(false));
         }
         if inherent.len() == 1 {
             return Ok(inherent.pop());
