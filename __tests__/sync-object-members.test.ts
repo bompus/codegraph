@@ -164,6 +164,13 @@ describe('sync re-links calls through an object literal whose members changed (#
     }
   }, 120_000);
 
+  it('when an edit makes the literal something else', async () => {
+    const lib = (value: string): string => `function foo() { return 1; }\nexport function bar() { return 2; }\nfunction makeApi() { return { foo, bar }; }\nexport const __testing = ${value};\n`;
+    const { root, graph, full } = await syncEdit({ ...CALLER, 'src/lib.ts': lib('{ foo, bar }') }, { 'src/lib.ts': lib('makeApi()') });
+    expect(targetsOf(graph, '__testing.bar')).toEqual(['t -> constant src/lib.ts::__testing']);
+    expect(stateOf(root, graph)).toEqual(full);
+  }, 120_000);
+
   it('from a Vue component', async () => {
     const { root, graph, full } = await syncEdit(
       {

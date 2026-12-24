@@ -400,16 +400,15 @@ const BARREL_LANGUAGES = new Set<Language>(['typescript', 'tsx', 'javascript', '
  * so neither the rebind nor the passes above re-open the call: it kept the
  * old answer until the caller's file changed or the project was indexed again.
  *
- * For each object literal `files` export (a constant or variable another file
- * imports), one reference of each importer to each member is resolved again,
- * and those that land elsewhere go back with the rest of their kind. An edit
- * that leaves the members alone re-opens nothing, and a file with no imported
- * literal costs its nodes read once. Returns the number re-opened.
+ * For each constant or variable `files` export and another file imports, a
+ * literal still or no longer, one reference of each importer to each member is
+ * resolved again, and those that land elsewhere go back with the rest of their
+ * kind. An edit that leaves the members alone re-opens nothing. Returns the
+ * number re-opened.
  */
 export function reopenReferencesThroughObjectMembers(
   queries: QueryBuilder,
   files: ReadonlyArray<{ path: string; language: Language }>,
-  isObjectLiteral: (holderId: string) => boolean,
   resolveNow: (ref: UnresolvedReference) => { targetNodeId: string } | null,
 ): number {
   const stale: Array<Edge & { edgeId: number; sourceFilePath: string; sourceLanguage: Language }> = [];
@@ -424,7 +423,6 @@ export function reopenReferencesThroughObjectMembers(
         set.add(i.refName);
         names.set(i.filePath, set);
       }
-      if (names.size === 0 || !isObjectLiteral(holder.id)) continue;
       for (const [importer, bound] of names) {
         // A name means one thing in a file but where a local hides it, so what
         // one reference to a member lands on now stands for those that landed with it.

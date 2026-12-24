@@ -317,8 +317,6 @@ export interface KernelResolverLike {
   resolvePythonGlobalCall(receiver: string, member: string, ref: ResolveRefIn): ResolveOutcome;
   resolvePythonAttribute(ref: ResolveRefIn): { claimed: boolean; targetNodeId?: string; typeFrom: string[] };
   isNameCandidateVisible(nodeId: string, ref: ResolveRefIn): boolean;
-  /** Whether a node is initialized with an object literal, `name = { … }`. */
-  isObjectLiteral(nodeId: string): boolean;
   /** Deterministic conn teardown — must run while no other-build conn can do
    *  shm work (before pool workers spawn / after they die). Without it the
    *  rusqlite conn closes at GC time, whose shm teardown races node:sqlite

@@ -1192,11 +1192,6 @@ export class ReferenceResolver {
     finally { if (opened) this.closeKernel(); }
   }
 
-  /** Whether the node `holderId` is written as an object literal, read from its file as it is now. */
-  isObjectLiteral(holderId: string): boolean {
-    return this.holdKernel(() => this.liveKernel(1).isObjectLiteral(holderId));
-  }
-
   private withPythonKernel<T>(read: (kernel: KernelResolverLike) => T): T {
     const opened = !this.kernelResolver;
     const kernel = this.liveKernel(1);
