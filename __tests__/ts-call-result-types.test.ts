@@ -193,6 +193,9 @@ describe('a local a call initializes takes the type the called function returns'
         'export function made() {\n  return new Foo();\n}\n' +
         'export function merged(): Foo {\n  return new Foo();\n}\nexport namespace merged {\n  export const x = 1;\n}\n',
       'src/foo.ts': 'export class Foo {\n  m() {}\n}\n',
+      // What a `require` hands out is an import, under another name too.
+      'src/cjs.js':
+        "const { Foo: Made } = require('./foo');\nfunction make() {\n  return new Made();\n}\nfunction run() {\n  const x = make();\n  x.m();\n}\n",
       'src/use.ts': [
         "import { given, made, merged } from './lib';",
         'export function a() { const x = given({}); x.m(); }', // 2
@@ -202,6 +205,7 @@ describe('a local a call initializes takes the type the called function returns'
       ].join('\n'),
     });
     expect(methodCalls(graph, 'src/use.ts').filter((c) => / 0\.9$/.test(c))).toEqual(['3 x.m -> Foo::m 0.9', '4 x.m -> Foo::m 0.9']);
+    expect(methodCalls(graph, 'src/cjs.js').filter((c) => / 0\.9$/.test(c))).toEqual(['7 x.m -> Foo::m 0.9']);
   }, 60_000);
 
   it("reads nothing new for an imported overloaded function, whose implementation's signature no caller sees (vscode's `timeout`)", async () => {

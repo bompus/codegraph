@@ -310,6 +310,16 @@ impl FlowFile {
         Some(self.read(self.class_name(class)?, node, Vec::new()))
     }
 
+    /// `const { X } = require('./x')`, or `await import('./x')`, by its declarator.
+    fn is_required(&self, declarator: Node) -> bool {
+        let mut value = declarator.child_by_field_name("value").map(bare);
+        while let Some(next) = value.filter(|v| matches!(v.kind(), "await_expression" | "member_expression")) {
+            value = next.child_by_field_name("object").or_else(|| children(next).first().copied()).map(bare);
+        }
+        let callee = value.filter(|v| v.kind() == "call_expression").and_then(|v| v.child_by_field_name("function"));
+        callee.is_some_and(|f| f.kind() == "import" || &self.source.text()[f.byte_range()] == "require")
+    }
+
     /// `X` or `ns.X` after `new`, unless a parameter or local holds that name.
     fn class_name(&self, class: Node) -> Option<String> {
         let name: String = self.source.text()[class.byte_range()].split_whitespace().collect();
@@ -318,8 +328,9 @@ impl FlowFile {
             .is_some_and(|b| match b.kind {
                 BindKind::Param | BindKind::Variable => true,
                 BindKind::Function => false,
-                // A class, an enum or a namespace is what the name means; a destructured value isn't.
-                BindKind::Other => !self.node(b.node).is_some_and(|n| n.kind().ends_with("class_declaration") || matches!(n.kind(), "enum_declaration" | "internal_module")),
+                // A class, an enum, a namespace or what a `require` hands out is what
+                // the name means; another destructured value isn't.
+                BindKind::Other => !self.node(b.node).is_some_and(|n| n.kind().ends_with("class_declaration") || matches!(n.kind(), "enum_declaration" | "internal_module") || self.is_required(n)),
             });
         (named && !held).then_some(name)
     }
