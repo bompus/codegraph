@@ -151,6 +151,8 @@ describe('a call written on this never links a lexical binding', () => {
         'module.exports = 1',
         '',
       ].join('\n'),
+      // A comma inside the binding's own type.
+      'lib/typed.ts': 'export const pick: <K, V>(m: Map<K, V>) => V = (m) => m as never;\n',
       // Members: the assignment and its value on lines of their own.
       'lib/members.js': [
         'const app = { }',
@@ -161,7 +163,7 @@ describe('a call written on this never links a lexical binding', () => {
         'module.exports = app',
         '',
       ].join('\n'),
-      'lib/user.js': calls(['validate', 'helper', 'wrapped', 'trailing', 'set', 'later']),
+      'lib/user.js': calls(['validate', 'helper', 'wrapped', 'trailing', 'pick', 'set', 'later']),
     });
     expect(callsFrom(g, 'lib/user.js').map((c) => c.replace(/^L\d+ \w+ /, ''))).toEqual(['set@lib/members.js:4', 'later@lib/members.js:5']);
   });

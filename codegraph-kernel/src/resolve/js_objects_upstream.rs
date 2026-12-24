@@ -528,8 +528,10 @@ fn is_declarator_value(before: &str) -> bool {
             b',' if depth == 0 && start.is_none() => start = Some(at + 1),
             b'c' | b'l' | b'v' if depth == 0 && (at == 0 || !(bytes[at - 1].is_ascii_alphanumeric() || matches!(bytes[at - 1], b'_' | b'$' | b'.'))) => {
                 let Some(keyword) = re!(r"^(?:const|let|var)\s+").find(&before[at..]) else { continue };
-                let declarator = &before[start.unwrap_or(at + keyword.end())..];
-                return re!(r"^\s*[\w$]+\s*(?::(?:[^=]|=>)*)?=\s*(?:async\s*)?$").is_match(declarator);
+                // From the last comma, or, where that one is in a type's `<K, V>`,
+                // from the keyword: with a declarator before it, that text has its `=` too.
+                return [start.unwrap_or(at + keyword.end()), at + keyword.end()].iter()
+                    .any(|&from| re!(r"^\s*[\w$]+\s*(?::(?:[^=]|=>)*)?=\s*(?:async\s*)?$").is_match(&before[from..]));
             }
             _ => {}
         }
