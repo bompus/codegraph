@@ -912,6 +912,8 @@ pub struct KernelResolver {
     ruby_ivar_memo: HashMap<String, Option<Option<Arc<KNode>>>>,
     /// How many Kotlin aliases (`val a = b`) are being followed.
     kotlin_alias_depth: u32,
+    /// Set while a Python local's class is read for another local's method call.
+    python_via_local: bool,
     /// kotlinFileScope, by file.
     declared_member_memo: HashMap<(String, String), Option<String>>,
     declared_member_lines: HashMap<String, Rc<Vec<(String, usize)>>>,
@@ -1306,6 +1308,7 @@ impl KernelResolver {
             kotlin_supers_memo: HashMap::new(),
             ruby_ivar_memo: HashMap::new(),
             kotlin_alias_depth: 0,
+            python_via_local: false,
             py_descendants_memo: HashMap::new(),
             py_bases_memo: HashMap::new(),
             cpp_visible_memo: None,
