@@ -17,13 +17,26 @@ fn is_typing(module: &str) -> bool {
 }
 
 /// What an attribute's value names, where it is written.
-struct PythonAttributeValue {
+#[derive(Clone)]
+pub(super) struct PythonAttributeValue {
     /// The last name of a plain `name` or `a.b.name`; empty when the value names nothing.
     name: String,
     dotted: bool,
     file: String,
     line: i64,
 }
+
+/// What the function around a call binds a name to.
+pub(super) struct PythonLocalBinding {
+    /// The definitions of the name in that function.
+    defs: Vec<String>,
+    /// Whether the name is an import there, or else whether it holds a value.
+    import: bool,
+    value: bool,
+}
+
+/// A name looked up at a file and line, and what it is bound to there.
+pub(super) type PythonLocalLookup = ((String, i64, String), Option<Rc<PythonLocalBinding>>);
 
 impl KernelResolver {
     /// The def a call to `def` runs: below `@overload` stubs, whose bodies
@@ -125,7 +138,7 @@ impl KernelResolver {
         }
         let mut bound = false;
         for class in lineage.iter() {
-            let values = self.python_attribute_values(class, &r.reference_name, r);
+            let values = self.python_attribute_values(class, r).get(&r.reference_name).cloned().unwrap_or_default();
             // Bound by an import in the class body (`from m import walk`).
             if values.is_empty() && self.python_class_rebinds(class, &r.reference_name)? {
                 return Ok(true);
@@ -150,15 +163,20 @@ impl KernelResolver {
         Ok(!bound && (target.qualified_name.contains("::") || (target.kind == "function" && target.file_path == r.file_path)))
     }
 
-    /// The values `class` binds to its attribute `member`: `self.member = …` or
-    /// `cls.member = …` anywhere in it, or `member = …` in its body.
-    fn python_attribute_values(&mut self, class: &KNode, member: &str, r: &ResolveRefIn) -> Vec<PythonAttributeValue> {
-        let mut out = Vec::new();
-        let Some(file) = self.read_file(&class.file_path) else { return out };
-        let from = (class.start_line - 1).max(0) as u32;
-        if !file.lines_containing(member).iter().any(|l| *l > from && i64::from(*l) < class.end_line) {
-            return out;
+    /// The values `class` binds to each of its attributes `x`: `self.x = …` or
+    /// `cls.x = …` anywhere in it, or `x = …` in its body.
+    fn python_attribute_values(&mut self, class: &KNode, r: &ResolveRefIn) -> Rc<HashMap<String, Vec<PythonAttributeValue>>> {
+        if let Some(hit) = self.python_attributes.get(&class.id) {
+            return hit.clone();
         }
+        let values = Rc::new(self.python_attribute_values_uncached(class, r));
+        self.python_attributes.insert(class.id.clone(), values.clone());
+        values
+    }
+
+    fn python_attribute_values_uncached(&mut self, class: &KNode, r: &ResolveRefIn) -> HashMap<String, Vec<PythonAttributeValue>> {
+        let mut out: HashMap<String, Vec<PythonAttributeValue>> = HashMap::new();
+        let Some(file) = self.read_file(&class.file_path) else { return out };
         let Some(tree) = self.parsed_tree(&file, &r.clone().at(class)) else { return out };
         let source = file.text();
         let at = ((class.start_line - 1).max(0) as usize, class.start_column.max(0) as usize);
@@ -171,13 +189,12 @@ impl KernelResolver {
         let mut pending: Vec<(PyNode, bool)> = vec![(body, true)];
         while let Some((node, in_body)) = pending.pop() {
             if node.kind() == "assignment" {
-                let binds = |target: PyNode| match target.kind() {
-                    "identifier" => in_body && text_of(target, source) == member,
-                    "attribute" => {
-                        target.child_by_field_name("attribute").is_some_and(|a| text_of(a, source) == member)
-                            && target.child_by_field_name("object").is_some_and(|o| matches!(text_of(o, source), "self" | "cls"))
+                let bound = |target: PyNode| match target.kind() {
+                    "identifier" if in_body => Some(text_of(target, source)),
+                    "attribute" if target.child_by_field_name("object").is_some_and(|o| matches!(text_of(o, source), "self" | "cls")) => {
+                        target.child_by_field_name("attribute").map(|a| text_of(a, source))
                     }
-                    _ => false,
+                    _ => None,
                 };
                 // `a = self.b = value` nests; every target gets the last value.
                 let mut value = node.child_by_field_name("right");
@@ -185,11 +202,13 @@ impl KernelResolver {
                     value = next.child_by_field_name("right");
                 }
                 if let (Some(left), Some(value)) = (node.child_by_field_name("left"), value) {
-                    let one = binds(left);
                     // A tuple's element has a value nothing can name.
-                    if one || (matches!(left.kind(), "pattern_list" | "tuple_pattern" | "list_pattern") && named_children(left).into_iter().any(binds)) {
-                        let written = if one { named_value(value, source) } else { None };
-                        out.push(PythonAttributeValue {
+                    let one = bound(left);
+                    let several = matches!(left.kind(), "pattern_list" | "tuple_pattern" | "list_pattern").then(|| named_children(left)).unwrap_or_default();
+                    let written = if one.is_some() { named_value(value, source) } else { None };
+                    let members: HashSet<&str> = one.into_iter().chain(several.into_iter().filter_map(bound)).collect();
+                    for member in members {
+                        out.entry(member.to_string()).or_default().push(PythonAttributeValue {
                             name: written.map(|(name, _)| name.to_string()).unwrap_or_default(),
                             dotted: written.is_some_and(|(_, dotted)| dotted),
                             file: class.file_path.clone(),
@@ -239,21 +258,34 @@ impl KernelResolver {
     /// file's own. A class body in between binds nothing a method sees, and
     /// the module's own binding is not this.
     pub(super) fn python_bound_in_function(&mut self, name: &str, r: &ResolveRefIn, target: &KNode) -> Res<bool> {
+        // Asked for each namesake of one call.
+        let key = (r.file_path.clone(), r.line, name.to_string());
+        let binding = match &self.python_local {
+            Some((at, hit)) if *at == key => hit.clone(),
+            _ => {
+                let found = self.python_local_binding(name, r)?.map(Rc::new);
+                self.python_local = Some((key, found.clone()));
+                found
+            }
+        };
+        Ok(binding.is_some_and(|b| !b.defs.contains(&target.id) && if b.import { target.file_path == r.file_path } else { b.value }))
+    }
+
+    /// None when no function around `r` binds `name`, or its binding is the module's.
+    fn python_local_binding(&mut self, name: &str, r: &ResolveRefIn) -> Res<Option<PythonLocalBinding>> {
         let rows = self.bindings(&r.file_path)?;
         let Some(innermost) = rows
             .iter()
             .filter(|b| b.name == name && b.scope_start <= r.line && b.scope_end >= r.line && self.python_function_scope(b, &r.file_path))
             .min_by_key(|b| b.scope_end - b.scope_start)
         else {
-            return Ok(false);
+            return Ok(None);
         };
         // What that function binds the name to: a definition of it, `target`
         // or one like it in another branch, else the last binding above the
         // call. `handler = wrap(handler)` is still what the name meant before.
         let own: Vec<_> = rows.iter().filter(|b| b.name == name && b.scope_start == innermost.scope_start && b.scope_end == innermost.scope_end).collect();
-        if own.iter().any(|b| b.node_id.as_deref() == Some(target.id.as_str())) {
-            return Ok(false);
-        }
+        let defs = own.iter().filter_map(|b| b.node_id.clone()).collect();
         let mut above: Vec<_> = own.iter().filter(|b| b.line <= r.line && !self.python_annotation_only(b, r)).collect();
         above.sort_by_key(|b| b.line);
         while above.len() > 1 && above.last().is_some_and(|b| b.kind == "local" && self.python_wraps_itself(name, b.line, r)) {
@@ -262,7 +294,7 @@ impl KernelResolver {
         let binding = above.last().map_or(innermost, |b| **b);
         // `global handler` in the calling function, or in one between it and
         // the binding, makes the name the module's there.
-        let Some(source) = self.read_file(&r.file_path) else { return Ok(true) };
+        let Some(source) = self.read_file(&r.file_path) else { return Ok(Some(PythonLocalBinding { defs, import: false, value: true })) };
         let file = source.python_file();
         let mut function = file.scope.get((r.line - 1).max(0) as usize).copied().flatten();
         while let Some(def) = function.filter(|def| *def as i64 + 1 >= binding.scope_start) {
@@ -270,15 +302,12 @@ impl KernelResolver {
                 re!(r"^\s*global\s+(.+)$").captures(s).is_some_and(|m| m[1].split([',', ';']).any(|n| n.trim() == name))
             };
             if file.stmts.iter().any(|(i, s)| file.scope[*i] == Some(def) && global(s)) {
-                return Ok(false);
+                return Ok(None);
             }
             function = file.scope[def];
         }
-        Ok(match binding.kind.as_str() {
-            "local" | "param" => true,
-            "import" => target.file_path == r.file_path,
-            _ => binding.node_id.is_some(),
-        })
+        let value = matches!(binding.kind.as_str(), "local" | "param") || binding.node_id.is_some();
+        Ok(Some(PythonLocalBinding { defs, import: binding.kind == "import", value }))
     }
 
     /// Whether the assignment on `line` gives `name` a call it is an argument
@@ -296,7 +325,13 @@ impl KernelResolver {
                 value = node.child_by_field_name("right");
                 break;
             }
-            pending.extend(named_children(node).into_iter().filter(|c| c.start_position().row <= row && c.end_position().row >= row));
+            // From the first child that reaches the row: a module has many.
+            let mut cursor = node.walk();
+            let mut more = cursor.goto_first_child_for_point(tree_sitter::Point::new(row, 0)).is_some() || cursor.goto_first_child();
+            while more && cursor.node().start_position().row <= row {
+                pending.push(cursor.node());
+                more = cursor.goto_next_sibling();
+            }
         }
         let mut pending: Vec<_> = value.into_iter().collect();
         while let Some(node) = pending.pop() {
