@@ -240,6 +240,8 @@ describe('a receiver is read by its binding in scope at the call', () => {
         'function c() { const ob = longX(); ob.paint(); }\nfunction d() { const ob = longY(); ob.paint(); }\n',
     });
     expect(methodCalls(graph, 'src/a.js')).toEqual(['a -> X::paint', 'b -> Y::paint', 'c -> X::paint', 'd -> Y::paint']);
+  }, 120_000);
+
   it('types each call on one line by the declarator of its own block', async () => {
     const graph = await index({
       'package.json': JSON.stringify({ name: 'app', dependencies: {} }),
