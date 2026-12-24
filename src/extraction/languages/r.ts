@@ -1,5 +1,5 @@
 import type { TreeNode as SyntaxNode } from '../parse-tree';
-import { getNodeText, getChildByField } from '../tree-sitter-helpers';
+import { getNodeText, getChildByField, sliceUnits } from '../tree-sitter-helpers';
 import type { LanguageExtractor, ExtractorContext } from '../tree-sitter-types';
 
 /**
@@ -190,7 +190,7 @@ export const rExtractor: LanguageExtractor = {
         const mod = literalOrIdentifier(firstArgValue(node), source);
         if (!mod) return true; // dynamic argument — nothing to record, still not a call edge
         const imp = ctx.createNode('import', mod, node, {
-          signature: getNodeText(node, source).trim().slice(0, 100),
+          signature: sliceUnits(getNodeText(node, source).trim(), 100),
         });
         if (imp && ctx.nodeStack.length > 0) {
           const parentId = ctx.nodeStack[ctx.nodeStack.length - 1];

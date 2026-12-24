@@ -4,6 +4,7 @@ import {
   getChildByField,
   getPrecedingDocstring,
   namedArgCount,
+  sliceUnits,
 } from '../tree-sitter-helpers';
 import type { LanguageExtractor, ExtractorContext } from '../tree-sitter-types';
 
@@ -162,7 +163,7 @@ function handleFunDecl(node: SyntaxNode, ctx: ExtractorContext): boolean {
   const fn = ctx.createNode('function', name, node, {
     docstring: getPrecedingDocstring(spec ?? node, ctx.source),
     signature: spec
-      ? collapseWs(getNodeText(spec, ctx.source)).slice(0, 300)
+      ? sliceUnits(collapseWs(getNodeText(spec, ctx.source)), 300)
       : clauseHeader(first, ctx.source),
     isExported: exports === 'all' || exports.has(`${name}/${arity}`) || exports.has(name),
   });
@@ -188,7 +189,7 @@ function handleRecordDecl(node: SyntaxNode, ctx: ExtractorContext): boolean {
   if (!nameNode) return true;
   const rec = ctx.createNode('struct', atomText(nameNode, ctx.source), node, {
     docstring: getPrecedingDocstring(node, ctx.source),
-    signature: collapseWs(getNodeText(node, ctx.source)).slice(0, 300),
+    signature: sliceUnits(collapseWs(getNodeText(node, ctx.source)), 300),
   });
   if (rec) {
     ctx.pushScope(rec.id);
@@ -207,7 +208,7 @@ function handleTypeAlias(node: SyntaxNode, ctx: ExtractorContext): boolean {
   const nameNode = typeName ? getChildByField(typeName, 'name') : null;
   if (nameNode) {
     ctx.createNode('type_alias', atomText(nameNode, ctx.source), node, {
-      signature: collapseWs(getNodeText(node, ctx.source)).slice(0, 200),
+      signature: sliceUnits(collapseWs(getNodeText(node, ctx.source)), 200),
     });
   }
   return true;
@@ -218,7 +219,7 @@ function handlePpDefine(node: SyntaxNode, ctx: ExtractorContext): boolean {
   const nameNode = lhs ? getChildByField(lhs, 'name') : null;
   if (!nameNode) return true;
   const macro = ctx.createNode('constant', getNodeText(nameNode, ctx.source), node, {
-    signature: collapseWs(getNodeText(node, ctx.source)).slice(0, 200),
+    signature: sliceUnits(collapseWs(getNodeText(node, ctx.source)), 200),
   });
   // The replacement's calls execute at expansion sites, but attributing them
   // to the MACRO node keeps them true exactly once: `-define(LOG_AUDIT(E),
@@ -340,7 +341,7 @@ export const erlangExtractor: LanguageExtractor = {
       if (!mod) return null;
       return {
         moduleName: atomText(mod, source),
-        signature: collapseWs(getNodeText(node, source)).slice(0, 200),
+        signature: sliceUnits(collapseWs(getNodeText(node, source)), 200),
       };
     }
     // pp_include / pp_include_lib — a C-include-style file dependency on a .hrl.

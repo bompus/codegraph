@@ -1,6 +1,6 @@
 import type { TreeNode as SyntaxNode } from '../parse-tree';
 import type { UnresolvedReference } from '../../types';
-import { getNodeText, BUILTIN_TYPE_NAMES } from '../tree-sitter-helpers';
+import { getNodeText, BUILTIN_TYPE_NAMES, initSignature } from '../tree-sitter-helpers';
 import type { LanguageExtractor } from '../tree-sitter-types';
 
 /**
@@ -808,9 +808,8 @@ export const dartExtractor: LanguageExtractor = {
       const nameNode = node.namedChildren.find((c: SyntaxNode) => c.type === 'identifier');
       if (nameNode) {
         const valueNode = nameNode.nextNamedSibling;
-        const initValue = valueNode ? getNodeText(valueNode, ctx.source).slice(0, 100) : undefined;
         const constant = ctx.createNode('constant', getNodeText(nameNode, ctx.source), node, {
-          signature: initValue ? `= ${initValue}${initValue.length >= 100 ? '...' : ''}` : undefined,
+          signature: valueNode ? initSignature(getNodeText(valueNode, ctx.source)) : undefined,
         });
         // The initializer is code the constant runs: riverpod's `final
         // repoProvider = Provider((ref) => Repository(ref.watch(dioProvider)));`

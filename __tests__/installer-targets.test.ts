@@ -5296,7 +5296,7 @@ describe('Installer targets — Codex prompt hook (#3335)', () => {
       `[hooks]\nUserPromptSubmit = [\n  # { hooks = [{ type = "command", command = "codegraph prompt-hook" }] },\n  { hooks = [{ type = "command", command = "my-hook" }] },\n]\n`]) {
       seed(toml, declared);
       // Absent, empty, or with no hook in it: all the same to Codex.
-      for (const json of [null, '\n', '{"description": "none yet"}']) {
+      for (const json of [null, '\n', '{"description": "none yet"}', '{"hooks": {"Stop": []}}', '{"hooks": {"Stop": [{"hooks": []}, {}]}}']) {
         fs.rmSync(globalHooks(), { force: true });
         if (json !== null) seed(globalHooks(), json);
         expect(writeCodexPromptHook('global').note, declared).toMatch(/config\.toml declares this layer's hooks/);
