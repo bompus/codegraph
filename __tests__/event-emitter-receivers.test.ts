@@ -177,6 +177,35 @@ describe('EventEmitter synthesis pairs an emit with its own object (#2973)', () 
     expect(edges.map((e) => e.registeredAt)).toEqual(['src/handlers.js:3', 'src/audit.ts:3']);
   });
 
+  it('knows an imported emitter by where it is declared, through a barrel, a namespace and its class', async () => {
+    const edges = await emitterEdges({
+      'package.json': '{ "name": "app", "type": "module" }',
+      'src/bus.ts': [
+        "import { EventEmitter } from 'node:events';",
+        "export class Bus extends EventEmitter { fire() { this.emit('tick'); } }",
+        'export const bus = new Bus();',
+        'export const other = new Bus();',
+        '',
+      ].join('\n'),
+      'src/index.ts': "export { bus, other as spare } from './bus';\n",
+      'src/star.ts': "export * from './index';\n",
+      'src/again.ts': "import { bus } from './bus';\nexport { bus };\n",
+      'src/tick.ts': "import { bus } from './bus';\nfunction onTick() {}\nexport function listen() { bus.on('tick', onTick); }\n",
+      'src/emit.ts': "import { bus } from './bus';\nexport function save() { bus.emit('saved'); }\n",
+      'src/barrel.ts': "import { bus } from './star';\nfunction onSaved() {}\nexport function a() { bus.on('saved', onSaved); }\n",
+      'src/ns.ts': "import * as events from './index';\nfunction onSavedToo() {}\nexport function b() { events.bus.on('saved', onSavedToo); }\n",
+      'src/through.ts': "import { bus } from './again';\nfunction onSavedLast() {}\nexport function c() { bus.on('saved', onSavedLast); }\n",
+      // Another object of the same class is another channel.
+      'src/spare.ts': "import { spare } from './index';\nfunction onSpare() {}\nexport function d() { spare.on('saved', onSpare); }\n",
+    });
+    expect(edges.map(hop).sort()).toEqual([
+      'fire@src/bus.ts -> onTick@src/tick.ts',
+      'save@src/emit.ts -> onSaved@src/barrel.ts',
+      'save@src/emit.ts -> onSavedLast@src/through.ts',
+      'save@src/emit.ts -> onSavedToo@src/ns.ts',
+    ]);
+  });
+
   it("links a class's emit to listeners on its instances and its subclasses, not to another class's", async () => {
     const edges = await emitterEdges({
       'lib/receiver.js': [

@@ -132,13 +132,17 @@ interface Env {
   classes: Map<string, Node | null>;
   /** file, name and tail → a module binding's identities (see `moduleKeys`). */
   modules: Map<string, readonly string[] | null>;
+  /** module and name → what it exports by that name (see `exportedBinding`). */
+  exported: Map<string, ExportedBinding>;
+  /** module → its facts, for the exports read from it. */
+  moduleFacts: Map<string, FileFacts>;
   /** node id → its `instantiates` and type `references` edges. */
   typeEdges: Map<string, Edge[]>;
 }
 
 export async function eventEmitterEdges(queries: QueryBuilder, ctx: ResolutionContext, onYield: MaybeYield): Promise<Edge[]> {
   const env: Env = {
-    ctx, queries, fnRefs: new Map(), owners: new Map(), ancestors: new Map(), exportNames: new Map(), fields: new Map(), classes: new Map(), modules: new Map(), typeEdges: new Map(),
+    ctx, queries, fnRefs: new Map(), owners: new Map(), ancestors: new Map(), exportNames: new Map(), fields: new Map(), classes: new Map(), modules: new Map(), exported: new Map(), moduleFacts: new Map(), typeEdges: new Map(),
   };
   const emitsByEvent = new Map<string, EmitSite[]>();
   const onsByEvent = new Map<string, OnSite[]>();
@@ -571,8 +575,15 @@ function sameObject(env: Env, e: Site, o: Site): boolean {
 }
 
 function keysMatch(env: Env, a: string, b: string): boolean {
-  if (a === b) return true;
+  if (a === b) return !a.startsWith('made:');
   if (a.startsWith('obj:') && b.startsWith('obj:')) return related(env, a.slice(4), b.slice(4));
+  // An imported `new C()` and `this` in one of C's own or inherited methods. Two
+  // objects of a class are two channels, so nothing else ties it to the class.
+  for (const [made, self] of [[a, b], [b, a]] as const) {
+    if (!made.startsWith('made:') || !self.startsWith('this:')) continue;
+    const cls = made.slice(5);
+    return cls === self.slice(5) || ancestorsOf(env, cls).has(self.slice(5));
+  }
   if (a.startsWith('field:') && b.startsWith('field:')) {
     const ia = a.lastIndexOf('#');
     const ib = b.lastIndexOf('#');
@@ -609,6 +620,8 @@ function ancestorsOf(env: Env, id: string): Set<string> {
  * The identities of the receiver of the call at `site`, or null when the code
  * ties it to nothing:
  *  - `obj:<class id>` — `this` in a method of the class, or a binding made by `new C()` / typed `C`;
+ *  - `this:<class id>` — `this` in a method of the class, and no other instance;
+ *  - `made:<class id>` — an imported binding declared as `new C()`;
  *  - `field:<class id>#<path>` — `this.<path>` in a method of the class, or the same path on a `new C()` binding;
  *  - `bind:<file>#<name>` — a module-level binding of the file;
  *  - `mod:<file>#<export>` — what a module exports: the binding of its own that it exports, or an import of it;
@@ -653,7 +666,7 @@ function thisKeys(env: Env, facts: FileFacts, site: Site, chain: readonly Node[]
   if (!fn) return null;
   const owner = ownerClass(env, fn);
   if (!owner || (atSite && insideAnonymousFunction(facts, fn, site.index))) return null;
-  if (!tail) return [`obj:${owner.id}`];
+  if (!tail) return [`obj:${owner.id}`, `this:${owner.id}`];
   const keys = [`field:${owner.id}#${tail}`];
   if (!tail.includes('.')) {
     const cls = fieldClass(env, owner, tail);
@@ -916,8 +929,17 @@ function findModuleKeys(env: Env, facts: FileFacts, name: string, tail: string):
   const suffix = tail ? `.${tail}` : '';
   const imported = importedModule(env, facts, name);
   if (imported) {
-    const where = imported.module !== null ? `mod:${imported.module}` : `pkg:${imported.source}`;
-    return [`${where}#${imported.exported}${suffix}`];
+    if (imported.module === null) return [`pkg:${imported.source}#${imported.exported}${suffix}`];
+    const own = `mod:${imported.module}#${imported.exported}${suffix}`;
+    // `import * as events from './events'`: `events.bus` is what that module exports as `bus`.
+    const [member, ...rest] = tail.split('.');
+    const exported = imported.exported === '*' ? member : imported.exported;
+    const path = imported.exported === '*' ? rest.join('.') : tail;
+    if (!exported) return [own];
+    const binding = exportedBinding(env, imported.module, exported);
+    const keys = new Set([own, ...binding.keys.map((key) => (path ? `${key}.${path}` : key))]);
+    if (binding.made && !path) keys.add(`made:${binding.made.id}`);
+    return [...keys];
   }
   const decl = nodesNamedIn(facts.nodes, name).find((n) =>
     (n.kind === 'constant' || n.kind === 'variable') && n.name === name &&
@@ -925,13 +947,56 @@ function findModuleKeys(env: Env, facts: FileFacts, name: string, tail: string):
   if (!decl) return null;
   const keys = [`bind:${facts.file}#${name}${suffix}`];
   for (const exported of exportNamesOf(env, facts, name)) keys.push(`mod:${facts.file}#${exported}${suffix}`);
-  const { text, start } = textOf(facts, decl);
-  const made = new RegExp(String.raw`(?<![\w$.])${escapeRe(name)}\s*(?::\s*[\w$.<>, ]+)?=\s*(?:await\s+)?new\s+([A-Za-z_$][\w$]*)`).exec(text);
-  if (made) {
-    const cls = classNamed(env, facts, made[1]!, lineOf(facts, start + made.index));
-    if (cls) keys.push(...objectKeys(cls, tail));
-  }
+  const cls = madeClass(env, facts, decl);
+  if (cls) keys.push(...objectKeys(cls, tail));
   return keys;
+}
+
+/** The class `C` of a binding declared as `new C()`. */
+function madeClass(env: Env, facts: FileFacts, decl: Node): Node | null {
+  const { text, start } = textOf(facts, decl);
+  const made = new RegExp(String.raw`(?<![\w$.])${escapeRe(decl.name)}\s*(?::\s*[\w$.<>, ]+)?=\s*(?:await\s+)?new\s+([A-Za-z_$][\w$]*)`).exec(text);
+  return made ? classNamed(env, facts, made[1]!, lineOf(facts, start + made.index)) : null;
+}
+
+/** What a module hands out under one name: the identities of the binding it leads to, and the class that one is made of. */
+interface ExportedBinding { keys: string[]; made: Node | null }
+
+/**
+ * The binding `module` exports as `exported`, followed through the modules
+ * that hand it on (`export { bus } from './bus'`, `export * from './bus'`, or
+ * imported and exported again), so that an import of it through one of them
+ * is the same object as an import from where it is declared.
+ */
+function exportedBinding(env: Env, module: string, exported: string): ExportedBinding {
+  return kept(env.exported, `${module}\n${exported}`, () => findExportedBinding(env, module, exported, 0) ?? { keys: [], made: null });
+}
+
+function findExportedBinding(env: Env, module: string, exported: string, depth: number): ExportedBinding | null {
+  const content = env.ctx.readFile(module);
+  if (!content || depth > 4) return null;
+  const nodes = env.ctx.getNodesInFile(module);
+  const facts = kept(env.moduleFacts, module, () => fileFacts(env.ctx, module, content));
+  const decl = nodes.find((n) => (n.kind === 'constant' || n.kind === 'variable') && !n.qualifiedName.includes('::') && exportNamesOf(env, facts, n.name).includes(exported));
+  if (decl) return { keys: [`bind:${module}#${decl.name}`, `mod:${module}#${exported}`], made: madeClass(env, facts, decl) };
+  const next = (source: string, name: string): ExportedBinding | null => {
+    const file = resolveImportPath(source, module, facts.language, env.ctx);
+    return file ? findExportedBinding(env, file, name, depth + 1) ?? { keys: [`mod:${file}#${name}`], made: null } : null;
+  };
+  const rows = (env.ctx.getBindings?.(module) ?? []).filter((row) => row.kind === 'reexport' && row.targetSpec);
+  const named = rows.find((row) => row.name !== '*' && (row.exportedAs ?? row.name) === exported);
+  if (named) return next(named.targetSpec!, named.name);
+  const passed = env.ctx.getImportMappings(module, facts.language)
+    .find((m) => !m.isNamespace && exportNamesOf(env, facts, m.localName).includes(exported));
+  if (passed) return next(passed.source, passed.isDefault ? 'default' : passed.exportedName);
+  if (exported === 'default') return null;
+  for (const row of rows) {
+    if (row.name !== '*' || (row.exportedAs ?? '*') !== '*') continue;
+    const file = resolveImportPath(row.targetSpec!, module, facts.language, env.ctx);
+    const found = file ? findExportedBinding(env, file, exported, depth + 1) : null;
+    if (found) return found;
+  }
+  return null;
 }
 
 /** The module `name` is imported from in `facts.file` (null for a package), and the export the import names. */
