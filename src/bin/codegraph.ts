@@ -912,6 +912,7 @@ async function runInit(
       if (seeded) {
         const { source, sync } = seeded;
         clack.log.success(`Initialized in ${projectPath} from the index in ${source.root}`);
+        if (options.localOnly) applyLocalOnlyGitignore(clack, projectPath);
         clack.log.info(
           `${formatNumber(source.changedFiles)} files changed since that index's commit; ` +
           `synced ${formatNumber(sync.filesAdded)} added, ${formatNumber(sync.filesModified)} modified, ` +
