@@ -225,6 +225,13 @@ struct Walker<'t> {
     object_path_owners: HashMap<u32, String>,
     /// ownsObjectLiterals: false for a generated or minified bundle (#2300).
     owns_objects: bool,
+    /// The functions and classes each scope declares, by (scope row, name):
+    /// what a `Ctor.prototype.m = function () {…}` or `Ctor.m = function () {…}`
+    /// written in that scope hangs its method on (#2966).
+    scope_declarations: HashMap<(u32, String), (u32, &'static str)>,
+    /// The function of a `module.exports = {…}` member being extracted: the
+    /// module exports it (#2966).
+    exported_member_fn: Option<usize>,
 }
 
 
@@ -285,6 +292,8 @@ impl<'t> Walker<'t> {
             import_decls: HashMap::new(),
             scoped_rows: HashMap::new(),
             cjs_fn_exports: Vec::new(),
+            scope_declarations: HashMap::new(),
+            exported_member_fn: None,
         }
     }
 
@@ -409,6 +418,9 @@ impl<'t> Walker<'t> {
         // Containment edge from the current scope.
         let parent_row = self.top_row();
         self.tables.push_contains(parent_row, row);
+        if kind == "function" || kind == "class" {
+            self.scope_declarations.insert((parent_row, name.to_string()), (row, kind));
+        }
 
         self.node_ids.push(id);
         if kind == "function" || kind == "method" {
@@ -599,6 +611,17 @@ impl<'t> Walker<'t> {
             // its declarator, like at module scope. Mirrors
             // TreeSitterExtractor's declaratorBoundFunction.
             if self.declarator_bound_function(node) {
+                self.extract_function(node, None);
+                return;
+            }
+            // `Ctor.prototype.m = function () {…}` in a body — a module
+            // wrapper, a factory — is a method of the constructor declared
+            // beside it (#2966).
+            let constructor_member = node
+                .parent()
+                .filter(|p| p.kind() == "assignment_expression")
+                .is_some_and(|assignment| self.constructor_member(assignment, node).is_some());
+            if constructor_member {
                 self.extract_function(node, None);
                 return;
             }
