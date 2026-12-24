@@ -151,9 +151,8 @@ pub(super) struct NodeTable {
     pub(super) empty: NodeList,
 }
 
-/// The languages whose `field` nodes are an object literal's data members
-/// (src/resolution/object-members.ts, #3408). Code reaches one through its
-/// owner, never bare, so no lookup by name, file or kind returns one.
+/// The languages whose `field` nodes are an object literal's data members, which
+/// no lookup but the one by id returns (src/resolution/object-members.ts, #3408).
 const OBJECT_DATA_MEMBER_LANGUAGES: [&str; 8] = ["typescript", "tsx", "javascript", "jsx", "arkts", "vue", "svelte", "astro"];
 
 fn is_object_data_member(n: &KNode) -> bool {

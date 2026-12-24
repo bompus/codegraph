@@ -1,14 +1,11 @@
 /**
  * An object literal's data members, and the resolver (upstream #3408).
  *
- * `const ErrorCodes = { ParseError: -32700, … }` gives a documented
- * `ParseError` a node so that it can be found by its name and by its comment.
- * It is a `field` node, the only thing of that kind the JavaScript family has.
- * Code reaches it through its owner, `ErrorCodes.ParseError`, never bare, so
- * it is never what a reference means and the resolver is never shown it:
- * offered as one more node of its name, it made every `new ParseError()` a
- * choice between two. The kernel's node table leaves the same rows out
- * (codegraph-kernel/src/resolve/node_table.rs, OBJECT_DATA_MEMBER_LANGUAGES).
+ * A documented `ParseError` in `const ErrorCodes = { ParseError: -32700, … }`
+ * is a `field` node, the only thing of that kind the JavaScript family has, so
+ * that a search finds it. Code reaches it through its owner, never bare, so the
+ * resolver is never shown it: it made every `new ParseError()` a choice between
+ * two. The kernel's node table (resolve/node_table.rs) leaves out the same rows.
  */
 import type { Node } from '../types';
 

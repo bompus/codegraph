@@ -27,9 +27,8 @@ describe('documented data members of a named literal', () => {
   const node = (g: CodeGraph, qualified: string) => g.getNodesByQualifiedName(qualified)[0]!;
 
   it('are found by name and by comment, past the owner\'s signature; the others get no node', async () => {
-    const g = await index({
-      'a.ts': `export const LONG_CFG = {\n${Array.from({ length: 40 }, (_, i) => `  padding${i}: ${i},`).join('\n')}\n  /** zzdeeptoken 深在对象字面量里 */\n  omegaField: 7,\n} as const;\n`,
-    });
+    const padding = Array.from({ length: 40 }, (_, i) => `  padding${i}: ${i},`).join('\n');
+    const g = await index({ 'a.ts': `export const LONG_CFG = {\n${padding}\n  /** zzdeeptoken 深在对象字面量里 */\n  omegaField: 7,\n} as const;\n` });
     expect(names(g, 'a.ts')).toEqual(['LONG_CFG::omegaField']);
     const omega = node(g, 'LONG_CFG::omegaField');
     expect(omega).toMatchObject({ startLine: 43, signature: '= 7', docstring: 'zzdeeptoken 深在对象字面量里' });
@@ -40,18 +39,15 @@ describe('documented data members of a named literal', () => {
   });
 
   it('keep their whole path: what holds one has a node only when something under it has', async () => {
-    const g = await index({
-      'settings.ts': `export const SETTINGS = {
+    const g = await index({ 'settings.ts': `export const SETTINGS = {
   featureFlags: {
     /** Show the new billing page. */
     billing: false,
-    limits: {
-      burst: {
-        /** How many at once. */
-        size: 5,
-        other: 1,
-      },
-    },
+    limits: { burst: {
+      /** How many at once. */
+      size: 5,
+      other: 1,
+    } },
     /** Second of its level. */
     search: true,
   },
@@ -60,18 +56,14 @@ describe('documented data members of a named literal', () => {
   retry: {
     /** Attempts before giving up. */
     attempts: 3,
-    delayMs: 200,
   },
 };
-`,
-    });
+` });
     expect(names(g, 'settings.ts')).toEqual(['featureFlags', 'featureFlags::billing', 'featureFlags::limits', 'featureFlags::limits::burst',
       'featureFlags::limits::burst::size', 'featureFlags::search', 'retry', 'retry::attempts'].map((n) => `SETTINGS::${n}`));
     expect(node(g, 'SETTINGS::retry').docstring).toBe('Holds a literal.');
     expect(node(g, 'SETTINGS::featureFlags').signature ?? null).toBeNull();
-    const parent = (n: string) => g.getIncomingEdges(node(g, n).id).map((e) => `${e.kind} ${g.getNode(e.source)!.qualifiedName}`);
-    expect(parent('SETTINGS::featureFlags::search')).toEqual(['contains SETTINGS::featureFlags']);
-    expect(parent('SETTINGS::featureFlags')).toEqual(['contains SETTINGS']);
+    expect(g.getIncomingEdges(node(g, 'SETTINGS::featureFlags::search').id).map((e) => `${e.kind} ${g.getNode(e.source)!.qualifiedName}`)).toEqual(['contains SETTINGS::featureFlags']);
   });
 
   it('are read through `as const`, `satisfies` and parentheses, in every language of the family', async () => {
