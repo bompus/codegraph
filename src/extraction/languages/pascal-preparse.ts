@@ -408,22 +408,40 @@ function scanForInVariable(s: string, forEnd: number, ranges: number[]): number 
   return i;
 }
 
+/** The index after the bracket that closes the one at `open`, or -1 when `max` characters don't hold it. */
+function bracketEnd(s: string, open: number, max: number): number {
+  let depth = 0;
+  for (let i = open; i < Math.min(s.length, open + max); i++) {
+    const k = commentOrStringEnd(s, i);
+    const c = s.charCodeAt(i);
+    if (k >= 0) i = k - 1;
+    else if (c === CH_LPAREN || c === CH_LBRACKET) depth++;
+    else if ((c === CH_RPAREN || c === CH_RBRACKET) && --depth === 0) return i + 1;
+  }
+  return -1;
+}
+
 /**
  * After a `property` keyword running from `start` to `propertyEnd`,
  * recognize a property override, which names an inherited property without
  * its type to publish it or change a specifier — `property OwnsObjects;`,
  * `property Cursor default crIBeam;`, `property Color stored IsColorStored;`
  * — and push its range, keyword (or the `class` before it) to `;`, onto
- * `ranges`. A name followed by `:` or by an index list (`property
- * Items[Index: Integer]: T`) declares a property the grammar knows. Returns
- * the index to resume scanning from.
+ * `ranges`. An override of an array property may repeat its index list
+ * (`property Items[Index: Integer]; default;`). A `:` after the name or the
+ * list declares a property the grammar knows. Returns the index to resume
+ * scanning from.
  */
 function scanPropertyOverride(s: string, start: number, propertyEnd: number, ranges: number[]): number {
   const nameStart = skipTrivia(s, propertyEnd);
   if (!isIdentStart(s.charCodeAt(nameStart))) return propertyEnd;
-  const i = skipTrivia(s, wordEnd(s, nameStart + 1));
-  const next = s.charCodeAt(i);
-  if (next === CH_COLON || next === CH_LBRACKET) return propertyEnd;
+  let i = skipTrivia(s, wordEnd(s, nameStart + 1));
+  if (s.charCodeAt(i) === CH_LBRACKET) {
+    const listEnd = bracketEnd(s, i, MAX_OVERRIDE_LENGTH);
+    if (listEnd < 0) return propertyEnd;
+    i = skipTrivia(s, listEnd);
+  }
+  if (s.charCodeAt(i) === CH_COLON) return propertyEnd;
   const end = semicolonEnd(s, i, MAX_OVERRIDE_LENGTH);
   if (end < 0) return propertyEnd;
   const classStart = classBefore(s, start);
