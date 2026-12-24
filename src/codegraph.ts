@@ -35,7 +35,10 @@ import {
 } from './types';
 import { DatabaseConnection, getDatabasePath, removeDatabaseFiles } from './db';
 import { WalCheckpointValve, resolveWalValveMb } from './db/wal-valve';
-import { withoutObjectDataMembers } from './resolution/object-members';
+import { isObjectDataMember, withoutObjectDataMembers } from './resolution/object-members';
+import { isQualifiedSymbol, lastQualifierPart, matchesSymbol } from './graph/symbol-lookup';
+import { listedMemberOwner } from './search/object-member-names';
+import { isTestFile } from './search/query-utils';
 import { QueryBuilder, type NodeSpan } from './db/queries';
 import { importPathKeys, moduleReferenceKeys } from './db/reference-tail';
 import {
@@ -3082,6 +3085,29 @@ export class CodeGraph {
   }
 
   /**
+   * Every member of an object literal of exactly this name, alone or with its
+   * owner (`SETTINGS.billing.graceDays`), that has no node, tests' left out:
+   * each a `field` made from its owner's list.
+   */
+  getMembersNamed(symbol: string): Node[] {
+    const last = isQualifiedSymbol(symbol) ? lastQualifierPart(symbol) : symbol;
+    const found = this.queries.findObjectMembers(last, Infinity, { wanted: (name, file) => name === last && !isTestFile(file) }).map((r) => r.node);
+    return last === symbol ? found : found.filter((n) => matchesSymbol(n, symbol));
+  }
+
+  /** The declaration that holds an object literal's member, listed or a node; null for any other node. */
+  getMemberHolder(node: Node): Node | null {
+    const listed = listedMemberOwner(node.id);
+    if (listed) return this.getNode(listed);
+    let holder: Node | null = null;
+    for (let held: Node | null = node; held && isObjectDataMember(held); held = holder) {
+      const above: Edge | undefined = this.getIncomingEdges(held.id, ['contains'])[0];
+      holder = above ? this.getNode(above.source) : null;
+    }
+    return holder;
+  }
+
+  /**
    * Search nodes by text
    */
   searchNodes(query: string, options?: SearchOptions): SearchResult[] {
@@ -3702,8 +3728,8 @@ export class CodeGraph {
    * @param nodeId - ID of the node
    * @returns Code string or null if not found
    */
-  async getCode(nodeId: string): Promise<string | null> {
-    return this.contextBuilder.getCode(nodeId);
+  async getCode(node: string | Node): Promise<string | null> {
+    return this.contextBuilder.getCode(node);
   }
 
   /** Indexed source and include sites for copybooks named in the query. */

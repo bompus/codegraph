@@ -13,6 +13,25 @@ const MAX_DEPTH = 32;
 /** How much of a member's value its signature shows. */
 const VALUE_CHARS = 60;
 
+/** An owner's members by name (search/object-member-names.ts). */
+export class MemberList {
+  names = '';
+  lines = '';
+  private line = 0;
+
+  token(token: string): void {
+    this.names += (this.names ? ' ' : '') + token;
+  }
+
+  add(name: string, member: SyntaxNode): void {
+    this.token(name);
+    const start = member.startPosition.row + 1;
+    const more = member.endPosition.row + 1 - start;
+    this.lines += `${this.lines ? ' ' : ''}${start - this.line}${more > 0 ? `+${more}` : ''}`;
+    this.line = start;
+  }
+}
+
 /** What the walk needs of the extractor. */
 export interface DataMemberHost {
   source: string;
@@ -21,6 +40,8 @@ export interface DataMemberHost {
   /** Makes a `field` under the scope on top, and puts it there; false when it could not. */
   enterField: (name: string, member: SyntaxNode, extra: Partial<Node>) => boolean;
   leave: () => void;
+  /** Takes the name of every member, when the owner lists them. */
+  list: MemberList | null;
 }
 
 /** A member that holds the literal being walked; `made` once it has a node. */
@@ -50,6 +71,10 @@ export function walkDataMembers(host: DataMemberHost, literal: SyntaxNode, holde
     const nested = holders.length + 1 < MAX_DEPTH ? objectLiteralOf(value) : null;
     // The comment above the member, never the one trailing the member before it.
     const docstring = commented ? getPrecedingDocstring(member, host.source, [], true) : undefined;
+    // Listed before what it holds, with `#` before one that has a node.
+    const { list } = host;
+    const before = list?.names.length ?? 0;
+    list?.add(name, member);
     holders.push({ member, name, made: false });
     if (docstring) {
       const text = value && !nested ? getNodeText(value, host.source) : '';
@@ -60,7 +85,17 @@ export function walkDataMembers(host: DataMemberHost, literal: SyntaxNode, holde
         holder.made ||= host.enterField(holder.name, holder.member, i === holders.length - 1 ? { docstring, signature } : {});
       });
     }
-    if (nested) walkDataMembers(host, nested, holders);
-    if (holders.pop()?.made) host.leave();
+    if (nested) {
+      const named = list?.names ?? '';
+      list?.token('{');
+      const inner = list?.names.length;
+      walkDataMembers(host, nested, holders);
+      if (list && list.names.length === inner) list.names = named;
+      else list?.token('}');
+    }
+    if (holders.pop()?.made) {
+      host.leave();
+      if (list) list.names = `${list.names.slice(0, before && before + 1)}#${list.names.slice(before && before + 1)}`;
+    }
   }
 }

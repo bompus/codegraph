@@ -461,6 +461,12 @@ impl Tables {
         });
     }
 
+    /// Sets the `extraJson` of a row already written.
+    pub fn set_node_extra_json(&mut self, row: u32, (at, len): StrRef) {
+        let slot = row as usize * NODE_ROW_SIZE + 84;
+        self.nodes[slot..slot + 8].copy_from_slice(&(u64::from(at) | u64::from(len) << 32).to_le_bytes());
+    }
+
     pub fn push_edge(&mut self, r: &EdgeRow) {
         let buf = &mut self.edges;
         buf.extend_from_slice(&r.source_idx.to_le_bytes());

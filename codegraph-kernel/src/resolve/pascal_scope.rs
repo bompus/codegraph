@@ -41,6 +41,8 @@
 
 use super::*;
 use tables::{PASCAL_SYSTEM_NAMES, RTL_PROCEDURAL_TYPES};
+#[path = "pascal_types.rs"]
+mod pascal_types;
 
 const PARENLESS: &str =
     r"^\{(call|read|ref|recv|args)(?:=([^@}]+))?(?:@([^}]+))?\}\.(.+)$";
