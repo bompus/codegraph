@@ -753,35 +753,45 @@ impl KernelResolver {
         visited: &mut HashSet<String>,
         depth: usize,
     ) -> Res<Option<Arc<KNode>>> {
-        const REEXPORT_MAX_DEPTH: usize = 8;
-        if depth > REEXPORT_MAX_DEPTH {
-            return Ok(None);
-        }
         let fresh = depth == 0 && visited.is_empty();
-        // A chain may re-enter a file for another name (`index.js` re-exports
-        // `card.js`'s default, which is `index.js`'s `real`), so a visit is a
-        // (file, wanted export) pair, not a file.
-        let visit_key = format!(
-            "{}\0{}{}\0{}\0{}",
-            file_path,
-            if want.is_default { 1 } else { 0 },
-            if want.is_namespace { 1 } else { 0 },
-            want.exported_name,
-            want.member_name.as_deref().unwrap_or(""),
-        );
+        let visit_key = visit_key(file_path, want);
         let memo_key = if fresh { Some(format!("{visit_key}\0{language}")) } else { None };
         if let Some(k) = &memo_key {
             if let Some(hit) = self.exported_symbol_memo.get(k) {
                 return Ok(hit.clone());
             }
         }
-        if !visited.insert(visit_key) {
-            return Ok(None);
-        }
-
         if language == "python" {
+            if !visited.insert(visit_key) {
+                return Ok(None);
+            }
             let name = want.member_name.as_deref().unwrap_or(&want.exported_name);
             return self.python_module_symbol(file_path, name, depth, &mut HashSet::new());
+        }
+        // Among what `export *` lines hand on, a module's own export of the name
+        // answers before any module's member of an object, whichever line comes
+        // first (#3233). What a file exports by name beats every star line.
+        let mut found = self.walk_exports(file_path, want, language, &mut visited.clone(), depth, MemberTier::Named)?;
+        if found.is_none() {
+            found = self.walk_exports(file_path, want, language, visited, depth, MemberTier::Any)?;
+        }
+        self.memo_symbol_opt(memo_key, found)
+    }
+
+    /// One walk over what a module exports as `want`, through its re-exports;
+    /// `members` says when a member of something else in a file may answer.
+    fn walk_exports(
+        &mut self,
+        file_path: &str,
+        want: &ExportWant,
+        language: &str,
+        visited: &mut HashSet<String>,
+        depth: usize,
+        members: MemberTier,
+    ) -> Res<Option<Arc<KNode>>> {
+        const REEXPORT_MAX_DEPTH: usize = 8;
+        if depth > REEXPORT_MAX_DEPTH || !visited.insert(visit_key(file_path, want)) {
+            return Ok(None);
         }
         let export_index = self.file_export_index(file_path)?;
         // 1. Direct hit.
@@ -791,26 +801,26 @@ impl KernelResolver {
                 .or_else(|| export_index.default_component.clone())
                 .or_else(|| export_index.default_fn_class.clone().filter(|_| export_index.default_expr));
             if let Some(d) = direct {
-                return self.memo_symbol_opt(memo_key, Some(d.clone()));
+                return Ok(Some(d.clone()));
             }
         } else if want.is_namespace && want.member_name.is_some() {
             if let Some(d) = export_index.by_name.get(want.member_name.as_deref().unwrap()) {
-                return self.memo_symbol_opt(memo_key, Some(d.clone()));
+                return Ok(Some(d.clone()));
             }
             // `module.exports = require('./lib/m')` forwards the whole module.
             if let Some(next) = self.common_js_requirement(file_path, language)? {
-                if let Some(forwarded) = self.find_exported_symbol(&next, want, language, visited, depth + 1)? {
-                    return self.memo_symbol_opt(memo_key, Some(forwarded));
+                if let Some(forwarded) = self.walk_exports(&next, want, language, visited, depth + 1, members)? {
+                    return Ok(Some(forwarded));
                 }
             }
         } else if let Some(d) = export_index.by_name.get(&want.exported_name) {
-            return self.memo_symbol_opt(memo_key, Some(d.clone()));
+            return Ok(Some(d.clone()));
         }
 
         // 2. Named re-exports.
         let reexports = self.reexports(file_path)?;
         if reexports.is_empty() {
-            return self.memo_symbol_opt(memo_key, exported_member(&export_index, want));
+            return Ok((members == MemberTier::Any).then(|| exported_member(&export_index, want)).flatten());
         }
         // A namespace member (`ns.clone` through `import * as ns`) is
         // forwarded under the member's own name.
@@ -825,52 +835,121 @@ impl KernelResolver {
             if rex.kind == "named" && rex.exported_name.as_deref() == Some(target_name.as_str()) {
                 let next = self.resolve_import_path(&rex.source, file_path, language)?;
                 let Some(next) = next else { continue };
-                let chained = self.find_exported_symbol(
-                    &next,
-                    &ExportWant {
-                        is_default: rex.original_name.as_deref() == Some("default"),
-                        is_namespace: false,
-                        exported_name: rex.original_name.clone().unwrap_or_default(),
-                        member_name: None,
-                    },
-                    language,
-                    visited,
-                    depth + 1,
-                )?;
-                if chained.is_some() {
-                    return self.memo_symbol_opt(memo_key, chained);
+                let want = ExportWant {
+                    is_default: rex.original_name.as_deref() == Some("default"),
+                    is_namespace: false,
+                    exported_name: rex.original_name.clone().unwrap_or_default(),
+                    member_name: None,
+                };
+                // Named here, so what it reaches is the answer, a member too,
+                // before any star line's, unless a star line led here.
+                let mut chained = self.walk_exports(&next, &want, language, &mut visited.clone(), depth + 1, members)?;
+                if chained.is_none() && members == MemberTier::Named {
+                    chained = self.walk_exports(&next, &want, language, visited, depth + 1, MemberTier::Any)?;
+                }
+                if chained.is_some() || self.namespace_export_module(&next, &want.exported_name, language)?.is_some() {
+                    return Ok(chained);
                 }
             }
+        }
+        // A namespace this file exports by name is no node, and no star line's.
+        if !want.is_namespace && !want.is_default && self.named_namespace_source(file_path, &want.exported_name, language)?.is_some() {
+            return Ok(None);
         }
         // Namespace exports consume one path segment without exposing their members flat.
         if want.is_namespace {
             if let Some((head, rest)) = want.member_name.as_deref().and_then(|m| m.split_once('.')) {
-                if let Some(rex) = reexports.iter().find(|r| r.kind == "namespace" && r.exported_name.as_deref() == Some(head)) {
-                    let result = if let Some(next) = self.resolve_import_path(&rex.source, file_path, language)? {
-                        self.find_exported_symbol(&next, &ExportWant {
-                            is_default: false, is_namespace: true,
-                            exported_name: rest.split('.').next().unwrap_or("").to_string(),
-                            member_name: Some(rest.to_string()),
-                        }, language, visited, depth + 1)?
-                    } else { None };
-                    return self.memo_symbol_opt(memo_key, result);
+                if let Some(next) = self.namespace_export_module(file_path, head, language)? {
+                    return self.walk_exports(&next, &ExportWant {
+                        is_default: false, is_namespace: true,
+                        exported_name: rest.split('.').next().unwrap_or("").to_string(),
+                        member_name: Some(rest.to_string()),
+                    }, language, visited, depth + 1, members);
                 }
             }
         }
-        if want.is_default { return self.memo_symbol_opt(memo_key, None); }
+        if want.is_default { return Ok(None); }
+        let behind_star = if members == MemberTier::Named { MemberTier::Never } else { members };
         // 3. Wildcard re-exports.
         for rex in reexports.iter() {
             if rex.kind == "wildcard" {
                 let next = self.resolve_import_path(&rex.source, file_path, language)?;
                 let Some(next) = next else { continue };
                 let chained =
-                    self.find_exported_symbol(&next, want, language, visited, depth + 1)?;
+                    self.walk_exports(&next, want, language, visited, depth + 1, behind_star)?;
                 if chained.is_some() {
-                    return self.memo_symbol_opt(memo_key, chained);
+                    return Ok(chained);
                 }
             }
         }
-        self.memo_symbol_opt(memo_key, exported_member(&export_index, want))
+        Ok((members == MemberTier::Any).then(|| exported_member(&export_index, want)).flatten())
+    }
+
+    /// The module whose namespace object `file` exports as `name` (#2951):
+    /// `export * as name from './m'`, or zod's `import * as z from
+    /// './external.js'; export { z }`, through the barrels that hand it on.
+    pub(super) fn namespace_export_module(&mut self, file: &str, name: &str, language: &str) -> Res<Option<String>> {
+        let key = format!("{file}\0{name}\0{language}");
+        if let Some(hit) = self.namespace_export_memo.get(&key) {
+            return Ok(hit.clone());
+        }
+        let found = self.namespace_export_walk(file, name, language, &mut HashSet::new())?;
+        self.namespace_export_memo.insert(key, found.clone());
+        Ok(found)
+    }
+
+    /// `seen` holds every (file, name) asked, so a wide barrel or a cycle costs
+    /// each once; its bound only keeps a chain of files off the stack's end.
+    fn namespace_export_walk(&mut self, file: &str, name: &str, language: &str, seen: &mut HashSet<String>) -> Res<Option<String>> {
+        if seen.len() > 1024 || !seen.insert(format!("{file}\0{name}")) || self.file_export_index(file)?.by_name.contains_key(name) {
+            return Ok(None);
+        }
+        if let Some(source) = self.named_namespace_source(file, name, language)? {
+            return Ok(Some(source));
+        }
+        // By name first: it beats every star line.
+        let reexports = self.reexports(file)?;
+        for kind in ["named", "wildcard"] {
+            for rex in reexports.iter().filter(|r| r.kind == kind) {
+                let wanted = match kind {
+                    "wildcard" => name.to_string(),
+                    _ if rex.exported_name.as_deref() == Some(name) => rex.original_name.clone().unwrap_or_default(),
+                    _ => continue,
+                };
+                if let Some(next) = self.resolve_import_path(&rex.source, file, language)? {
+                    if let Some(found) = self.namespace_export_walk(&next, &wanted, language, seen)? { return Ok(Some(found)); }
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// The module `file` itself exports as the namespace `name`, by an `export
+    /// * as` line or an import of one it exports.
+    fn named_namespace_source(&mut self, file: &str, name: &str, language: &str) -> Res<Option<String>> {
+        if let Some(rex) = self.reexports(file)?.iter().find(|r| r.kind == "namespace" && r.exported_name.as_deref() == Some(name)) {
+            return self.resolve_import_path(&rex.source, file, language);
+        }
+        let local = self.bindings(file)?.iter().find(|b| b.kind == "import" && b.exported_as.as_deref() == Some(name)).map(|b| b.name.clone());
+        let Some(local) = local else { return Ok(None) };
+        let import = self.import_mappings(file)?.iter().find(|m| m.is_namespace && m.local_name == local).cloned();
+        import.map_or(Ok(None), |import| self.resolve_import_path(&import.source, file, language))
+    }
+
+    /// Whether `root` is a module's namespace where `r` is written: `import * as
+    /// root`, or an import of a name another module exports as one, that no
+    /// parameter or local hides there.
+    pub(super) fn is_namespace_import(&mut self, r: &ResolveRefIn, root: &str) -> Res<bool> {
+        let Some(import) = self.import_mappings(&r.file_path)?.iter().find(|m| m.local_name == root).cloned() else { return Ok(false) };
+        if self.receiver_binding(root, r)?.is_some_and(|b| matches!(b.kind.as_str(), "param" | "local")) {
+            return Ok(false);
+        }
+        if import.is_namespace {
+            return Ok(true);
+        }
+        let Some(module) = self.resolve_import_path(&import.source, &r.file_path, &r.language)? else { return Ok(false) };
+        let name = if import.is_default { "default" } else { &import.exported_name };
+        Ok(self.namespace_export_module(&module, name, &r.language)?.is_some())
     }
 
     pub(super) fn memo_symbol_opt(
@@ -883,6 +962,25 @@ impl KernelResolver {
         }
         Ok(v)
     }
+}
+
+/// When a walk over a module's exports takes a member of something else in a file.
+#[derive(Clone, Copy, PartialEq)]
+enum MemberTier {
+    /// Only through names the files export one by one, no star line crossed.
+    Named,
+    /// Not yet: a star line was crossed, and a real export elsewhere wins.
+    Never,
+    /// Anywhere: no module exports the name itself.
+    Any,
+}
+
+/// A chain may re-enter a file for another name (`index.js` re-exports
+/// `card.js`'s default, which is `index.js`'s `real`), so a visit is a (file,
+/// wanted export) pair, not a file.
+fn visit_key(file: &str, want: &ExportWant) -> String {
+    let member = want.member_name.as_deref().unwrap_or("");
+    format!("{file}\0{}{}\0{}\0{member}", want.is_default as u8, want.is_namespace as u8, want.exported_name)
 }
 
 /// The last answer for a named import: a member of something in the file, as
