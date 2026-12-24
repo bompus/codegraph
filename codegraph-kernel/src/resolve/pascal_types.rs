@@ -2,6 +2,7 @@
 //! chain of members, a typecast, a local, a function's result, an element.
 
 use super::super::pascal_overloads::past_text;
+use super::pascal_locals::{code_lines, pascal_result_text};
 use super::*;
 
 /// One link of an expression: `Items[I]` is `Items`, indexed; `TFoo.Create(Self)` two, the second called.
@@ -66,11 +67,6 @@ fn links_of(text: &str) -> Option<Vec<Link>> {
         }
         rest = rest.strip_prefix('.')?.trim_start();
     }
-}
-
-/// A line without its comments and strings.
-pub(super) fn code_only(line: &str) -> String {
-    re!(r"//.*$|\{[^}]*\}|\(\*.*?\*\)|'(?:[^']|'')*'").replace_all(line, " ").into_owned()
 }
 
 impl KernelResolver {
@@ -250,26 +246,33 @@ impl KernelResolver {
             return self.pascal_class_written(&element[1], from_file);
         }
         let Some(name) = name.filter(|_| depth <= 3) else { return Ok(None) };
-        for alias in self.pascal_types_named(&name.rsplit('.').next().unwrap_or(&name).to_lowercase())? {
-            if alias.kind == "type_alias" {
-                let aliased = self.pascal_aliased_type_text(&alias)?;
-                if let Some(ty) = self.pascal_type_of_text(&aliased, &alias.file_path, true, depth + 1)? {
-                    return Ok(Some(ty));
-                }
+        let aliases = self.pascal_types_written(&name, &["type_alias"], from_file)?;
+        for alias in &aliases {
+            let aliased = self.pascal_aliased_type_text(alias)?;
+            if let Some(ty) = self.pascal_type_of_text(&aliased, &alias.file_path, true, depth + 1)? {
+                return Ok(Some(ty));
             }
+        }
+        if !aliases.is_empty() {
+            return Ok(None);
         }
         let class = self.pascal_class_written(&name, from_file)?;
         self.pascal_element_or(class, true)
     }
 
-    /// The class a written name means in `from_file`: `Unit.TFoo` is that
-    /// unit's, whose name may leave out a namespace (`Vcl.Forms`), and
-    /// `TOuter.TInner` the class nested in that one. None for another unit's.
+    /// The class a written name means in `from_file`.
     fn pascal_class_written(&mut self, name: &str, from_file: &str) -> Res<Option<Arc<KNode>>> {
-        let parts: Vec<&str> = name.split('.').collect();
-        if parts.len() == 1 {
+        if !name.contains('.') {
             return self.pascal_class_named(name, from_file);
         }
+        Ok(pascal_declaration_of(self.pascal_types_written(name, CLASS_KINDS, from_file)?))
+    }
+
+    /// The types of `kinds` a written name means in `from_file`: `Unit.TFoo` is
+    /// that unit's, whose name may leave out a namespace (`Vcl.Forms`), and
+    /// `TOuter.TInner` the one nested in that class. None for another unit's.
+    fn pascal_types_written(&mut self, name: &str, kinds: &[&str], from_file: &str) -> Res<Vec<Arc<KNode>>> {
+        let parts: Vec<&str> = name.split('.').collect();
         let named = self.pascal_named(&parts[parts.len() - 1].to_lowercase())?;
         let called = |qn: String| named.iter().filter(move |n| n.qualified_name.eq_ignore_ascii_case(&qn)).cloned().collect::<Vec<_>>();
         for i in (1..parts.len()).rev() {
@@ -279,12 +282,12 @@ impl KernelResolver {
             }
             let Some(unit) = unit else { continue };
             let files = self.pascal_own_unit_files(&unit)?;
-            let there = called(parts[i..].join("::")).into_iter().filter(|n| files.contains(&n.file_path) && CLASS_KINDS.contains(&n.kind.as_str()));
-            if let Some(class) = pascal_declaration_of(there.collect()) {
-                return Ok(Some(class));
+            let there: Vec<_> = called(parts[i..].join("::")).into_iter().filter(|n| files.contains(&n.file_path) && kinds.contains(&n.kind.as_str())).collect();
+            if !there.is_empty() {
+                return Ok(there);
             }
         }
-        Ok(pascal_declaration_of(self.pascal_visible_named(&called(parts.join("::")), CLASS_KINDS, from_file)?))
+        self.pascal_visible_named(&called(parts.join("::")), kinds, from_file)
     }
 
     /// What a class's default array property gives: `property Items[I: Integer]: TFoo …; default;`.
@@ -293,52 +296,15 @@ impl KernelResolver {
             let owner = c.qualified_name.to_lowercase();
             let Some(source) = self.read_file(&c.file_path) else { continue };
             let nodes = self.nodes_in_file(&c.file_path)?;
-            let default = nodes.iter().find(|n| {
+            for n in nodes.iter().filter(|n| n.kind == "property" && pascal_owner_of(n) == owner) {
                 let row = (n.start_line - 1).max(0) as usize;
-                n.kind == "property" && pascal_owner_of(n) == owner && {
-                    let head: String = source.iter().skip(row).take(2).map(|l| code_only(l) + " ").collect();
-                    re!(r"(?i)\bproperty\s+\w+\s*\[[^\]]*\][^;]*;\s*default\s*;").is_match(&head)
+                let head = code_lines(&source[row.min(source.len())..(row + 8).min(source.len())]).join(" ");
+                let default = Self::cached_regex(&format!(r"(?i)^\s*(?:class\s+)?property\s+{}\s*\[[^\]]*\][^;]*;\s*default\s*;", regex::escape(&n.name)))?;
+                if default.is_match(&head) {
+                    return self.pascal_value_type(n, false);
                 }
-            });
-            if let Some(property) = default {
-                return self.pascal_value_type(property, false);
             }
         }
         Ok(None)
     }
-
-    /// The declared type, as written, of a parameter or local the calling
-    /// routine declares above a reference, the nearest one; not one a routine
-    /// nested in it declares for itself.
-    fn pascal_local_type_text(&mut self, lower: &str, r: &ResolveRefIn) -> Res<Option<String>> {
-        let Some(source) = self.read_file(&r.file_path) else { return Ok(None) };
-        let from = self.pascal_routine_header_at(&r.file_path, r.line)?.max(1);
-        let name = regex::escape(lower);
-        let mentions = Self::cached_regex(&format!(r"(?i)\b{name}\b"))?;
-        let declares = Self::cached_regex(&format!(r"(?i)(?:^|[^.\w]){name}(?:\s*,\s*&?[A-Za-z_]\w*)*\s*:\s*([^;=)]+)"))?;
-        let created = Self::cached_regex(&format!(r"(?i)\bvar\s+{name}\s*:=\s*&?([A-Za-z_][\w.]*)\s*\.\s*create\b"))?;
-        let nodes = self.nodes_in_file(&r.file_path)?;
-        let mut found = None;
-        for line in (from..=r.line).rev() {
-            let Some(text) = source.get(line as usize - 1).filter(|l| mentions.is_match(l)) else { continue };
-            let text = code_only(text);
-            let Some(m) = declares.captures(&text).or_else(|| created.captures(&text)) else { continue };
-            // In a routine nested in this one, and not around the reference?
-            let elsewhere = nodes.iter().filter(|n| pascal_is_routine(n) && n.start_line > from && n.start_line <= line && n.end_line >= line && n.end_line < r.line);
-            let mut nested = false;
-            for n in elsewhere.cloned().collect::<Vec<_>>() {
-                nested |= self.pascal_is_nested_routine(&n)?;
-            }
-            if !nested {
-                found = Some(m[1].trim().to_string());
-                break;
-            }
-        }
-        Ok(found)
-    }
-}
-
-/// The result type a function's node declares, as written.
-fn pascal_result_text(routine: &KNode) -> Option<String> {
-    routine.return_type.clone().or_else(|| re!(r"(?:^|\))\s*:\s*([^;]+?)\s*;?\s*$").captures(routine.signature.as_deref()?).map(|m| m[1].to_string()))
 }

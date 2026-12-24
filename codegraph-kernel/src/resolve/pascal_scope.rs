@@ -41,6 +41,8 @@
 
 use super::*;
 use tables::{PASCAL_SYSTEM_NAMES, RTL_PROCEDURAL_TYPES};
+#[path = "pascal_locals.rs"]
+mod pascal_locals;
 #[path = "pascal_types.rs"]
 mod pascal_types;
 
@@ -148,6 +150,7 @@ pub(super) struct PasMemo {
     routine_qns: HashMap<String, bool>,
     supers: HashMap<String, Rc<Vec<String>>>,
     pointees: HashMap<String, Option<String>>,
+    locals: Option<Rc<pascal_locals::PascalLocals>>,
 }
 
 impl KernelResolver {
