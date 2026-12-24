@@ -62,6 +62,11 @@ describe('codegraph affected — links between a client and its server (#3320)',
       "import { loadItems } from './api'\n" +
         "test('loads items', () => loadItems())\n",
     );
+    // Two callers of one outside URL, each with its test. The graph keeps the URL in the first's file.
+    for (const name of ['rates', 'prices']) {
+      write(`client/${name}.js`, `export async function ${name} () { return fetch('https://rates.example.com/v1/latest') }\n`);
+      write(`client/${name}.test.js`, `import { ${name} } from './${name}'\ntest('${name}', () => ${name}())\n`);
+    }
     // A queue producer, with its test, and the consumer.
     write('jobs/queue.ts', "import { Queue } from 'bullmq'\nexport const emailQueue = new Queue('email')\n");
     write(
@@ -98,6 +103,11 @@ describe('codegraph affected — links between a client and its server (#3320)',
 
   it('selects a queue producer\'s test for a change to the consumer', () => {
     expect(affected(root, 'jobs/email.processor.ts')).toEqual(['jobs/signup.test.ts']);
+  });
+
+  it('does not tie two callers of one outside URL together, unless asked', () => {
+    expect(affected(root, 'client/prices.js')).toEqual(['client/prices.test.js']);
+    expect(affected(root, 'client/prices.js', '--cross-tier')).toEqual(['client/prices.test.js', 'client/rates.test.js']);
   });
 
   it('keeps the library call\'s answer unless asked to skip tiers', async () => {
