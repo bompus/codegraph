@@ -8,11 +8,14 @@
  * out with none of its symbols. What reads text for names now gets such a run
  * blanked, at its length (withoutLongRuns).
  */
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { CodeGraph } from '../src';
+import { initGrammars, loadGrammarsForLanguages } from '../src/extraction/grammars';
+import { tryKernelExtract } from '../src/extraction/kernel';
+import { TreeSitterExtractor } from '../src/extraction/tree-sitter';
 import { LONGEST_NAME_RUN, withoutLongRuns } from '../src/file-limits';
 
 /** What a case may take on a loaded machine. Each took three minutes. */
@@ -51,6 +54,21 @@ describe('a file that holds one long run of name characters', () => {
     const helper = cg.getNodesInFile(file).find((n) => n.name === 'helper')!;
     expect(cg.getCallers(helper.id).map((c) => c.node.name)).toEqual(['use']);
   }, 300_000);
+});
+
+describe('a document path in a string', () => {
+  beforeAll(async () => {
+    await initGrammars();
+    await loadGrammarsForLanguages(['typescript']);
+  });
+
+  it('is read alike by both extractors, and not where the string is one long run', () => {
+    const source = `export const GUIDE = "docs/guide.md";\nexport const BLOB = "docs/${'0f3a'.repeat(300)}.md";\n`;
+    const paths = (result: { unresolvedReferences: Array<{ referenceName: string }> }): string[] =>
+      result.unresolvedReferences.map((r) => r.referenceName).filter((name) => name.endsWith('.md')).map((name) => name.slice(0, 40));
+    expect(paths(tryKernelExtract('src/a.ts', source, 'typescript')!)).toEqual(['docs/guide.md']);
+    expect(paths(new TreeSitterExtractor('src/a.ts', source, 'typescript').extract())).toEqual(['docs/guide.md']);
+  });
 });
 
 describe('the runs of name characters a pattern is not given', () => {
