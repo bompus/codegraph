@@ -733,7 +733,7 @@ if super::lang_scope::is_dart_member_read(r) {
                 None
             });
         }
-        if self.is_import_binding_call_target(&cand.node, r)? {
+        if self.is_import_binding_call_target(&cand.node, r)? || self.is_lexical_binding_of_this_call(&cand.node, r)? {
             return Ok(None);
         }
         if r.language == "go" && cand.node.language == "go" {
