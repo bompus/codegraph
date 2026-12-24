@@ -126,7 +126,28 @@ pub fn grammar_for(language: &str) -> Option<Language> {
 }
 
 /// Parses `source` with `language`'s grammar — every walker's first step.
+///
+/// The JavaScript grammar reserves its keywords as JSX names, so
+/// `<div class="x">`, `<label for="y">` and `<this.props.as />` are errors that
+/// take the statement around them along (#3498). The TSX grammar reads those,
+/// and one walker reads both trees, so a JavaScript file with an error and an
+/// element in it keeps the TSX tree when that one has no error.
 pub fn parse(language: &str, source: &str) -> Result<Tree, String> {
+    let tree = parse_with_grammar(language, source)?;
+    if matches!(language, "javascript" | "jsx")
+        && tree.root_node().has_error()
+        && (source.contains("/>") || source.contains("</"))
+    {
+        if let Ok(tsx) = parse_with_grammar("tsx", source) {
+            if !tsx.root_node().has_error() {
+                return Ok(tsx);
+            }
+        }
+    }
+    Ok(tree)
+}
+
+fn parse_with_grammar(language: &str, source: &str) -> Result<Tree, String> {
     let grammar = grammar_for(language).ok_or_else(|| format!("no grammar for language: {language}"))?;
     let mut parser = Parser::new();
     parser
