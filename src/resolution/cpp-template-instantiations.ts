@@ -15,6 +15,9 @@
  *    reference or, for a member defined outside its class, the one whose head
  *    matches `C<T>::`; or the function template the reference is in. What goes
  *    through a class template that has specializations is left alone.
+ *  - An alias of a member of a parameter counts as that member, `using KeyGen =
+ *    typename T::KeyGen;`, and so does a variable declared with such a type:
+ *    `shard.Clear()` on a `CacheShard& shard`.
  *  - Its instantiations are wherever `Name<…>` is written and `Name` is that
  *    class by C++ lookup: a base clause, a variable, member or `new`, an
  *    alias, `template class Name<Foo>;`. A function template's are the calls the
@@ -25,7 +28,8 @@
  *  - An argument is a project class by the lookup a declared type gets, in a
  *    file that sees it. Anything else (`std::string`, `int`, a pointer) gives
  *    no edge, and takes nothing from the other instantiations.
- *  - The member must be that class's own or inherited.
+ *  - The member must be that class's own or inherited; a constructor is the one
+ *    that takes as many arguments.
  *
  * The argument's site is the edge's `registeredAt`: a file holding only an
  * instantiation is what the edge depends on, so a sync that touches it runs
@@ -94,6 +98,19 @@ interface Template {
 interface Slot {
   template: Template;
   index: number;
+}
+
+/** A reference that goes through a parameter. */
+interface Through {
+  slot: Slot;
+  /** The parameter as the code around the reference names it. */
+  parameter: string;
+  /** Member types between the parameter and what is named: `Key` of `T::Key::Make`, or of an alias of `T::Key`. */
+  types: readonly string[];
+  /** The member called: `Make`; null for the type itself. */
+  member: string | null;
+  /** The argument count of a constructor call: `T x(a, b);`. */
+  arity: number | null;
 }
 
 /** Where a type name is written. */
@@ -254,12 +271,55 @@ class TemplateInstantiations {
     return out;
   }
 
-  slotNamed(name: string, templates: readonly Template[]): Slot | null {
+  private slotNamed(name: string, templates: readonly Template[]): Slot | null {
     for (const template of templates) {
       const index = template.parameters.findIndex((p) => p.name === name);
       if (index >= 0) return { template, index };
     }
     return null;
+  }
+
+  /** The parameter a type written as `segments` starts with where `ref` is made, itself or through an alias, with the member types after it. */
+  private parameterOf(segments: readonly string[], ref: UnresolvedRef, caller: Node): Pick<Through, 'slot' | 'parameter' | 'types'> | null {
+    const head = segments[0]!;
+    const direct = this.slotNamed(head, this.templatesAround(caller));
+    if (direct) return { slot: direct, parameter: head, types: segments.slice(1) };
+    const alias = this.lookups.aliasWritten(head, ref);
+    const written = alias && cppTypeSegments(alias.text);
+    const slot = written && this.slotNamed(written[0]!, this.templatesAround(alias.node));
+    return slot ? { slot, parameter: written[0]!, types: [...written.slice(1), ...segments.slice(1)] } : null;
+  }
+
+  /** How a reference goes through a parameter, or null when it doesn't. `types` are the names its file declares as parameters or aliases. */
+  through(ref: UnresolvedRef, caller: Node, types: ReadonlySet<string>): Through | null {
+    if (this.templatesAround(caller).length === 0) return null;
+    const value = /^([A-Za-z_]\w*)\.([A-Za-z_]\w*)$/.exec(ref.referenceName);
+    if (value) {
+      // `shard.Clear()` on a `CacheShard& shard`, `p->Clear()` on a `T* p`.
+      const [, receiver, member] = value as unknown as [string, string, string];
+      const text = this.lookups.valueType(receiver, ref);
+      const written = text ? cppTypeSegments(text) : null;
+      const type = written && types.has(written[0]!) ? this.parameterOf(written, ref, caller) : null;
+      // (A `->` on a value of the parameter's type is the argument's own `operator->`.)
+      const arrow = new RegExp(String.raw`\b${receiver}\s*->\s*(?:template\s+)?${member}\b`).test(this.lines(ref.filePath)[ref.line - 1] ?? '');
+      return type && arrow === stripCppTemplateArguments(text!).includes('*') ? { ...type, member, arity: null } : null;
+    }
+    const constructor = /^(.*)::([^:]+)\/(\d+)$/.exec(ref.referenceName);
+    const segments = (constructor ? constructor[1]! : ref.referenceName).replace(/::\s*template\s+/g, '::').split('::');
+    if (!types.has(segments[0]!) || !segments.every((s) => IDENTIFIER.test(s))) return null;
+    const type = this.parameterOf(segments, ref, caller);
+    if (!type) return null;
+    if (constructor) return { ...type, member: null, arity: Number(constructor[3]) };
+    if (ref.referenceKind === 'instantiates') return { ...type, member: null, arity: null };
+    return type.types.length === 0 ? null : { ...type, types: type.types.slice(0, -1), member: type.types[type.types.length - 1]!, arity: null };
+  }
+
+  /** What a reference through a parameter names in the class its argument is, or null. */
+  target(cls: Node, { types, member, arity }: Through, ref: UnresolvedRef): Node | null {
+    if (member === null && arity === null) return types.length === 0 ? cls : this.lookups.memberType(cls, types, false, ref);
+    const owner = types.length === 0 ? cls : this.lookups.memberType(cls, types, true, ref);
+    if (!owner || !CLASS_KINDS.has(owner.kind)) return null;
+    return arity !== null ? this.lookups.constructorOf(owner, arity, ref) : this.lookups.classMethod(owner, member!, ref);
   }
 
   /** The tightest declaration whose lines hold `line`. */
@@ -533,34 +593,32 @@ export async function cppTemplateArgumentEdges(queries: QueryBuilder, ctx: Resol
   const declared = await reader.read();
   if (declared.size === 0) return [];
   const refs: UnresolvedRef[] = [];
-  for (const ref of queries.iterateFailedCppMemberReferences([...declared.keys()])) {
-    if (declared.get(ref.filePath as string)!.has(ref.referenceName.split('::')[0]!)) refs.push(ref as UnresolvedRef);
-  }
-  const groups = new Map<string, { slot: Slot; refs: UnresolvedRef[] }>();
+  for (const ref of queries.iterateFailedCppMemberReferences([...declared.keys()])) refs.push(ref as UnresolvedRef);
+  const groups = new Map<string, { slot: Slot; refs: Array<{ ref: UnresolvedRef; through: Through }> }>();
+  let scanned = 0;
   for (const ref of refs.sort(position)) {
+    if ((++scanned & 255) === 0) await onYield();
     const caller = ctx.getNodeById?.(ref.fromNodeId);
-    if (!caller || !/^[A-Za-z_]\w*::(?:\s*template\s+)?[A-Za-z_]\w*$/.test(ref.referenceName)) continue;
-    const slot = reader.slotNamed(ref.referenceName.split('::')[0]!, reader.templatesAround(caller));
-    if (!slot) continue;
-    const group = groups.get(slotKey(slot));
-    if (group) group.refs.push(ref);
-    else groups.set(slotKey(slot), { slot, refs: [ref] });
+    const through = caller && reader.through(ref, caller, declared.get(ref.filePath)!);
+    if (!through) continue;
+    const group = groups.get(slotKey(through.slot));
+    if (group) group.refs.push({ ref, through });
+    else groups.set(slotKey(through.slot), { slot: through.slot, refs: [{ ref, through }] });
   }
   const edges: Edge[] = [];
   for (const { slot, refs: through } of groups.values()) {
     await onYield();
     const classes = await reader.classesOf(slot);
     if (!classes || classes.size > CPP_TEMPLATE_ARGUMENT_CAP) continue;
-    for (const ref of through) {
-      const [parameter, member] = ref.referenceName.split(/::(?:\s*template\s+)?/) as [string, string];
-      const kind: EdgeKind = ref.referenceKind === 'function_ref' ? 'references' : 'calls';
+    for (const { ref, through: way } of through) {
+      const kind: EdgeKind = ref.referenceKind === 'function_ref' ? 'references' : ref.referenceKind === 'instantiates' ? 'instantiates' : 'calls';
       for (const { node, at } of classes.values()) {
-        const target = ctx.cppTemplates.classMethod(node, member, ref);
+        const target = reader.target(node, way, ref);
         if (!target || target.id === ref.fromNodeId) continue;
         edges.push({
           source: ref.fromNodeId, target: target.id, kind, line: ref.line, column: ref.column, provenance: 'heuristic',
           metadata: {
-            synthesizedBy: 'cpp-template-argument', via: parameter, argument: node.name, registeredAt: `${at.place.filePath}:${at.place.line}`,
+            synthesizedBy: 'cpp-template-argument', via: way.parameter, argument: node.name, registeredAt: `${at.place.filePath}:${at.place.line}`,
             ...(ref.referenceKind === 'function_ref' ? { fnRef: true } : {}),
           },
         });
