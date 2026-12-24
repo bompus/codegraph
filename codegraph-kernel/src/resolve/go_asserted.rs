@@ -400,6 +400,7 @@ pub(super) type GoDeclHit = Option<(usize, usize, GoLocalDeclaration)>;
 pub struct GoSourceScope {
     source: String,
     tree: tree_sitter::Tree,
+    blocks: std::cell::RefCell<GoBlocks>,
 }
 
 #[cfg_attr(feature = "addon", napi)]
@@ -407,12 +408,12 @@ impl GoSourceScope {
     #[cfg_attr(feature = "addon", napi(constructor))]
     pub fn new(source: String) -> Result<Self> {
         let tree = crate::tree::parse_with_cached_parser(&source, "go")?;
-        Ok(Self { source, tree })
+        Ok(Self { source, tree, blocks: Default::default() })
     }
 
     #[cfg_attr(feature = "addon", napi)]
     pub fn declaration_at(&self, name: String, line: i64, column: i64) -> Option<GoLocalDeclaration> {
-        local_at(&self.tree, &self.source, &name, line, column)
+        local_at(&self.tree, &self.source, &name, line, column, &mut self.blocks.borrow_mut())
     }
 }
 
@@ -431,10 +432,10 @@ pub(super) fn local_decl_at<'a>(source: &str, name: &str, site: TsNode<'a>, bloc
         None
 }
 
-fn local_at(tree: &tree_sitter::Tree, source: &str, name: &str, line: i64, column: i64) -> Option<GoLocalDeclaration> {
+fn local_at(tree: &tree_sitter::Tree, source: &str, name: &str, line: i64, column: i64, blocks: &mut GoBlocks) -> Option<GoLocalDeclaration> {
         let site = super::iteration::descendant_for_position(tree.root_node(), source,
             ((line - 1).max(0) as usize, column.max(0) as usize));
-        local_decl_at(source, name, site, &mut GoBlocks::default()).map(|(_, decl)| decl)
+        local_decl_at(source, name, site, blocks).map(|(_, decl)| decl)
 }
 
 impl KernelResolver {

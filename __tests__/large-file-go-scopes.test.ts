@@ -221,6 +221,14 @@ describe('a Go name resolves to the declaration around it, without reading every
         expect(place(text, 't', 2 + 3 * i, 1), `run ${i}`).toEqual({ line: 1, column: 13, type: '*T' });
       }
     });
+
+    it('looks 4,000 names up in one function of 4,000 declarations in under two seconds', () => {
+      const lines = ['func f() {', ...Array.from({ length: 4000 }, (_, i) => `\tx${i} := g(${i})`), '}'];
+      const scope = new (getKernel()!.GoSourceScope!)(lines.join('\n'));
+      const started = performance.now();
+      for (let i = 0; i < 3999; i++) expect(scope.declarationAt(`x${i}`, i + 3, 1)?.line).toBe(i + 2);
+      expect(performance.now() - started).toBeLessThan(2_000);
+    });
   });
 
   describe('through the index', () => {
