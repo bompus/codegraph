@@ -59,8 +59,8 @@ Seven more tools exist and stay fully functional, but are **unlisted by default*
 |---|---|
 | `codegraph_node` | One symbol's source + caller/callee trail, or a whole file read with line numbers (Read-parity). Returns every overload's body for an ambiguous name. |
 | `codegraph_search` | Find symbols by name across the codebase (locations only) |
-| `codegraph_callers` | Find what calls a function |
-| `codegraph_callees` | Find what a function calls |
+| `codegraph_callers` | Find what calls a function; `offset` pages past `limit` |
+| `codegraph_callees` | Find what a function calls; `offset` pages past `limit` |
 | `codegraph_impact` | Analyze what code is affected by changing a symbol |
 | `codegraph_files` | Get the indexed file structure (faster than filesystem scanning) |
 | `codegraph_status` | Check index health and statistics |
