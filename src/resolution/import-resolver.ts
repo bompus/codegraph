@@ -769,7 +769,11 @@ export const CPP_COMPILE_DB_FILES = [
 export function loadCppIncludeDirsFromCompileDB(projectRoot: string): string[] | null {
   for (const file of CPP_COMPILE_DB_FILES) {
     const dbPath = path.join(projectRoot, file);
-    if (fs.existsSync(dbPath)) return readCompileDbIncludeDirs(dbPath, projectRoot);
+    let isFile = false;
+    try {
+      isFile = fs.statSync(dbPath, { throwIfNoEntry: false })?.isFile() ?? false;
+    } catch { /* a file where its folder should be (`build`): not there */ }
+    if (isFile) return readCompileDbIncludeDirs(dbPath, projectRoot);
   }
   return null;
 }
