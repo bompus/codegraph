@@ -81,12 +81,24 @@ if (parentPort) {
   // only the daemon's connection may run, and `compactConnection` keeps the
   // per-worker page cache and mmap small so a grown pool's summed RSS stays
   // near a single connection's.
+  //
+  // A `projectPath` project is opened read-only too (#3286). A writable open
+  // rebuilds the search table and the indexes an interrupted bulk load left
+  // out: the writer's work (#1963). The main thread is that writer, and opens
+  // every project before it sends a call here. A worker that started inside the
+  // writer's bulk load found the search triggers gone and "repaired" them itself.
   let handler: InstanceType<typeof import('./tools').ToolHandler> | null = null;
   let cg: ReturnType<ReturnType<typeof loadCodeGraph>['openSync']> | null = null;
   let initError: string | null = null;
   try {
     cg = root ? loadCodeGraph().openSync(root, { readOnly: true, compactConnection: true }) : null;
     handler = new (loadToolHandler())(cg);
+    handler.setProjectLifecycle({
+      open: (projectRoot) => loadCodeGraph().openSync(projectRoot, { readOnly: true }),
+      // No watcher and no catch-up here: the main thread ran both before the call.
+      activate: async () => {},
+      release: (project) => { project.close(); },
+    });
   } catch (err) {
     initError = err instanceof Error ? err.message : String(err);
   }
