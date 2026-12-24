@@ -298,7 +298,7 @@ mod tests {
              start_line INTEGER NOT NULL, end_line INTEGER NOT NULL, start_column INTEGER NOT NULL, \
              end_column INTEGER NOT NULL, signature TEXT, visibility TEXT, \
              is_exported INTEGER NOT NULL DEFAULT 0, return_type TEXT, type_parameters TEXT, decorators TEXT, \
-             is_async INTEGER NOT NULL DEFAULT 0, is_static INTEGER NOT NULL DEFAULT 0); \
+             is_async INTEGER NOT NULL DEFAULT 0, is_static INTEGER NOT NULL DEFAULT 0, is_abstract INTEGER NOT NULL DEFAULT 0); \
              CREATE TABLE files (path TEXT PRIMARY KEY); \
              INSERT INTO files(path) VALUES ('dsl.kt');",
         ).unwrap();
