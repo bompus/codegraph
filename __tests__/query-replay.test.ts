@@ -1,5 +1,5 @@
 import { spawnSync, execFileSync } from 'node:child_process';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -7,6 +7,9 @@ import { describe, expect, it } from 'vitest';
 import { callDirectory, callsInLine, repoSlug } from '../scripts/agent-eval/harvest-queries.mjs';
 // @ts-expect-error untyped ESM script
 import { compareRow } from '../scripts/agent-eval/replay-queries.mjs';
+// @ts-expect-error untyped ESM script
+import { codeNames, namedDefinitions, namesFile, shownDefinitions } from '../scripts/agent-eval/named-definitions.mjs';
+import CodeGraph from '../src/index';
 
 const row = (files: string[], over: Record<string, unknown> = {}) => ({
   id: 'q', chars: 100, sourceAt: 10, files, mustMatchAt: [], ...over,
@@ -39,6 +42,66 @@ describe('replay comparison', () => {
   it('counts a gained file as a change without loss', () => {
     const r = compareRow(row(['a.ts']), row(['a.ts', 'c.ts']));
     expect(r).toMatchObject({ regressed: false, changed: true, gainedFiles: ['c.ts'] });
+  });
+});
+
+describe('named definitions', () => {
+  it('takes a query\'s code names, not its words, paths or file names', () => {
+    expect(codeNames('who calls getNodeById in src/db/queryBuilder.ts or tool_defs.json? exact timeout match_by_name FTS_LIMIT CodeGraph Node getNodeById'))
+      .toEqual(['getNodeById', 'match_by_name', 'FTS_LIMIT', 'CodeGraph']);
+  });
+
+  it('finds them in the index, and in an answer only beside their line and file', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'named-definitions-'));
+    try {
+      writeFileSync(join(dir, 'a.ts'), 'export function openStore() {}\nexport function closeStore() { openStore(); }\n');
+      writeFileSync(join(dir, 'b.ts'), "import { openStore } from './a';\nexport class StoreUser { openStore() { openStore(); } }\n");
+      (await CodeGraph.init(dir, { index: true })).close();
+      const [named] = namedDefinitions(join(dir, '.codegraph', 'codegraph.db'), ['openStore closeStore missingName']);
+      expect(named).toEqual([{ name: 'openStore', file: 'a.ts', line: 1 }, { name: 'openStore', file: 'b.ts', line: 2 }, { name: 'closeStore', file: 'a.ts', line: 2 }]);
+      const shown = (text: string) => shownDefinitions(text, named).map((d: { name: string; file: string }) => `${d.name} ${d.file}`);
+      expect(shown('**`a.ts`** — openStore(function)\n- `openStore` (function) :1\n12\tcloseStore();')).toEqual(['openStore a.ts']);
+      expect(shown('- `closeStore` (a.ts:2) — 1 caller\n**`b.ts`**\n2\texport class StoreUser { openStore()')).toEqual(['openStore b.ts', 'closeStore a.ts']);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('takes every definition of a name, but those in tests only when there is no other', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'named-definitions-'));
+    try {
+      mkdirSync(join(dir, '__tests__'));
+      for (let i = 0; i < 6; i++) writeFileSync(join(dir, `f${i}.ts`), 'export function getNode() {}\n');
+      writeFileSync(join(dir, '__tests__', 'a.test.ts'), 'export function getNode() {}\nexport function makeMock() {}\n');
+      (await CodeGraph.init(dir, { index: true })).close();
+      const [all, mock] = namedDefinitions(join(dir, '.codegraph', 'codegraph.db'), ['getNode', 'makeMock']);
+      expect(all.map((d: { file: string }) => d.file)).toEqual(['f0.ts', 'f1.ts', 'f2.ts', 'f3.ts', 'f4.ts', 'f5.ts']);
+      expect(mock).toEqual([{ name: 'makeMock', file: '__tests__/a.test.ts', line: 2 }]);
+      expect(() => namedDefinitions(join(dir, 'missing.db'), ['getNode'])).toThrow(/no index at/);
+      expect(existsSync(join(dir, 'missing.db'))).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('matches a file by whole path segments', () => {
+    const file = 'src/mcp/server-instructions.ts';
+    for (const query of [file, 'server-instructions.ts SERVER_INSTRUCTIONS', 'see mcp/server-instructions.ts:12', `./${file}, please`]) expect(namesFile(query, file), query).toBe(true);
+    for (const query of ['my-server-instructions.ts', 'other/server-instructions.ts', 'server-instructions.tsx', 'server-instructions']) expect(namesFile(query, file), query).toBe(false);
+    expect(namesFile('data.ts', 'a.ts')).toBe(false);
+    const definition = { name: 'open', file: 'src/a.ts', line: 2 };
+    expect(shownDefinitions('- `open` (other/src/a.ts:2)', [definition])).toEqual([]);
+    expect(shownDefinitions('- `open` (src/a.ts:2)', [definition])).toEqual([definition]);
+    const map = (...mapFiles: string[]) => row([], { sourceAt: -1, compact: true, mapFiles });
+    expect(compareRow(map(file), map(), 'server-instructions.ts', false).regressed).toBe(true);
+  });
+
+  it('flags one the candidate no longer places, and in a map only a lost file the query names', () => {
+    expect(compareRow(row(['a.ts']), row(['a.ts']), '', false, ['openStore a.ts:1'])).toMatchObject({ regressed: true, lostNames: ['openStore a.ts:1'] });
+    const map = (...mapFiles: string[]) => row([], { sourceAt: -1, compact: true, mapFiles });
+    expect(compareRow(map('a.ts', 'b.ts'), map('a.ts'), 'openStore', false)).toMatchObject({ regressed: false, changed: true, lostFiles: ['b.ts'] });
+    expect(compareRow(map('a.ts', 'b.ts'), map('a.ts'), 'openStore b.ts', false).regressed).toBe(true);
+    expect(compareRow(map('a.ts'), { ...map(), compact: false }, 'openStore', false)).toMatchObject({ regressed: false, lostFiles: ['a.ts'] });
   });
 });
 
