@@ -18,6 +18,7 @@ import {
 } from '../types';
 import { detectLanguage, isLanguageSupported, isFileLevelOnlyLanguage } from './grammars';
 import { parseSourceTreeSync } from './parse-tree';
+import { parseTimeoutResult, timedOutBudgetMs } from './parse-timeout';
 import { KernelUnavailableError } from './kernel/loader';
 import { NodeIdAllocator, getNodeText, getChildByField, getPrecedingDocstring, BUILTIN_TYPE_NAMES, namedArgCount } from './tree-sitter-helpers';
 import { FN_REF_SPECS, captureFnRefCandidates, goScopedFnRefScopes, type FnRefSpec, type FnRefCandidate } from './function-ref';
@@ -41,7 +42,7 @@ import { VueExtractor } from './vue-extractor';
 import { MyBatisExtractor } from './mybatis-extractor';
 import { MarkdownExtractor, type MarkdownExtractorContext } from './markdown-extractor';
 import { CfmlExtractor } from './cfml-extractor';
-import { tryKernelExtract, takeDeferredPreParse, tryKernelBindings, attachBindingNodeIds } from './kernel';
+import { tryKernelExtract, takeDeferredPreParse, tryKernelBindings, tryKernelRustMacroRefs, attachBindingNodeIds } from './kernel';
 import { captureLiterals } from './literal-capture';
 import { commonJsRequireRefs } from './commonjs-requires';
 import { applyFrameworkExtracts } from './framework-extracts';
@@ -798,6 +799,8 @@ const PASCAL_TEXT_HEADER = /^(\s*)(?:class\s+)?(?:procedure|function|constructor
 const PASCAL_DATA_NAME = /^(?:F[A-Z][a-z]|[TE][A-Z][a-z]|[A-Z][A-Z0-9_]*$)/;
 
 export class TreeSitterExtractor {
+  /** {@link extractRustMacroArgRefs}'s references, by where their macro starts. */
+  private rustMacroRefs: Map<string, Array<Omit<UnresolvedReference, 'fromNodeId'>>> | null = null;
   /**
    * The node's prose, from either place it can live: a preceding comment
    * sibling (every language) or a docstring inside the body (Python's bare
@@ -1000,6 +1003,8 @@ export class TreeSitterExtractor {
       // serialized tree through the NativeNode facade.
       this.tree = parseSourceTreeSync(this.source, this.language);
       if (!this.tree) {
+        const timedOut = timedOutBudgetMs(this.source, this.language);
+        if (timedOut !== null) return parseTimeoutResult(this.filePath, timedOut);
         parserUnavailable = true;
         throw new Error(`Failed to get parser for language: ${this.language}`);
       }
@@ -1985,6 +1990,9 @@ export class TreeSitterExtractor {
         this.extractStoreCollectionMethods(exported);
         skipChildren = true;
       }
+    }
+    else if (nodeType === 'macro_invocation') {
+      this.extractRustMacroArgRefs(node);
     }
     // Check for function calls
     else if (this.extractor.callTypes.includes(nodeType)) {
@@ -6659,6 +6667,10 @@ export class TreeSitterExtractor {
       }
     }
 
+    // C# `_maybe?.Send` and `_maybe!.Send` call what `_maybe.Send` does, and no
+    // receiver rule reads a `?` or `!` (#2906). Mirrored in the kernel's csharp/calls.rs.
+    if (this.language === 'csharp') calleeName = calleeName.replace(/[?!]+(\s*\.)/g, '$1');
+
     // Parenthesized type conversions — Go `(*T)(x)` / `(T)(x)` (and a
     // parenthesized callee generally) parse as a call whose "function" is a
     // parenthesized type/expression, so the callee text is the un-resolvable
@@ -7481,6 +7493,25 @@ export class TreeSitterExtractor {
    *      tree-sitter to interpret the namespace block as a function_definition,
    *      hiding real class/struct/enum nodes inside the "function body".
    */
+  /** Calls and variant paths in an expression macro's arguments (#3251), read by the kernel's rustlang/macro_calls.rs. */
+  private extractRustMacroArgRefs(node: SyntaxNode): void {
+    const fromNodeId = this.nodeStack[this.nodeStack.length - 1];
+    if (this.language !== 'rust' || !fromNodeId) return;
+    const key = (line: number, column: number): string => `${line}:${column}`;
+    if (!this.rustMacroRefs) {
+      this.rustMacroRefs = new Map();
+      for (const ref of tryKernelRustMacroRefs(this.source)) {
+        const at = key(ref.macroLine, ref.macroColumn);
+        const refs = this.rustMacroRefs.get(at) ?? [];
+        refs.push({ referenceName: ref.name, referenceKind: ref.isCall ? 'calls' : 'references', line: ref.line, column: ref.column });
+        this.rustMacroRefs.set(at, refs);
+      }
+    }
+    for (const ref of this.rustMacroRefs.get(key(node.startPosition.row + 1, node.startPosition.column)) ?? []) {
+      this.unresolvedReferences.push({ fromNodeId, ...ref });
+    }
+  }
+
   /**
    * Rocket route-registration macros — `routes![a::b::handler, c::d::other]`
    * and `catchers![not_found]`. Tree-sitter leaves a macro body as a flat
@@ -7747,7 +7778,10 @@ export class TreeSitterExtractor {
 
       // Rocket route-registration macros (`routes![…]` / `catchers![…]`): the
       // handler paths live in a raw token tree the call walker can't see.
-      if (nodeType === 'macro_invocation') this.extractRustRouteMacro(node);
+      if (nodeType === 'macro_invocation') {
+        this.extractRustRouteMacro(node);
+        this.extractRustMacroArgRefs(node);
+      }
 
       // A CFML `include "x.cfm";` in a function body includes the template
       // there, as it does at component scope (#2651).

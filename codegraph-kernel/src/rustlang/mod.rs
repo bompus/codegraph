@@ -45,6 +45,7 @@
 //!
 //! Files with parse errors are walked like any other (tree-sitter's recovery is canonical; buffers::parse_collapse_warning reports a collapsed parse).
 
+pub mod macro_calls;
 mod uses;
 mod refs;
 use crate::buffers::{
@@ -100,6 +101,8 @@ pub struct Walker<'t> {
     value_scopes: Vec<ValueScope<'t>>,
     /// Markdown path refs already emitted — see markdown_refs_impl! (lib.rs).
     md_ref_keys: HashSet<String>,
+    /// What expression macros' arguments use, by where the macro starts.
+    macro_refs: HashMap<usize, Vec<macro_calls::MacroRef>>,
 }
 
 impl<'t> Walker<'t> {
@@ -108,7 +111,7 @@ impl<'t> Walker<'t> {
         self.type_rows.get(name)?.iter().find(|(_, k)| kinds.contains(k)).map(|(row, _)| *row)
     }
 
-    fn new(src: &'t str, file_path: &'t str) -> Self {
+    pub fn new(src: &'t str, file_path: &'t str) -> Self {
         Walker {
             src,
             file_path,
@@ -126,6 +129,7 @@ impl<'t> Walker<'t> {
             fs_value_counts: HashMap::new(),
             value_scopes: Vec::new(),
             md_ref_keys: HashSet::new(),
+            macro_refs: HashMap::new(),
         }
     }
 }
@@ -135,6 +139,9 @@ pub fn extract(file_path: &str, source: &str) -> Result<EmitOut, String> {
     let tree = crate::langs::parse("rust", source)?;
 
     let mut w = Walker::new(source, file_path);
+    for r in macro_calls::refs(&w, &tree) {
+        w.macro_refs.entry(r.macro_start).or_default().push(r);
+    }
 
     let line_count = source.bytes().filter(|b| *b == b'\n').count() as u32 + 1;
     let base_name = crate::buffers::push_file_node(&mut w.arena, &mut w.tables, file_path, line_count);
@@ -375,6 +382,8 @@ impl<'t> Walker<'t> {
             // importTypes branch never sets skipChildren.
         } else if kind == "call_expression" {
             self.extract_call(node);
+        } else if kind == "macro_invocation" {
+            self.extract_macro_arg_refs(node);
         } else if kind == "struct_expression" {
             self.extract_instantiation(node);
         } else if kind == "impl_item" {
@@ -620,9 +629,12 @@ impl<'t> Walker<'t> {
 
     /// extractCall — the rust paths of the generic else-branch (4312+).
     fn extract_call(&mut self, node: Node<'t>) {
-        if self.stack.is_empty() {
-            return;
+        if let (false, Some(name)) = (self.stack.is_empty(), self.call_name(node)) {
+            self.push_ref_at(self.top_row(), &name, crate::buffers::EDGE_CALLS, node);
         }
+    }
+
+    fn call_name(&self, node: Node<'_>) -> Option<String> {
         let func = node
             .child_by_field_name("function")
             .or_else(|| node.named_child(0));
@@ -648,7 +660,7 @@ impl<'t> Walker<'t> {
                         .or_else(|| func.named_child(0));
                     if let Some(r) = receiver {
                         if is_literal_receiver(r.kind()) {
-                            return; // emit NOTHING (#1230)
+                            return None; // emit NOTHING (#1230)
                         }
                     }
                     if let Some(r) = receiver {
@@ -745,14 +757,11 @@ impl<'t> Walker<'t> {
             }
         }
 
-        if !callee_name.is_empty() {
-            // Parenthesized-callee normalization — `(f)(x)` → `f`.
-            if let Some(c) = util::paren_conversion().captures(&callee_name) {
-                callee_name = c[1].to_string();
-            }
-            let from = self.top_row();
-            self.push_ref_at(from, &callee_name, crate::buffers::EDGE_CALLS, node);
+        // Parenthesized-callee normalization — `(f)(x)` → `f`.
+        if let Some(c) = util::paren_conversion().captures(&callee_name) {
+            callee_name = c[1].to_string();
         }
+        (!callee_name.is_empty()).then_some(callee_name)
     }
 
     /// Retain the Rust constructor path so an enum variant keeps its owner.
@@ -771,6 +780,14 @@ impl<'t> Walker<'t> {
         if !class_name.is_empty() {
             let from = self.top_row();
             self.push_ref_at(from, class_name, crate::buffers::EDGE_INSTANTIATES, node);
+        }
+    }
+
+    fn extract_macro_arg_refs(&mut self, node: Node<'t>) {
+        let from = self.top_row();
+        for r in self.macro_refs.remove(&node.start_byte()).unwrap_or_default() {
+            let (line, column) = self.cols.position(self.src, r.start);
+            self.push_ref(from, &r.name, r.kind, line, column);
         }
     }
 
@@ -926,6 +943,7 @@ impl<'t> Walker<'t> {
         // Rocket route macros: handler paths live in a raw token tree.
         if kind == "macro_invocation" {
             self.extract_rust_route_macro(node);
+            self.extract_macro_arg_refs(node);
         }
 
         if kind == "call_expression" {
@@ -983,12 +1001,18 @@ impl<'t> Walker<'t> {
     /// name (both already linked to their member), a path's prefix and a `use`
     /// tree emit nothing. Mirrored byte-for-byte — change both.
     fn extract_static_member_ref(&mut self, node: Node<'t>, parent: Option<Node<'t>>) {
+        if let (false, Some((name, at))) = (self.stack.is_empty(), self.static_member(node, parent)) {
+            self.push_ref_at(self.top_row(), &name, crate::buffers::EDGE_REFERENCES, at);
+        }
+    }
+
+    fn static_member<'n>(&self, node: Node<'n>, parent: Option<Node<'n>>) -> Option<(String, Node<'n>)> {
         let kind = node.kind();
-        if (kind != "scoped_identifier" && kind != "scoped_type_identifier") || self.stack.is_empty() {
-            return;
+        if kind != "scoped_identifier" && kind != "scoped_type_identifier" {
+            return None;
         }
         // Looked up only at a body's root (a `const X: M = M::A;` value).
-        let Some(parent) = parent.or_else(|| node.parent()) else { return };
+        let parent = parent.or_else(|| node.parent())?;
         let member_path = if kind == "scoped_identifier" {
             !matches!(
                 parent.kind(),
@@ -1004,32 +1028,29 @@ impl<'t> Walker<'t> {
             parent.kind() == "struct_pattern"
         };
         if !member_path {
-            return;
+            return None;
         }
         if parent.kind() == "call_expression"
             && parent.child_by_field_name("function").map(|f| f.start_byte()) == Some(node.start_byte())
         {
-            return;
+            return None;
         }
-        let Some(member) = node.child_by_field_name("name") else { return };
+        let member = node.child_by_field_name("name")?;
         let mut recv = node.child_by_field_name("path");
         if let Some(r) = recv {
             if r.kind() == "scoped_identifier" {
                 recv = r.child_by_field_name("name");
             }
         }
-        let Some(recv) = recv else { return };
+        let recv = recv?;
         if recv.kind() != "identifier" || !self.text(member).starts_with(|c: char| c.is_ascii_uppercase()) {
-            return;
+            return None;
         }
         let mut text = self.text(recv).to_string();
         if text == "Self" {
             text = self.receiver_type_of(node).unwrap_or_default();
         }
-        if util::capitalized_re().is_match(&text) {
-            let owner = self.top_row();
-            self.push_ref_at(owner, &text, crate::buffers::EDGE_REFERENCES, recv);
-        }
+        util::capitalized_re().is_match(&text).then_some((text, recv))
     }
 
     // --- fn refs (RUST_SPEC) ----------------------------------------------------

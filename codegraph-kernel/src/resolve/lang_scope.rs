@@ -5,6 +5,7 @@
 
 use super::*;
 use super::ruby_paths::ruby_methods_of_kind_first;
+use super::ruby_suites::{ruby_declared_in, ruby_run_of};
 
 const DART_EXTENSION_RANK: u32 = 1000;
 const DART_UNREACHED: u32 = u32::MAX;
@@ -66,7 +67,7 @@ fn is_bare_call_of(r: &ResolveRefIn, language: &str) -> bool {
     r.language == language && r.reference_kind == "calls" && re!(r"^[A-Za-z_$][A-Za-z0-9_$]*$").is_match(&r.reference_name)
 }
 
-fn is_bare_ruby_call(r: &ResolveRefIn) -> bool {
+pub(super) fn is_bare_ruby_call(r: &ResolveRefIn) -> bool {
     r.language == "ruby" && r.reference_kind == "calls" && re!(r"^[A-Za-z_][A-Za-z0-9_]*[?!]?$").is_match(&r.reference_name)
 }
 
@@ -564,7 +565,8 @@ impl KernelResolver {
         if here.kind != "class" {
             return Ok(true);
         }
-        Ok(self.ruby_ancestry(&here.qualified_name)?.iter().any(|q| q == &method.qualified_name[..cut]))
+        let run = ruby_run_of(&r.file_path);
+        Ok(ruby_declared_in(method, run) && self.ruby_ancestry_ordered(&here.qualified_name, false, run)?.iter().any(|q| q == &method.qualified_name[..cut]))
     }
 
     /// rubyMixinsOf: what one declaration of a Ruby class or module mixes in,
@@ -595,12 +597,32 @@ impl KernelResolver {
                 let scope = if sup.get(1).is_some() { String::new() } else { outer };
                 found.superclass = Some(self.ruby_constant_qn(&sup[2], &scope)?);
             }
+            // The `end` of the `included do` block the loop is in: a concern's
+            // block runs in the class that includes it, so what it `extend`s
+            // there gives that class class methods.
+            let mut included_end: Option<String> = None;
             for i in decl.start_line..decl.end_line {
                 let line_no = i + 1;
                 if nested.iter().any(|(start, end)| *start <= line_no && line_no <= *end) {
                     continue;
                 }
                 let Some(line) = lines.get(i as usize) else { continue };
+                match &included_end {
+                    Some(end) if closes_ruby_block(line, end) => included_end = None,
+                    Some(_) => {}
+                    None => {
+                        if let Some(opener) = re!(r"^(\s*)(included|class_methods)\s+do\b").captures(line) {
+                            let end = format!("{}end", &opener[1]);
+                            let included = &opener[2] == "included";
+                            let close = (i as usize + 1..decl.end_line as usize).find(|j| lines.get(*j).is_some_and(|l| closes_ruby_block(l, &end)));
+                            found.class_method_blocks.extend(close.map(|j| (line_no, j as i64 + 1, included)));
+                            if included && close.is_some() {
+                                included_end = Some(end);
+                            }
+                            continue;
+                        }
+                    }
+                }
                 let Some((kind, names)) = ruby_mixin_kind(line) else { continue };
                 let mut qns = Vec::with_capacity(names.len());
                 for name in names {
@@ -615,6 +637,11 @@ impl KernelResolver {
                     "extend" => &mut found.extended,
                     _ => &mut found.included,
                 };
+                // The block's `extend` is the including class's, not the concern's own.
+                if kind == "extend" && included_end.is_some() {
+                    found.extended_when_included.splice(0..0, qns);
+                    continue;
+                }
                 // `unshift(...names)`: later lines come before earlier ones.
                 qns.extend(std::mem::take(list));
                 *list = qns;
@@ -629,6 +656,7 @@ impl KernelResolver {
         &mut self,
         q: &str,
         instance: bool,
+        run: &str,
         seen: &mut HashSet<String>,
         order: &mut Vec<String>,
     ) -> Res<()> {
@@ -637,17 +665,13 @@ impl KernelResolver {
         }
         seen.insert(q.to_string());
         let mixins: Vec<Rc<RubyMixins>> = self
-            .nodes_by_qualified_name(q)?
-            .iter()
-            .filter(|d| d.language == "ruby" && matches!(d.kind.as_str(), "class" | "module"))
-            .cloned()
-            .collect::<Vec<_>>()
+            .ruby_namespaces_named(q, run)?
             .into_iter()
             .map(|decl| self.ruby_mixins_of(&decl))
             .collect::<Res<Vec<_>>>()?;
         for m in &mixins {
             for p in &m.prepended {
-                self.ruby_visit_ancestor(p, instance, seen, order)?;
+                self.ruby_visit_ancestor(p, instance, run, seen, order)?;
             }
         }
         if !order.iter().any(|o| o == q) {
@@ -655,17 +679,17 @@ impl KernelResolver {
         }
         for m in &mixins {
             for i in &m.included {
-                self.ruby_visit_ancestor(i, instance, seen, order)?;
+                self.ruby_visit_ancestor(i, instance, run, seen, order)?;
             }
             if !instance {
-                for e in &m.extended {
-                    self.ruby_visit_ancestor(e, instance, seen, order)?;
+                for e in m.extended.iter().chain(&m.extended_when_included) {
+                    self.ruby_visit_ancestor(e, instance, run, seen, order)?;
                 }
             }
         }
         for m in &mixins {
             if let Some(s) = &m.superclass {
-                self.ruby_visit_ancestor(s, instance, seen, order)?;
+                self.ruby_visit_ancestor(s, instance, run, seen, order)?;
             }
         }
         Ok(())
@@ -674,29 +698,26 @@ impl KernelResolver {
     /// rubyAncestry: a class's qualified name, its superclasses', and every
     /// module mixed into any of them, in the order Ruby looks a method up.
     /// For what an instance answers, a module the class `extend`s is left out.
-    pub(super) fn ruby_ancestry_ordered(&mut self, qn: &str, instance: bool) -> Res<Rc<Vec<String>>> {
-        let key = if instance { format!("instance {qn}") } else { qn.to_string() };
+    /// Only the declarations the run `run` (ruby_run_of) loads count.
+    pub(super) fn ruby_ancestry_ordered(&mut self, qn: &str, instance: bool, run: &str) -> Res<Rc<Vec<String>>> {
+        let key = format!("{instance}\0{run}\0{qn}");
         if let Some(hit) = self.ruby_ancestry_memo.get(&key) {
             return Ok(hit.clone());
         }
         let mut seen = HashSet::new();
         let mut order = Vec::new();
-        self.ruby_visit_ancestor(qn, instance, &mut seen, &mut order)?;
+        self.ruby_visit_ancestor(qn, instance, run, &mut seen, &mut order)?;
         let order = Rc::new(order);
         self.ruby_ancestry_memo.insert(key, order.clone());
         Ok(order)
     }
 
-    pub(super) fn ruby_ancestry(&mut self, qn: &str) -> Res<Rc<Vec<String>>> {
-        self.ruby_ancestry_ordered(qn, false)
-    }
-
-    /// The methods `name` the class or module `owner` declares itself.
-    pub(super) fn ruby_methods_named(&mut self, owner: &str, name: &str) -> Res<Vec<Arc<KNode>>> {
+    /// The methods `name` the class or module `owner` declares itself, of those the run loads.
+    pub(super) fn ruby_methods_named(&mut self, owner: &str, name: &str, run: &str) -> Res<Vec<Arc<KNode>>> {
         let mut methods: Vec<Arc<KNode>> = self
             .nodes_by_qualified_name(&format!("{owner}::{name}"))?
             .iter()
-            .filter(|n| n.language == "ruby" && n.kind == "method")
+            .filter(|n| n.language == "ruby" && n.kind == "method" && ruby_declared_in(n, run))
             .cloned()
             .collect();
         methods.sort_by_key(|n| n.start_line);
@@ -708,36 +729,51 @@ impl KernelResolver {
     /// one of them `extend`s, or of the `ClassMethods` a module they include
     /// brings along (ActiveSupport::Concern). Never an instance method of a
     /// module they include, nor a `def self.` of one.
-    pub(super) fn ruby_class_method_of(&mut self, qn: &str, name: &str) -> Res<Option<Arc<KNode>>> {
+    pub(super) fn ruby_class_method_of(&mut self, qn: &str, name: &str, run: &str) -> Res<Option<Arc<KNode>>> {
         let mut seen = HashSet::new();
         let mut cls = Some(qn.to_string());
         while let Some(current) = cls {
             if !seen.insert(current.clone()) {
                 break;
             }
-            let decls: Vec<Arc<KNode>> = self
-                .nodes_by_qualified_name(&current)?
-                .iter()
-                .filter(|n| n.language == "ruby" && matches!(n.kind.as_str(), "class" | "module"))
-                .cloned()
-                .collect();
+            let decls = self.ruby_namespaces_named(&current, run)?;
             if current != qn {
-                if let Some(own) = self.ruby_methods_named(&current, name)?.iter().find(|n| n.is_static).cloned() {
+                if let Some(own) = self.ruby_methods_named(&current, name, run)?.iter().find(|n| n.is_static).cloned() {
                     return Ok(Some(own));
                 }
             }
             for decl in &decls {
                 let mixins = self.ruby_mixins_of(decl)?;
                 for module in &mixins.extended {
-                    for owner in self.ruby_ancestry_ordered(module, true)?.iter() {
-                        if let Some(m) = self.ruby_methods_named(owner, name)?.iter().find(|n| !n.is_static).cloned() {
+                    for owner in self.ruby_ancestry_ordered(module, true, run)?.iter() {
+                        if let Some(m) = self.ruby_methods_named(owner, name, run)?.iter().find(|n| !n.is_static).cloned() {
                             return Ok(Some(m));
                         }
                     }
                 }
                 for module in &mixins.included {
-                    for owner in self.ruby_ancestry_ordered(module, true)?.iter() {
-                        if let Some(m) = self.ruby_methods_named(&format!("{owner}::ClassMethods"), name)?.iter().find(|n| !n.is_static).cloned() {
+                    for owner in self.ruby_ancestry_ordered(module, true, run)?.iter() {
+                        // A concern extends the class with its `included do` block's
+                        // modules after its `ClassMethods`, so they are asked first.
+                        for concern in self.ruby_namespaces_named(owner, run)? {
+                            let mixins = self.ruby_mixins_of(&concern)?;
+                            for (start, end, written_static) in &mixins.class_method_blocks {
+                                let declared = self.ruby_methods_named(owner, name, run)?.into_iter().find(|n| {
+                                    n.is_static == *written_static && n.file_path == concern.file_path && n.start_line > *start && n.end_line < *end
+                                });
+                                if declared.is_some() {
+                                    return Ok(declared);
+                                }
+                            }
+                            for extension in &mixins.extended_when_included {
+                                for up in self.ruby_ancestry_ordered(extension, true, run)?.iter() {
+                                    if let Some(m) = self.ruby_methods_named(up, name, run)?.iter().find(|n| !n.is_static).cloned() {
+                                        return Ok(Some(m));
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(m) = self.ruby_methods_named(&format!("{owner}::ClassMethods"), name, run)?.iter().find(|n| !n.is_static).cloned() {
                             return Ok(Some(m));
                         }
                     }
@@ -750,15 +786,15 @@ impl KernelResolver {
 
     /// rubyAncestorMethod: the method `name` a Ruby class reaches past its
     /// own, through its real superclass and mixins in Ruby's order.
-    pub(super) fn ruby_ancestor_method(&mut self, qn: &str, name: &str, kind: Option<&str>) -> Res<Option<Arc<KNode>>> {
+    pub(super) fn ruby_ancestor_method(&mut self, qn: &str, name: &str, kind: Option<&str>, run: &str) -> Res<Option<Arc<KNode>>> {
         if kind == Some("class") {
-            return self.ruby_class_method_of(qn, name);
+            return self.ruby_class_method_of(qn, name, run);
         }
-        for owner in self.ruby_ancestry_ordered(qn, false)?.iter() {
+        for owner in self.ruby_ancestry_ordered(qn, false, run)?.iter() {
             if owner == qn {
                 continue;
             }
-            let methods = self.ruby_methods_named(owner, name)?;
+            let methods = self.ruby_methods_named(owner, name, run)?;
             let reached = methods.iter().find(|n| !n.is_static).cloned().or_else(|| {
                 self.nodes_by_qualified_name(owner).ok().is_some_and(|ds| ds.iter().any(|d| d.kind == "class"))
                     .then(|| methods.first().cloned()).flatten()
@@ -793,9 +829,10 @@ impl KernelResolver {
             }
             qns
         };
+        let run = ruby_run_of(&r.file_path);
         for qn in classes {
-            for owner in self.ruby_ancestry_ordered(&qn, true)?.iter() {
-                let methods = self.ruby_methods_named(owner, name)?;
+            for owner in self.ruby_ancestry_ordered(&qn, true, run)?.iter() {
+                let methods = self.ruby_methods_named(owner, name, run)?;
                 if let Some(m) = ruby_methods_of_kind_first(methods, "instance").into_iter().next() {
                     return Ok(Some(m));
                 }
@@ -824,7 +861,7 @@ impl KernelResolver {
     /// indexed class or module has that qualified name.
     pub(super) fn ruby_lexical_constant(&mut self, name: &str, r: &ResolveRefIn) -> Res<Option<String>> {
         if let Some(root) = name.strip_prefix("::") {
-            return self.ruby_known_constant(root);
+            return self.ruby_known_constant(root, r);
         }
         // Module.nesting: the classes and modules whose bodies enclose the
         // site, innermost first. `class Other::App` opens `Other::App` alone,
@@ -837,17 +874,17 @@ impl KernelResolver {
             .collect();
         nesting.sort_by_key(|n| n.end_line - n.start_line);
         for scope in &nesting {
-            if let Some(qn) = self.ruby_known_constant(&format!("{}::{name}", scope.qualified_name))? {
+            if let Some(qn) = self.ruby_known_constant(&format!("{}::{name}", scope.qualified_name), r)? {
                 return Ok(Some(qn));
             }
         }
         // Then the ancestors of the class around the site (`Base::Sub` for
         // `Sub` inside `class Child < Base`); more than one is ambiguous.
         if let Some(class) = nesting.first().filter(|n| n.kind == "class") {
-            let ancestry = self.ruby_ancestry(&class.qualified_name)?;
+            let ancestry = self.ruby_ancestry_ordered(&class.qualified_name, false, ruby_run_of(&r.file_path))?;
             let mut inherited: Vec<String> = Vec::new();
             for a in ancestry.iter().filter(|a| **a != class.qualified_name) {
-                if let Some(qn) = self.ruby_known_constant(&format!("{a}::{name}"))? {
+                if let Some(qn) = self.ruby_known_constant(&format!("{a}::{name}"), r)? {
                     if !inherited.contains(&qn) {
                         inherited.push(qn);
                     }
@@ -859,16 +896,12 @@ impl KernelResolver {
                 _ => return Ok(None),
             }
         }
-        self.ruby_known_constant(name)
+        self.ruby_known_constant(name, r)
     }
 
-    /// `qn` when an indexed Ruby class or module has that qualified name.
-    fn ruby_known_constant(&mut self, qn: &str) -> Res<Option<String>> {
-        let known = self
-            .nodes_by_qualified_name(qn)?
-            .iter()
-            .any(|n| n.language == "ruby" && matches!(n.kind.as_str(), "class" | "module"));
-        Ok(known.then(|| qn.to_string()))
+    /// `qn` when an indexed Ruby class or module the reference's run loads has that qualified name.
+    fn ruby_known_constant(&mut self, qn: &str, r: &ResolveRefIn) -> Res<Option<String>> {
+        Ok((!self.ruby_namespaces_named(qn, ruby_run_of(&r.file_path))?.is_empty()).then(|| qn.to_string()))
     }
 
     /// Among several same-named Ruby classes or modules, a constant written
@@ -886,7 +919,18 @@ impl KernelResolver {
         let Some(qn) = self.ruby_lexical_constant(&spelled, r)? else {
             return Ok(candidates);
         };
-        Ok(candidates.into_iter().filter(|n| !is_const(n) || n.qualified_name == qn).collect())
+        let mut named = candidates;
+        named.retain(|n| !is_const(n) || n.qualified_name.trim_start_matches("::") == qn);
+        // Another suite's class of the same full name is not loaded here; a
+        // loose script's is no evidence of which one is. (A plain reference
+        // weighs those itself, in ruby_constant_pool.)
+        let loaded = |n: &KNode| !is_const(n) || !super::ruby_suites::ruby_hidden(n, r);
+        if r.reference_kind != "references"
+            && named.iter().any(|n| is_const(n) && loaded(n) && !super::ruby_suites::ruby_loose_script(n))
+        {
+            named.retain(|n| loaded(n));
+        }
+        Ok(named)
     }
 
     /// rubyConstantQn: the class or module a constant written inside `scope`
@@ -1175,7 +1219,18 @@ pub(super) struct RubyMixins {
     pub(super) prepended: Vec<String>,
     pub(super) included: Vec<String>,
     pub(super) extended: Vec<String>,
+    /// What a concern's `included do … end` extends the class that includes it with.
+    pub(super) extended_when_included: Vec<String>,
+    /// The lines of a concern's blocks that declare class methods of the class
+    /// that includes it: `class_methods do … end`, and `included do … end`
+    /// (true), where they are written `def self.`.
+    pub(super) class_method_blocks: Vec<(i64, i64, bool)>,
     pub(super) superclass: Option<String>,
+}
+
+/// Whether a line is the `end` of the block whose closing line starts with `end`, comment or not.
+fn closes_ruby_block(line: &str, end: &str) -> bool {
+    line.strip_prefix(end).is_some_and(|rest| !rest.starts_with(|c: char| c.is_alphanumeric() || matches!(c, '_' | '?' | '!' | ':')))
 }
 
 /// The keyword and constants an `include` / `extend` / `prepend` line names.
