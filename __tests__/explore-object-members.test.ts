@@ -22,6 +22,7 @@ ${Array.from({ length: 2000 }, (_, i) => `  padding${i}: ${i},`).join('\n')}
   '__tests__/session.test.ts': `export const MOCK = { mockOnlyKey: 1, text: '${'x'.repeat(100)}' };\n`,
   '__tests__/a.test.ts': Array.from({ length: 30 }, (_, i) => `export const T${i} = { sharedKey: 1, text: '${'x'.repeat(100)}' };\n`).join(''),
   'many.ts': Array.from({ length: 25 }, (_, i) => `export const M${i} = { sharedKey: 1, text: '${'x'.repeat(100)}' };\n`).join(''),
+  'mixed.ts': `export const D = {\n  /** Documented. */\n  mixedKey: 1 };\n${[4, 5].map((i) => `export const X${i} = { mixedKey: 1, takenName: 1, text: '${'x'.repeat(100)}' };\n`).join('')}export function takenName() {}\n`,
   'session.ts': `import { SETTINGS } from './settings';
 export function resetIdleTimer(now: number) { return now + SETTINGS.sessionIdleMinutes; }
 `,
@@ -84,6 +85,14 @@ describe('a member of an object literal with no node', () => {
     const text = await call('codegraph_node', { symbol: 'sharedKey' });
     expect(text).toContain('25 definitions');
     expect(await call('codegraph_node', { symbol: 'sharedKey', file: 'many.ts', line: 25 })).toContain('many.ts:25');
+  });
+
+  it('stands beside a documented member of its name, not beside a function of its name', async () => {
+    expect(await call('codegraph_node', { symbol: 'mixedKey' })).toContain('3 definitions');
+    const map = await call('codegraph_explore', { query: 'mixedKey', mode: 'map' });
+    for (const line of [3, 4, 5]) expect(map).toContain(`- \`mixedKey\` (field) :${line}`);
+    expect(await call('codegraph_node', { symbol: 'takenName' })).toContain('**takenName** (function)');
+    expect(await call('codegraph_explore', { query: 'takenName', mode: 'map' })).not.toContain('(field)');
   });
 
   it('is codegraph_node\'s answer, by its name or with its owner', async () => {

@@ -39,6 +39,7 @@ import {
 import type { PendingFile } from '../sync';
 import type { Node, Edge, SearchResult, Subgraph, NodeKind, GraphStats, Language } from '../types';
 import type { NodeSpan } from '../db/queries';
+import { isObjectDataMember } from '../resolution/object-members';
 import { oneNameAnswer, onlyNamed } from './explore-one-name';
 import { asksOnlyForNamed, cutKeepingNamed, namedSymbols, sizeToNamed, type NamedSymbol } from './explore-named';
 import { isDistinctiveIdentifier, isQueryNameToken, isTestFile, isTestPath, normalizeNameToken, splitAtCjkSwitches, STOP_WORDS } from '../search/query-utils';
@@ -503,10 +504,13 @@ function memberLookup(cg: CodeGraph): MemberLookup {
   };
 }
 
-/** The nodes of a name, or the object-literal members listed under it when it has none. */
-function nodesOrMembersNamed(cg: CodeGraph, membersNamed: MemberLookup, name: string): Node[] {
-  const nodes = cg.getNodesByName(name);
-  return nodes.length > 0 ? nodes : membersNamed(name);
+/**
+ * `nodes`, a name's, with the object-literal members listed under the name,
+ * unless a declaration has it: a function `timeout` is not lost among the
+ * settings of that name.
+ */
+function withMembersNamed(nodes: Node[], membersNamed: MemberLookup, name: string): Node[] {
+  return nodes.every(isObjectDataMember) ? [...nodes, ...membersNamed(name)] : nodes;
 }
 
 const EXPLORE_MAP_MAX_CHARS = 4000;
@@ -5485,7 +5489,7 @@ export class ToolHandler {
    * answers, with its handling of changed files.
    */
   private oneNameMap(cg: CodeGraph, membersNamed: MemberLookup, query: string, nodeServed: boolean): ToolResult | null {
-    const symbol = onlyNamed(query, (name) => nodesOrMembersNamed(cg, membersNamed, name), goPackageReaderFor(cg));
+    const symbol = onlyNamed(query, (name) => withMembersNamed(cg.getNodesByName(name), membersNamed, name), goPackageReaderFor(cg));
     if (!symbol) return null;
     const isTest = this.testCodeReading(cg);
     const heading = `**Exploration: ${query.replace(/\s+/g, ' ').trim().slice(0, 160)}**\n\n`;
@@ -6128,7 +6132,7 @@ export class ToolHandler {
         }
         // A name only an object literal's member has, written as a name (`mobile` is a
         // word): asked for as surely as a function.
-        const members = raw.length === 0 && isIdentifierShapedToken(t) ? membersNamed(t) : [];
+        const members = raw.every(isObjectDataMember) && isIdentifierShapedToken(t) ? membersNamed(t) : [];
         for (const member of members) {
           subgraph.nodes.set(member.id, member);
           for (const ids of [namedSeedIds, tierSeedIds, preciseValueSeedIds]) ids.add(member.id);
@@ -9977,7 +9981,7 @@ export class ToolHandler {
         if (rows.length > 0) tables.set(fp, rows);
       }
       finalText = injectCompactSymbolTables(finalText, tables);
-      const named = mode === 'map' ? namedSymbols(matchQuery, (name) => nodesOrMembersNamed(cg, membersNamed, name), goPackageReaderFor(cg)) : [];
+      const named = mode === 'map' ? namedSymbols(matchQuery, (name) => withMembersNamed(cg.getNodesByName(name), membersNamed, name), goPackageReaderFor(cg)) : [];
       const compact = (text: string) => compactExploreText(text, mode, nodeServed, named);
       // (A file that changed since it was indexed has other lines at the indexed
       // places: the full map handles it.)
@@ -10950,13 +10954,11 @@ export class ToolHandler {
     // and the agent Read it. With the full set, the multi-overload render + the
     // file/line filter can both reach it.
     if (!isQualified) {
-      const exact = cg.getNodesByName(symbol);
+      const exact = withMembersNamed(cg.getNodesByName(symbol), (name) => cg.getMembersNamed(name), symbol);
       if (exact.length > 0) {
         const isGen = cg.generatedFilePredicate(exact.map((n) => n.filePath));
         return [...exact].sort((a, b) => (isGen(a.filePath) ? 1 : 0) - (isGen(b.filePath) ? 1 : 0));
       }
-      const members = cg.getMembersNamed(symbol);
-      if (members.length > 0) return members;
       // No exact match — use the single top fuzzy result (e.g. a file basename).
       const fuzzy = cg.searchNodes(symbol, { limit: 10 });
       return fuzzy[0] ? [fuzzy[0].node] : [];
@@ -10966,8 +10968,8 @@ export class ToolHandler {
     // `refresh.Discovery.refresh`): the search's matching hits, else the
     // exact-name index's — shared with explore's resolution. No match is no
     // match: a qualified lookup must not fall back to a fuzzy file hit (#173).
-    const exactMatches = qualifiedSymbolMatches(cg, symbol, goPackageReaderFor(cg));
-    if (exactMatches.length === 0) return cg.getMembersNamed(symbol);
+    const exactMatches = withMembersNamed(qualifiedSymbolMatches(cg, symbol, goPackageReaderFor(cg)), (name) => cg.getMembersNamed(name), symbol);
+    if (exactMatches.length === 0) return [];
 
     // Down-rank generated files (.pb.go, .pulsar.go, _grpc.pb.go, and anything
     // whose header declares it generated) so a flow query prefers the keeper
