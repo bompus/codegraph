@@ -1364,6 +1364,7 @@ impl KernelResolver {
                 }
             }
         }
+        let of_receiver: HashSet<String> = subs.keys().cloned().collect();
         if let Some(params) = function.child_by_field_name("type_parameters") {
             for (p, a) in rust_children(params).into_iter().zip(generics) {
                 let name = p.child_by_field_name("name").unwrap_or(p);
@@ -1393,7 +1394,18 @@ impl KernelResolver {
                 }
             }
         }
-        let out = generic_substitute(rust_text(ret, text), &subs);
+        // `Self::Out` is what the impl around the method gives it: `type Out = Resp;`.
+        let mut returned = rust_text(ret, text).to_string();
+        if returned.contains("Self::") {
+            let body = rust_ancestor(function, &["impl_item"]).and_then(|imp| imp.child_by_field_name("body"));
+            for item in body.map(rust_children).unwrap_or_default().into_iter().filter(|n| n.kind() == "type_item") {
+                if let (Some(name), Some(ty)) = (item.child_by_field_name("name"), item.child_by_field_name("type")) {
+                    let associated = Self::cached_regex(&format!(r"\bSelf::{}\b", rust_text(name, text)))?;
+                    returned = associated.replace_all(&returned, regex::NoExpand(rust_text(ty, text))).into_owned();
+                }
+            }
+        }
+        let out = generic_substitute(&returned, &subs);
         let out = if target.is_async
             || rust_children(function)
                 .iter()
@@ -1403,22 +1415,16 @@ impl KernelResolver {
         } else {
             out
         };
-        // A substituted Self or generic is named at the calling site, while
-        // an un-substituted signature names types in its declaration module.
-        let substituted = subs.keys().any(|key| rust_text(ret, text).trim() == key);
-        Ok(Some(Written {
-            text: out,
-            file: if substituted {
-                call_file.into()
-            } else {
-                target.file_path.clone()
-            },
-            at: if substituted {
-                args.first().map(|n| n.start_byte()).unwrap_or(0)
-            } else {
-                function.start_byte()
-            },
-        }))
+        // `Self` and the impl's parameters are named where the receiver got its
+        // type, the function's own at the calling site; anything else in the
+        // declaration's module.
+        let returned = returned.trim();
+        let (file, at) = match receiver.filter(|_| of_receiver.contains(returned)) {
+            Some(receiver) => (receiver.file.clone(), receiver.at),
+            None if subs.contains_key(returned) => (call_file.into(), args.first().map_or(0, |n| n.start_byte())),
+            None => (target.file_path.clone(), function.start_byte()),
+        };
+        Ok(Some(Written { text: out, file, at }))
     }
     pub(super) fn rust_project_named(&mut self, name: &str) -> Res<bool> {
         Ok(self.nodes_by_name(name)?.iter().any(|n| {
@@ -1586,9 +1592,9 @@ impl KernelResolver {
             owned = retained;
         }
         let mut inherent = Vec::new();
-        let mut impl_methods = Vec::new();
-        // For a type the project doesn't hold, whether each impl is for a project namesake.
-        let mut impl_of_namesake = Vec::new();
+        // Each trait impl's method, how early Rust tries it, and, for a type the
+        // project doesn't hold, whether the impl is for a project namesake.
+        let mut impls: Vec<(Arc<KNode>, usize, bool)> = Vec::new();
         // The call's first argument is the same for every impl. Typing it can come
         // back here for the same call, so typing it per impl multiplies at each level.
         let mut actual: Option<Option<Written>> = None;
@@ -1611,9 +1617,21 @@ impl KernelResolver {
                 continue;
             };
             let (_, impl_args, impl_ref) = type_head(rust_text(ty, source.text()));
-            if impl_ref != by_ref && is_std {
-                continue;
-            }
+            // How early Rust tries the method: one whose receiver (`&T` for `&self` in
+            // `impl T`, or for `self` in `impl &T`) the value has, then one with a `&`
+            // more, then one behind its reference.
+            let self_ref = function
+                .child_by_field_name("parameters")
+                .and_then(|p| rust_children(p).into_iter().find(|n| n.kind() == "self_parameter"))
+                .is_some_and(|n| rust_text(n, source.text()).starts_with('&'));
+            let step = match (usize::from(impl_ref) + usize::from(self_ref), usize::from(by_ref)) {
+                (takes, has) if takes == has => 0,
+                (takes, has) if takes == has + 1 => 1,
+                (0, 1) => 2,
+                // `impl &T` with `&self` takes a `&&T`, which a `T` never becomes.
+                _ if is_std => continue,
+                _ => 3,
+            };
             if is_std
                 && matches!(leaf, "Pin" | "Rc" | "Arc" | "Box")
                 && method
@@ -1672,11 +1690,12 @@ impl KernelResolver {
                 if !self.rust_trait_in_scope_for_type(&tr, r, &method)? {
                     continue;
                 }
+                let mut namesake = false;
                 if is_std {
                     let owner = Written { text: rust_text(ty, source.text()).into(), file: method.file_path.clone(), at: imp.start_byte() };
-                    impl_of_namesake.push(!self.rust_type_decls(&owner)?.is_empty());
+                    namesake = !self.rust_type_decls(&owner)?.is_empty();
                 }
-                impl_methods.push(method);
+                impls.push((method, step, namesake));
             } else {
                 inherent.push(method);
             }
@@ -1684,13 +1703,14 @@ impl KernelResolver {
         // A dependency's type (`walkdir::DirEntry`) has no inherent method here,
         // and of the project's trait impls only those written for it.
         if is_std
-            && (!inherent.is_empty() || impl_of_namesake.contains(&true))
+            && (!inherent.is_empty() || impls.iter().any(|(_, _, namesake)| *namesake))
             && self.rust_written_foreign(w, leaf, &head)?
         {
             inherent.clear();
-            let mut namesake = impl_of_namesake.iter();
-            impl_methods.retain(|_| !namesake.next().copied().unwrap_or(false));
+            impls.retain(|(_, _, namesake)| !namesake);
         }
+        let first = impls.iter().map(|(_, step, _)| *step).min();
+        let mut impl_methods: Vec<_> = impls.into_iter().filter(|(_, step, _)| Some(*step) == first).map(|(method, ..)| method).collect();
         if inherent.len() == 1 {
             return Ok(inherent.pop());
         }
