@@ -155,6 +155,14 @@ open class BaseActivity : Screen(screenTitle()), SecureActivityDelegate by Secur
     }
 }
 `,
+      'src/main/kotlin/app/Model.kt': `package app
+open class Flow { fun use() {} }
+class MutableFlow : Flow() { fun emit() {} }
+class Model { val state: Flow
+        field = MutableFlow()
+    fun inside() { state.use(); state.emit() } }
+fun outside(m: Model) { m.state.use(); m.state.emit() }
+`,
       'src/main/kotlin/app/data/Repo.kt': `package app.data
 
 interface Clock {
@@ -207,6 +215,10 @@ object Registry : Loader(loadDefaults()) {
     const targets = targetsOf('src/main/kotlin/app/ui/BaseActivity.kt', 'BaseActivity');
     expect(targets).toContain('instantiates app.security::SecureActivityDelegateImpl');
     expect(targets).toContain('calls app.ui::screenTitle');
+  });
+
+  it('a property with a backing field has its declared type, inside the class and out', () => {
+    for (const fn of ['inside', 'outside']) expect(targetsOf('src/main/kotlin/app/Model.kt', fn), fn).toEqual(['calls app::Flow::use']);
   });
 
   it('a constructor parameter default', () => {
