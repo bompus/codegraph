@@ -232,6 +232,20 @@ fn shapes(f: &mut Formatter, v: &Vis, x: Option<u8>) {
     }
   });
 
+  it('references the enum of a struct variant built in a macro, and of a Self:: pattern', async () => {
+    const graph = await index(`pub enum Mode { D { v: u8 }, E }
+pub struct Plain { v: u8 }
+mod shapes { pub struct Square { pub v: u8 } }
+impl Mode { fn is_e(self) -> bool { matches!(self, Self::E) } }
+fn built() { let _ = vec![Mode::D { v: 1 }]; }
+fn other() { let _ = vec![shapes::Square { v: 1 }]; let _ = vec![Plain { v: 1 }]; }
+fn main() {}
+`);
+    expect(outOf(graph, 'is_e')).toEqual(['references Mode']);
+    expect(outOf(graph, 'built')).toEqual(['references Mode']);
+    expect(outOf(graph, 'other')).toEqual([]);
+  });
+
   it('links a macro in a trait constant to the trait', async () => {
     const graph = await index(`pub trait Bar { const READY: bool = matches!(helper(), 1); }
 const fn helper() -> u8 { 1 }
