@@ -37,9 +37,9 @@ fn split_types(text: &str, separator: char) -> Vec<String> {
     }
     parts
 }
-fn type_head(text: &str) -> (String, Vec<String>, bool) {
+/// A written type without its reference: `&'a mut Foo<T>` is `Foo<T>`.
+fn type_behind_ref(text: &str) -> &str {
     let mut text = text.trim();
-    let by_ref = text.starts_with('&');
     while let Some(rest) = text.strip_prefix('&') {
         text = rest.trim_start();
         if text.starts_with('\'') {
@@ -50,7 +50,11 @@ fn type_head(text: &str) -> (String, Vec<String>, bool) {
         }
         text = text.strip_prefix("mut ").unwrap_or(text).trim_start();
     }
-    let text = text.strip_prefix("mut ").unwrap_or(text);
+    text.strip_prefix("mut ").unwrap_or(text)
+}
+fn type_head(text: &str) -> (String, Vec<String>, bool) {
+    let by_ref = text.trim_start().starts_with('&');
+    let text = type_behind_ref(text);
     if let Some(open) = text.find('<') {
         let end = text.rfind('>').unwrap_or(text.len());
         return (
@@ -502,6 +506,10 @@ impl KernelResolver {
         }
         Ok(None)
     }
+    /// A member's declared type with the value's type arguments put in. A type
+    /// that is one of the declaration's own parameters, behind any `Pin` or
+    /// smart pointer (`#[pin] inner: W`), is written where the value's is: its
+    /// bounds are the ones of the impl or function around the value.
     fn rust_instantiate_type(
         &mut self,
         w: Written,
@@ -520,7 +528,22 @@ impl KernelResolver {
                 params.insert(rust_text(name, text).into(), a);
             }
         }
-        Ok(Some(w.with(generic_substitute(&w.text, &params))))
+        let text = generic_substitute(&w.text, &params);
+        let mut core = w.text.clone();
+        loop {
+            let (head, args, _) = type_head(&core);
+            match args.first() {
+                Some(inner) if matches!(head.rsplit("::").next(), Some("Pin" | "Box" | "Rc" | "Arc")) => core = inner.clone(),
+                _ => {
+                    core = head;
+                    break;
+                }
+            }
+        }
+        Ok(Some(match value {
+            Some(value) if params.contains_key(&core) => value.with(text),
+            _ => w.with(text),
+        }))
     }
     /// The type `name` has at `at`. A declaration's value is typed only when its
     /// pattern can bind `name`: typing every earlier `let` recurses into each of
@@ -804,7 +827,7 @@ impl KernelResolver {
                     let leaf = head.rsplit("::").next().unwrap_or(&head);
                     if name == "project" && leaf == "Pin" {
                         if let Some(inner) = type_args.first() {
-                            return Ok(Some(w.with(format!("$project${}", type_head(inner).0))));
+                            return Ok(Some(w.with(format!("$project${}", type_behind_ref(inner)))));
                         }
                     }
                     if matches!(name, "as_mut" | "as_ref") && !self.rust_project_named(leaf)? {
@@ -1013,11 +1036,19 @@ impl KernelResolver {
                                         } else {
                                             rust_text(ty, source.text()).into()
                                         };
-                                        return Ok(Some(Written {
+                                        let declared = Written {
                                             text,
                                             file: w.file.clone(),
                                             at: node.start_byte(),
-                                        }));
+                                        };
+                                        return self.rust_instantiate_type(
+                                            declared,
+                                            Some(&w),
+                                            node,
+                                            source.text(),
+                                            r,
+                                            depth,
+                                        );
                                     }
                                 }
                             }

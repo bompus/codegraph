@@ -586,6 +586,111 @@ impl KernelResolver {
         from: &RustModule,
         depth: usize,
     ) -> Option<RustModule> {
+        self.rust_walk_module_with(path, from, depth, true)
+    }
+
+    /// Whether `m` is `outer` or a module inside it.
+    fn rust_module_within(&mut self, m: &RustModule, outer: &RustModule) -> bool {
+        let mut at = m.clone();
+        for _ in 0..16 {
+            if at.file == outer.file && at.inline == outer.inline {
+                return true;
+            }
+            match self.rust_super_module(&at) {
+                Some(up) => at = up,
+                None => return false,
+            }
+        }
+        false
+    }
+
+    /// The module `name` as a glob of `m` sees one: every module `m` declares
+    /// or names in a `use`, or with `public_only` the ones it makes public (of
+    /// any reach).
+    fn rust_glob_member(&mut self, m: &RustModule, name: &str, public_only: bool, depth: usize) -> Option<RustModule> {
+        let (source, tree) = self.rust_tree_for(&m.file)?;
+        let text = source.text();
+        for n in rust_children(Self::rust_module_body(&tree, text, &m.inline)?) {
+            if public_only && !Self::rust_is_public(n) {
+                continue;
+            }
+            if n.kind() == "mod_item" && n.child_by_field_name("name").is_some_and(|x| rust_text(x, text) == name) {
+                return self.rust_submodule(m, name);
+            }
+            if n.kind() == "use_declaration" {
+                let mut leaves = Vec::new();
+                rust_use_leaves(n, text, &[], &mut leaves);
+                if let Some((_, path)) = leaves.into_iter().find(|(local, _)| local == name) {
+                    return self.rust_walk_module(&path, m, depth + 1);
+                }
+            }
+        }
+        None
+    }
+
+    fn rust_is_public(item: tree_sitter::Node<'_>) -> bool {
+        rust_children(item).iter().any(|c| c.kind() == "visibility_modifier")
+    }
+
+    /// The module `name` that a glob `m` writes at its own level brings in: a
+    /// test's `use super::*` sees every module its parent declares, a glob of
+    /// any other module only what that one makes public, its own `pub use …::*`
+    /// included. A glob's path is walked without globs, `depth` counts on
+    /// through the aliases a member leads to, and `seen` holds the modules
+    /// under way, so modules that lead back to each other end the walk. Two
+    /// globs that bring in different modules are the build's choice.
+    fn rust_globbed_module(
+        &mut self,
+        m: &RustModule,
+        name: &str,
+        depth: usize,
+        public_only: bool,
+        seen: &mut HashSet<String>,
+    ) -> Option<RustModule> {
+        if depth > 8 || !seen.insert(format!("{}\0{}\0{public_only}", m.file, m.inline.join("::"))) {
+            return None;
+        }
+        let (source, tree) = self.rust_tree_for(&m.file)?;
+        let mut globs = Vec::new();
+        for n in rust_children(Self::rust_module_body(&tree, source.text(), &m.inline)?) {
+            if n.kind() == "use_declaration"
+                && rust_text(n, source.text()).contains('*')
+                && (!public_only || Self::rust_is_public(n))
+            {
+                let mut leaves = Vec::new();
+                rust_use_leaves(n, source.text(), &[], &mut leaves);
+                globs.extend(leaves.into_iter().filter(|(local, _)| local == "*").map(|(_, path)| path));
+            }
+        }
+        let mut found: Option<RustModule> = None;
+        for path in globs {
+            // A glob of a module the build chooses says nothing of `name`.
+            let ambiguous = self.rust_ambiguous_module;
+            let sub = self.rust_walk_module_with(&path, m, depth + 1, false);
+            self.rust_ambiguous_module = ambiguous;
+            let Some(sub) = sub.filter(|sub| sub.choices.is_empty()) else { continue };
+            let outside = !self.rust_module_within(m, &sub);
+            let member = self.rust_glob_member(&sub, name, outside, depth);
+            self.rust_ambiguous_module = ambiguous;
+            let Some(hit) = member.or_else(|| self.rust_globbed_module(&sub, name, depth + 1, outside, seen)) else {
+                continue;
+            };
+            if found.as_ref().is_some_and(|f| f.file != hit.file || f.inline != hit.inline) {
+                self.rust_ambiguous_module = true;
+                return None;
+            }
+            found = Some(hit);
+        }
+        found
+    }
+
+    fn rust_walk_module_with(
+        &mut self,
+        path: &[String],
+        from: &RustModule,
+        depth: usize,
+        globs: bool,
+    ) -> Option<RustModule> {
         if depth > 24 {
             return None;
         }
@@ -658,13 +763,28 @@ impl KernelResolver {
             }
             if let Some(mut p) = alias {
                 p.extend_from_slice(&path[i + 1..]);
-                return self.rust_walk_module(&p, &m, depth + 1);
+                return self.rust_walk_module_with(&p, &m, depth + 1, globs);
+            }
+            // (A capitalized head is a type, never a module a glob brings in.)
+            if i == 0 && globs && !seg.starts_with(|c: char| c.is_ascii_uppercase()) {
+                // Only what these globs say counts, not an earlier path's answer.
+                let ambiguous = std::mem::replace(&mut self.rust_ambiguous_module, false);
+                if let Some(sub) = self.rust_globbed_module(&m, seg, depth + 1, false, &mut HashSet::new()) {
+                    self.rust_ambiguous_module = ambiguous;
+                    m = sub;
+                    i += 1;
+                    continue;
+                }
+                if self.rust_ambiguous_module {
+                    return None;
+                }
+                self.rust_ambiguous_module = ambiguous;
             }
             // Bare module names in Rust 2015 use paths may be crate-relative.
             if i == 0 {
                 let root = self.rust_root_module(&from.file)?;
                 if root != m {
-                    return self.rust_walk_module(path, &root, depth + 1);
+                    return self.rust_walk_module_with(path, &root, depth + 1, globs);
                 }
             }
             return None;
