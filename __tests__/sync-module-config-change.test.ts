@@ -517,6 +517,13 @@ describe('a sync follows a module-config change (#2977)', () => {
     expect(stateOf(root, graph)).toEqual(await fullIndexWithDb('other'));
   }, 120_000);
 
+  it('a file where a compile database has its folder is passed over, and the next candidate is read', async () => {
+    const root = tempRoot();
+    write(root, { ...C_BEFORE, build: '#!/bin/sh\nmake\n', 'out/compile_commands.json': compileDb(root, 'third') });
+    const graph = await index(root);
+    expect(includeTarget(graph, 'src/a.c')).toEqual(['third/foo.h']);
+  }, 120_000);
+
   it('a folder under a config\'s name is no config: it counts as absent, and the next candidate is read', async () => {
     const root = tempRoot();
     write(root, { ...C_BEFORE, 'build/compile_commands.json': compileDb(root, 'third') });
