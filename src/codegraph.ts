@@ -71,7 +71,7 @@ import { CodeGraphPackageVersion } from './mcp/version';
 import { extractSegmentSearchWords, segmentLookupVariants, splitIdentifierSegments } from './search/identifier-segments';
 import { seedLiteralsInQuery, seedRouteNamesInQuery } from './extraction/literal-capture';
 import { createYielder } from './resolution/cooperative-yield';
-import { createImportReader, reopenNameMatchedImports, reopenReferencesThroughAddedFiles, reopenReferencesThroughBarrels, reopenReferencesThroughChangedDefaults, reopenReferencesThroughDeclaredPackages, reopenReferencesThroughRetargetedModules } from './resolution/module-importers';
+import { createImportReader, reopenNameMatchedImports, reopenReferencesThroughAddedFiles, reopenReferencesThroughBarrels, reopenReferencesThroughChangedDefaults, reopenReferencesThroughDeclaredPackages, reopenReferencesThroughObjectMembers, reopenReferencesThroughRetargetedModules } from './resolution/module-importers';
 import { ESM_IMPORT_LANGUAGES } from './resolution/import-resolver';
 import { manifestStamp, parseManifestStamp, trustedManifestList, type ManifestEvidence } from './resolution/workspace-packages';
 import { minRefsForBulkLoad } from './resolution/resolver-pool';
@@ -1622,6 +1622,19 @@ export class CodeGraph {
               const throughRetargeted = retargeted.length === 0 ? 0
                 : reopenReferencesThroughRetargetedModules(this.queries, importReader, retargeted);
               if (process.env.CODEGRAPH_SYNTH_TIMINGS) console.error(`[phase-timing] sync-retargeted-modules: ${Date.now() - tRetargeted}ms (${throughRetargeted} refs re-opened)`);
+
+              // A call through an object literal another module exports,
+              // `api.bar()` with `export const api = { foo, bar }`, binds to the
+              // member the literal names, or to the object when it names none.
+              // An edit that adds, drops or rebinds a member declares no name
+              // (`{ foo }` to `{ foo, bar }`), so nothing above re-opens the
+              // caller's unchanged file (#3015): read each edited literal and
+              // send back what its importers' references now disagree with.
+              const tMembers = Date.now();
+              const throughMembers = editedModules.length === 0 || process.env.CODEGRAPH_NO_REBIND === '1' ? 0
+                : this.resolver.holdKernel(() => reopenReferencesThroughObjectMembers(
+                  this.queries, importReader, editedModules, (holderId) => this.resolver.objectLiteralMembers(holderId)));
+              if (process.env.CODEGRAPH_SYNTH_TIMINGS) console.error(`[phase-timing] sync-object-members: ${Date.now() - tMembers}ms (${throughMembers} refs re-opened)`);
             } finally {
               this.resolver.closeKernel();
               walValve?.start();

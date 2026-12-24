@@ -20,16 +20,39 @@ pub(super) enum LiteralProperty {
     Found { start: usize, end: usize, binding: Option<String> },
 }
 
+/// One own property of a literal: its span within the literal's extent, its key
+/// (None for a spread or a computed key, which can be any), and the binding its
+/// value names.
+pub(super) struct LiteralMember {
+    start: usize,
+    end: usize,
+    key: Option<String>,
+    binding: Option<String>,
+}
+
 impl KernelResolver {
     /// objectLiteralProperty (name-matcher.ts).
     pub(super) fn object_literal_property(&mut self, container: &KNode, member: &str) -> LiteralProperty {
-        let Some(lines) = self.read_file(&container.file_path) else {
-            return LiteralProperty::Unreadable;
-        };
+        let Some(members) = self.literal_members(container) else { return LiteralProperty::Unreadable };
+        let mut selected = LiteralProperty::Absent;
+        for LiteralMember { start, end, key, binding } in members {
+            match key {
+                None => selected = LiteralProperty::Absent,
+                Some(key) if key == member => selected = LiteralProperty::Found { start, end, binding },
+                Some(_) => {}
+            }
+        }
+        selected
+    }
+
+    /// Every own property of the literal `container` is initialized with, in
+    /// order; None when it isn't written `name = { … }`.
+    pub(super) fn literal_members(&mut self, container: &KNode) -> Option<Vec<LiteralMember>> {
+        let lines = self.read_file(&container.file_path)?;
         let from = ((container.start_line - 1).max(0) as usize).min(lines.len());
         let to = (container.end_line.max(0) as usize).clamp(from, lines.len());
         if from == to {
-            return LiteralProperty::Unreadable;
+            return None;
         }
         let mut extent_lines: Vec<&str> = lines[from..to].iter().map(String::as_str).collect();
         let last = extent_lines.len() - 1;
@@ -40,9 +63,7 @@ impl KernelResolver {
         // Start at this declarator, never a sibling on the same line. A `=>`
         // in its type annotation (`api: Record<string, () => unknown> = {`)
         // is not the initializer's `=`.
-        let Some(open) = re!(r"^(?:[^=]|=>)*=\s*(?:(?:Object\.(?:freeze|seal)\s*)?\(\s*)*\{").find(&code) else {
-            return LiteralProperty::Unreadable;
-        };
+        let open = re!(r"^(?:[^=]|=>)*=\s*(?:(?:Object\.(?:freeze|seal)\s*)?\(\s*)*\{").find(&code)?;
         let code16: Vec<u16> = code.encode_utf16().collect();
         let extent16: Vec<u16> = extent.encode_utf16().collect();
 
@@ -67,12 +88,12 @@ impl KernelResolver {
         }
 
         let key_re = re!(r#"^(?:(?:async|get|set)\s+)?\*?\s*(?:([A-Za-z_$][A-Za-z0-9_$]*)|['"]([^'"\\]*)['"])"#);
-        let mut selected = None;
-        for (s, e) in parts {
-            let raw = String::from_utf16_lossy(&extent16[s..e.min(extent16.len())]);
+        let mut members = Vec::new();
+        for (start, end) in parts {
+            let raw = String::from_utf16_lossy(&extent16[start..end.min(extent16.len())]);
             let text = raw.trim();
             if text.starts_with("...") || text.starts_with('[') {
-                selected = None;
+                members.push(LiteralMember { start, end, key: None, binding: None });
                 continue;
             }
             let Some(key) = key_re.captures(text) else { continue };
@@ -82,19 +103,16 @@ impl KernelResolver {
             if !(after.is_empty() || after.starts_with([':', '(', '<', ',', '='])) {
                 continue;
             }
-            let name = key.get(1).or_else(|| key.get(2)).map_or("", |m| m.as_str());
-            if name != member {
-                continue;
-            }
+            let name = key.get(1).or_else(|| key.get(2)).map_or("", |m| m.as_str()).to_string();
             let value = rest.trim();
             let binding = if value.is_empty() {
-                Some(member.to_string())
+                Some(name.clone())
             } else {
                 re!(r"^:\s*([A-Za-z_$][A-Za-z0-9_$]*)$").captures(value).map(|c| c[1].to_string())
             };
-            selected = Some(LiteralProperty::Found { start: s, end: e, binding });
+            members.push(LiteralMember { start, end, key: Some(name), binding });
         }
-        selected.unwrap_or(LiteralProperty::Absent)
+        Some(members)
     }
 
     /// Whether `node` starts inside the property span `[start, end)` of
@@ -191,5 +209,24 @@ impl KernelResolver {
         at.from_node_id = container.id.clone();
         at.column = container.start_column;
         Ok(self.resolve_via_import(&at)?.filter(|hit| accepts(&hit.node)).map(|hit| cand(hit.node)))
+    }
+}
+
+/// A member of an object literal, and the identifier its value names, if any.
+#[cfg_attr(feature = "addon", napi(object))]
+pub struct KernelLiteralMember {
+    pub key: String,
+    pub binding: Option<String>,
+}
+
+#[cfg_attr(feature = "addon", napi)]
+impl KernelResolver {
+    /// The members of the object literal the node is initialized with, the last
+    /// of a key winning, as a call through it finds them. None when it is no
+    /// such literal, or a spread or computed key leaves its members unknowable.
+    #[cfg_attr(feature = "addon", napi)]
+    pub fn object_literal_members(&mut self, node_id: String) -> Option<Vec<KernelLiteralMember>> {
+        let holder = self.node_by_id(&node_id).ok().flatten()?;
+        self.literal_members(&holder)?.into_iter().map(|m| Some(KernelLiteralMember { key: m.key?, binding: m.binding })).collect()
     }
 }

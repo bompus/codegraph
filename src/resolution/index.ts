@@ -1192,6 +1192,17 @@ export class ReferenceResolver {
     finally { if (opened) this.closeKernel(); }
   }
 
+  /**
+   * The members of the object literal the node `holderId` is initialized with,
+   * read from its file as it is now: key → the identifier the member names, or
+   * null for any other value. Null when it is no such literal, or a spread or
+   * computed key hides its members.
+   */
+  objectLiteralMembers(holderId: string): Map<string, string | null> | null {
+    const members = this.holdKernel(() => this.liveKernel(1).objectLiteralMembers(holderId));
+    return members ? new Map(members.map((m) => [m.key, m.binding ?? null])) : null;
+  }
+
   private withPythonKernel<T>(read: (kernel: KernelResolverLike) => T): T {
     const opened = !this.kernelResolver;
     const kernel = this.liveKernel(1);
