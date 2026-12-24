@@ -1340,7 +1340,7 @@ if super::lang_scope::is_dart_member_read(r) {
         //   builtin/external → CFML/jvm/razor/phpStatic arms all dead →
         //   prefilter → frameworks (TS) → boundReceiver (dead) → chain guard
         //   (dead) → viaImport → name-match → post-checks → first-max.
-        if self.is_built_in_or_external(r) {
+        if self.is_built_in_or_external(r) || (r.language == "python" && self.python_unbound_builtin(r)?) {
             return Ok(ResolveOutcome::unresolved());
         }
         // `function_ref` (#756) has a dedicated, strictly-gated TS path that
@@ -1475,6 +1475,7 @@ if r.language == "dart" && r.reference_kind == "references"
             return Ok(ResolveOutcome::unresolved());
         }
         winner=self.retarget_overload(winner,r)?;
+        winner.node = self.python_implementation(winner.node, r)?;
         if r.reference_kind == "calls" {
             // memberName = the last `.` segment — `Cls::member` and bare
             // names carry none (no '.' → bare arm); `a.b::c` yields `b::c`,

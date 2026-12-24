@@ -1,0 +1,95 @@
+/**
+ * ASP.NET attribute routes: the spellings an attribute can take, arguments
+ * that are no literal, and what a base class in another file gives.
+ */
+import { afterEach, describe, expect, it } from 'vitest';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { CodeGraph } from '../src';
+import { aspnetResolver } from '../src/resolution/frameworks/csharp';
+
+/** The routes of the actions `body` declares, on a controller with `head` above it. */
+function routes(body: string, head = ''): string[] {
+  const { nodes, references } = aspnetResolver.extract!('OrdersController.cs', `${head}\npublic class OrdersController : ControllerBase\n{\n${body}\n}\n`);
+  return nodes.map((n) => `${n.name} -> ${references.find((r) => r.fromNodeId === n.id)?.referenceName}`);
+}
+
+describe('the attributes of an action', () => {
+  it.each([
+    ['its full class name', '[HttpGetAttribute("/x")] public IActionResult Get() => Ok();'],
+    ['after another in its list', '[Produces("application/json"), HttpGet("x")] public IActionResult Get() => Ok();'],
+    ['on a method with a qualified return type', '[HttpGet("x")] public Microsoft.AspNetCore.Mvc.IActionResult Get() => Ok();'],
+    ['on one with a qualified generic', '[HttpGet("x")] public async Task<Microsoft.AspNetCore.Mvc.ActionResult<T>> Get() => Ok();'],
+  ])('are read under %s, alone in the file', (_how, body) => {
+    expect(routes(body)).toEqual(['GET /x -> Get']);
+  });
+
+  it('give no route for a template or a verb that is a constant', () => {
+    expect(routes('[HttpGet] public IActionResult List() => Ok();', '[Route(template: ApiRoutes.Orders)]')).toEqual([]);
+    expect(routes('[HttpGet(template: ApiRoutes.One)] public IActionResult One() => Ok();')).toEqual([]);
+    expect(routes('[AcceptVerbs("GET", Route = ApiRoutes.One)] public IActionResult One() => Ok();')).toEqual([]);
+    expect(routes('[AcceptVerbs(HttpMethods.Get, HttpMethods.Post)] [Route("ping")] public IActionResult Ping() => Ok();')).toEqual([]);
+    expect(routes('[AcceptVerbs(HttpMethods.Get)] public IActionResult Ping() => Ok();')).toEqual([]);
+    // The verb written out is known, and a [Route] beside no verb is every verb's.
+    expect(routes('[AcceptVerbs("GET", HttpMethods.Post)] [Route("ping")] public IActionResult Ping() => Ok();')).toEqual(['GET /ping -> Ping']);
+    expect(routes('[Route(template: "ping")] public IActionResult Ping() => Ok();')).toEqual(['ANY /ping -> Ping']);
+  });
+});
+
+describe('a controller whose base class is in another file', () => {
+  let root = '';
+  let cg: CodeGraph | undefined;
+
+  afterEach(() => {
+    cg?.close();
+    cg = undefined;
+    if (root) fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  const write = (files: Record<string, string>): void => {
+    for (const [rel, content] of Object.entries(files)) fs.writeFileSync(path.join(root, rel), content);
+  };
+  const index = async (files: Record<string, string>): Promise<void> => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-aspnet-inputs-'));
+    write({ 'Program.cs': 'var app = WebApplication.CreateBuilder(args).Build();\napp.MapControllers();\n', ...files });
+    cg = await CodeGraph.init(root, { index: true });
+  };
+  const names = (): string[] => cg!.getNodesByKind('route').map((n) => n.name).sort();
+
+  it('keeps its area, its own or the nearest its bases declare', async () => {
+    await index({
+      'Base.cs': '[Route("[area]/[controller]")]\npublic class ApiBase : ControllerBase { }\n',
+      'ShopBase.cs': '[Area("Shop")]\npublic class ShopBase : ApiBase { }\n',
+      'Users.cs': '[Area("Admin")]\npublic class UsersController : ApiBase { [HttpGet("{id}")] public IActionResult Get() => Ok(); }\n',
+      'Carts.cs': 'public class CartsController : ShopBase { [HttpGet] public IActionResult Get() => Ok(); }\n',
+      'Local.cs': '[Area("Local")]\npublic class LocalBase : ApiBase { }\npublic class ItemsController : LocalBase { [HttpGet] public IActionResult Get() => Ok(); }\n',
+    });
+    expect(names()).toEqual(['GET /Admin/Users/{id}', 'GET /Local/Items', 'GET /Shop/Carts']);
+  });
+
+  it('takes its template whatever its actions and verbs are called', async () => {
+    await index({
+      'Base.cs': '[Route("[controller]")]\npublic class ApiBase : ControllerBase { }\n',
+      'Items.cs': 'public class ItemsController : ApiBase\n{\n  [ActionName("list-all")] [HttpGet("[action]")] public IActionResult All() => Ok();\n  [AcceptVerbs("M-SEARCH")] public IActionResult Search() => Ok();\n}\n',
+    });
+    expect(names()).toEqual(['GET /Items/list-all', 'M-SEARCH /Items']);
+  });
+
+  it('loses the template with the base, and gets it back, on a sync', async () => {
+    const base = 'public class ApiBase : ControllerBase { }\n';
+    await index({
+      'Base.cs': `[Route("[controller]")]\n${base}`,
+      'Items.cs': 'public class ItemsController : ApiBase { [HttpGet("all")] public IActionResult All() => Ok(); }\n',
+    });
+    expect(names()).toEqual(['GET /Items/all']);
+
+    write({ 'Base.cs': base });
+    await cg!.sync();
+    expect(names()).toEqual(['GET /all']);
+
+    write({ 'Base.cs': `[Route("v2/[controller]")]\n${base}` });
+    await cg!.sync();
+    expect(names()).toEqual(['GET /v2/Items/all']);
+  });
+});
