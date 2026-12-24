@@ -337,10 +337,16 @@ suite(() => {
   const w = loadTyped();
   w.label();
 });
+declare const raw: any;
+suite(() => {
+  const w = raw.leaf;
+  w.label();
+});
 ` });
     const file = graph!.getNodesByKind('file')[0]!;
     const calls = graph!.getOutgoingEdges(file.id).filter(e => e.kind === 'calls')
       .map(e => `${e.line}:${graph!.getNode(e.target)!.qualifiedName}`).sort();
-    expect(calls).toEqual(['11:suite', '12:loadTyped', '13:Leaf::label', '7:suite', '8:load']);
+    // `load` says what it returns by its one `return`; nothing says what `raw.leaf` is, and `Tree` never stands in for it.
+    expect(calls).toEqual(['11:suite', '12:loadTyped', '13:Leaf::label', '16:suite', '7:suite', '8:load', '9:Leaf::label']);
   });
 });
