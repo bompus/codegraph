@@ -935,16 +935,24 @@ function classifyGitDir(absDir: string): 'embedded' | 'worktree' | 'none' {
 }
 
 /**
+ * The text of a file git keeps for itself (a `.git` pointer, `commondir`,
+ * `config`). Throws for one that is no regular file or over 64 KiB: a pipe or
+ * a device put there would never end.
+ */
+function readSmallGitFile(file: string): string {
+  const st = fs.statSync(file);
+  if (!st.isFile() || st.size > 65_536) throw new Error(`not a small regular file: ${file}`);
+  return fs.readFileSync(file, 'utf8');
+}
+
+/**
  * Whether a `.git` FILE points at a worktree's gitdir (see classifyGitDir).
  * An unreadable pointer, or a `.git` that is no file, is no worktree: the
  * folder is indexed, as before.
  */
 function gitFileNamesWorktree(gitFile: string): boolean {
   try {
-    // A pipe or a device would never end; a pointer is one line.
-    const st = fs.statSync(gitFile);
-    if (!st.isFile() || st.size > 65_536) return false;
-    const gitdir = fs.readFileSync(gitFile, 'utf8').match(/^gitdir:\s*(.+)$/m)?.[1]?.trim();
+    const gitdir = readSmallGitFile(gitFile).match(/^gitdir:\s*(.+)$/m)?.[1]?.trim();
     // A worktree's gitdir lives under some repo's `.git/worktrees/<name>` —
     // either the top-level repo's (`.git/worktrees/`) or, for a worktree of a
     // submodule, that submodule's gitdir (`.git/modules/<module>/worktrees/`).
@@ -1042,13 +1050,13 @@ class LinkedWorktreeProbe {
  */
 function isSecondCheckout(dir: string, rootDir: string): boolean {
   try {
-    const pointer = fs.readFileSync(path.join(dir, '.git'), 'utf8').match(/^gitdir:\s*(.+)$/m)![1]!.trim();
+    const pointer = readSmallGitFile(path.join(dir, '.git')).match(/^gitdir:\s*(.+)$/m)![1]!.trim();
     const gitDir = path.resolve(dir, pointer.includes('/') ? pointer : pointer.replace(/\\/g, '/'));
-    const repo = path.resolve(gitDir, fs.readFileSync(path.join(gitDir, 'commondir'), 'utf8').trim());
+    const repo = path.resolve(gitDir, readSmallGitFile(path.join(gitDir, 'commondir')).trim());
     // With `extensions.worktreeConfig`, `bare` moves to the second file.
     const config = ['config', 'config.worktree'].map((name) => {
       const file = path.join(repo, name);
-      return fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+      return fs.existsSync(file) ? readSmallGitFile(file) : '';
     }).join('\n');
     if (/^\s*bare\s*(?:=\s*(?:true|yes|on|1)\s*)?$/im.test(config)) return false;
     // A submodule's repository says where its checkout is; any other sits in it as `.git`.

@@ -172,6 +172,27 @@ describe('linked git worktrees below the indexed folder (#3495)', () => {
       expect(scanDirectory(ws).sort()).toEqual(['app/a.ts', 'device/n.ts', 'huge/n.ts', 'pipe/n.ts']);
     });
 
+    it.runIf(process.platform !== 'win32')("nor one of the repository's own files that is", () => {
+      // What can't be read says nothing, and the worktree is indexed.
+      const repo = path.join(ws, 'app/.git');
+      const own = path.join(repo, 'worktrees/app-feature/commondir');
+      for (const file of [own, path.join(repo, 'config'), path.join(repo, 'config.worktree')]) {
+        const kept = fs.existsSync(file) ? fs.readFileSync(file) : null;
+        for (const make of [
+          () => execFileSync('mkfifo', [file]),
+          () => fs.symlinkSync('/dev/zero', file),
+          () => { fs.writeFileSync(file, ''); fs.truncateSync(file, 8 * 1024 ** 3); },
+        ]) {
+          fs.rmSync(file, { force: true });
+          make();
+          expect(scanDirectory(ws).sort(), file).toEqual(['app-feature/a.ts', 'app/a.ts']);
+        }
+        fs.rmSync(file);
+        if (kept) fs.writeFileSync(file, kept);
+        expect(scanDirectory(ws), file).toEqual(['app/a.ts']);
+      }
+    });
+
     it('still indexes the root when CodeGraph runs inside a worktree', async () => {
       // Where git lists the files.
       expect(scanDirectory(path.join(ws, 'app-feature'))).toEqual(['a.ts']);
