@@ -4882,7 +4882,7 @@
 {"source":"variable:ab49f513cdd71ff8ee7aa0e0b43174cd","target":"function:198d7df136a39a740591d0a31094b02d","kind":"references","metadata":"{\"confidence\":0.95,\"resolvedBy\":\"function-ref\",\"refName\":\"handler\",\"refKind\":\"function_ref\",\"fnRef\":true}","line":309,"col":31,"provenance":null}
 {"source":"variable:ab49f513cdd71ff8ee7aa0e0b43174cd","target":"function:c89db2b8bd7990221c2657b473194a5f","kind":"references","metadata":"{\"confidence\":0.95,\"resolvedBy\":\"function-ref\",\"refName\":\"handler2\",\"refKind\":\"function_ref\",\"fnRef\":true}","line":309,"col":40,"provenance":null}
 {"source":"variable:ebbcd06aadb55168a8b5ea82734f6eae","target":"function:d81bc551a0bf5fa77cfb9ded5edec24a","kind":"references","metadata":"{\"confidence\":0.95,\"resolvedBy\":\"function-ref\",\"refName\":\"TargetCb\",\"refKind\":\"function_ref\",\"fnRef\":true}","line":21,"col":9,"provenance":null}
-== refs (1885)
+== refs (1886)
 {"from_node_id":"class:01a3945fa12793f1af9ac531aedcc8cd","reference_name":"Mix2","reference_kind":"implements","line":34,"col":37,"candidates":null,"file_path":"TortureMini.dart","language":"dart","status":"failed","name_tail":"Mix2"}
 {"from_node_id":"class:01a3945fa12793f1af9ac531aedcc8cd","reference_name":"Paint","reference_kind":"implements","line":34,"col":59,"candidates":null,"file_path":"TortureMini.dart","language":"dart","status":"failed","name_tail":"Paint"}
 {"from_node_id":"class:027779b3581d9f4aee2aef4dbd5c8873","reference_name":"immutable","reference_kind":"decorates","line":144,"col":0,"candidates":null,"file_path":"TortureAnnotatedDocs.dart","language":"dart","status":"failed","name_tail":"immutable"}
@@ -4933,6 +4933,7 @@
 {"from_node_id":"class:4153f97369d1da3a6904d21acc03a599","reference_name":"List","reference_kind":"references","line":33,"col":15,"candidates":null,"file_path":"TortureReadsTypes.dart","language":"dart","status":"failed","name_tail":"List"}
 {"from_node_id":"class:4153f97369d1da3a6904d21acc03a599","reference_name":"List","reference_kind":"references","line":38,"col":20,"candidates":null,"file_path":"TortureReadsTypes.dart","language":"dart","status":"failed","name_tail":"List"}
 {"from_node_id":"class:4153f97369d1da3a6904d21acc03a599","reference_name":"Map","reference_kind":"references","line":38,"col":8,"candidates":null,"file_path":"TortureReadsTypes.dart","language":"dart","status":"failed","name_tail":"Map"}
+{"from_node_id":"class:41f9293caae8ed3579c607dd645cfedf","reference_name":"defaultName","reference_kind":"calls","line":65,"col":56,"candidates":null,"file_path":"torture.kt","language":"kotlin","status":"failed","name_tail":"defaultName"}
 {"from_node_id":"class:41f9293caae8ed3579c607dd645cfedf","reference_name":"log","reference_kind":"calls","line":78,"col":8,"candidates":null,"file_path":"torture.kt","language":"kotlin","status":"failed","name_tail":"log"}
 {"from_node_id":"class:41f9293caae8ed3579c607dd645cfedf","reference_name":"register","reference_kind":"calls","line":74,"col":8,"candidates":null,"file_path":"torture.kt","language":"kotlin","status":"failed","name_tail":"register"}
 {"from_node_id":"class:4bd83cdfb5b8540fad90ce018af02e21","reference_name":"Bool","reference_kind":"references","line":16,"col":17,"candidates":null,"file_path":"TortureWrappedCalls.swift","language":"swift","status":"failed","name_tail":"Bool"}
