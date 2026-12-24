@@ -92,8 +92,7 @@ describe('codegraph_explore for one name', () => {
 
   it('names what a function calls and does not bring in functions that share a word', async () => {
     const text = await explore('getUser');
-    expect(text).toContain('Calls: `get` :8');
-    expect(text).not.toContain('readStore');
+    expect(text.includes('Calls: `get` :8') && !text.includes('readStore'), text).toBe(true);
   });
 
   it('says when nothing uses it', async () => {
