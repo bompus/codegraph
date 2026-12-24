@@ -15,12 +15,37 @@ const CLASS_WALK_LIMIT: usize = 16;
 const UNKNOWN_TYPE: &str = "<unknown>";
 
 impl KernelResolver {
+    /// A C# method group through a receiver (`Task.Run(worker.Run)`, `Action
+    /// later = worker.Run;`): the method of the type the receiver's
+    /// declaration gives it, or of the type the receiver names (`Worker.Run`).
+    /// None when the receiver can't be typed, holds a keyword type, or its
+    /// type has no such method: a property read (`person.Name`) is captured
+    /// the same way.
+    fn csharp_method_group(&mut self, receiver: &str, member: &str, r: &ResolveRefIn) -> Res<Option<KCand>> {
+        if receiver.contains('.') || !self.nodes_by_name(member)?.iter().any(|n| n.kind == "method" && n.language == "csharp") {
+            return Ok(None);
+        }
+        let mut ty = self.infer_local_receiver_type(receiver, r, false)?;
+        if ty.is_none() {
+            ty = self.infer_declared_member_receiver_type(receiver, r)?;
+        }
+        if ty.is_none() && self.nodes_by_name(receiver)?.iter().any(|n| n.language == "csharp" && super::member_scope::is_csharp_type_kind(&n.kind)) {
+            ty = Some(receiver.to_string());
+        }
+        let Some(ty) = ty.filter(|t| t.starts_with(|c: char| c.is_ascii_uppercase())) else { return Ok(None) };
+        let found = self.resolve_method_on_type(&ty, member, r, 0.9, "function-ref", None)?;
+        Ok(found.filter(|c| c.node.kind == "method" && c.node.id != r.from_node_id))
+    }
+
     /// matchMemberFunctionRef — `recv.member` for a Python/Go function_ref.
     pub(super) fn match_member_function_ref(&mut self, r: &ResolveRefIn) -> Res<Option<KCand>> {
         let Some(dot) = r.reference_name.rfind('.') else {
             return Ok(None);
         };
         let (receiver, member) = (&r.reference_name[..dot], &r.reference_name[dot + 1..]);
+        if r.language == "csharp" {
+            return self.csharp_method_group(receiver, member, r);
+        }
         let root = receiver.split('.').next().unwrap_or(receiver);
         // An import is authoritative even when it points outside the project,
         // unless a parameter or local shadows it at the ref.

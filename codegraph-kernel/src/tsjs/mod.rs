@@ -62,7 +62,9 @@ impl Variant {
 /// typescriptExtractor.methodTypes / javascriptExtractor.methodTypes.
 fn is_method_type(v: Variant, kind: &str) -> bool {
     kind == "method_definition"
-        || (v.is_ts() && matches!(kind, "public_field_definition" | "method_signature" | "abstract_method_signature"))
+        || (v.is_ts() && matches!(kind, "method_signature" | "abstract_method_signature"))
+        // A JavaScript file can hold a TSX tree (langs::parse).
+        || kind == "public_field_definition"
         || (!v.is_ts() && kind == "field_definition")
 }
 

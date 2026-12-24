@@ -931,18 +931,143 @@ function classifyGitDir(absDir: string): 'embedded' | 'worktree' | 'none' {
   }
   if (st.isDirectory()) return 'embedded';
   if (!st.isFile()) return 'none';
+  return gitFileNamesWorktree(path.join(absDir, '.git')) ? 'worktree' : 'embedded';
+}
+
+/**
+ * The text of a file git keeps for itself (a `.git` pointer, `commondir`,
+ * `config`). Throws for one that is no regular file or over 64 KiB: a pipe or
+ * a device put there would never end.
+ */
+function readSmallGitFile(file: string): string {
+  const st = fs.statSync(file);
+  if (!st.isFile() || st.size > 65_536) throw new Error(`not a small regular file: ${file}`);
+  return fs.readFileSync(file, 'utf8');
+}
+
+/**
+ * Whether a `.git` FILE points at a worktree's gitdir (see classifyGitDir).
+ * An unreadable pointer, or a `.git` that is no file, is no worktree: the
+ * folder is indexed, as before.
+ */
+function gitFileNamesWorktree(gitFile: string): boolean {
   try {
-    const gitdir = fs.readFileSync(path.join(absDir, '.git'), 'utf8').match(/^gitdir:\s*(.+)$/m)?.[1]?.trim();
+    const gitdir = readSmallGitFile(gitFile).match(/^gitdir:\s*(.+)$/m)?.[1]?.trim();
     // A worktree's gitdir lives under some repo's `.git/worktrees/<name>` —
     // either the top-level repo's (`.git/worktrees/`) or, for a worktree of a
     // submodule, that submodule's gitdir (`.git/modules/<module>/worktrees/`).
-    // The optional `modules/<module>` segment covers the submodule case (#945).
+    // The optional `modules/<module>` part covers the submodule case (#945); a
+    // submodule's name is its path by default, so it can hold a slash.
     // Match both separators so a Windows-style pointer is recognized too.
-    if (gitdir && /(^|[\\/])\.git[\\/](modules[\\/][^\\/]+[\\/])?worktrees[\\/]/.test(gitdir)) return 'worktree';
+    return !!gitdir && /(^|[\\/])\.git[\\/](modules[\\/]([^\\/]+[\\/])+)?worktrees[\\/]/.test(gitdir);
   } catch {
-    // Unreadable `.git` pointer — fall back to the prior "index it" behavior.
+    return false;
   }
-  return 'embedded';
+}
+
+/** How long, at most, a folder seen NOT to be a linked worktree is taken to stay so (LinkedWorktreeProbe). */
+const LINKED_WORKTREE_RECHECK_MS = 1000;
+/** Folders a LinkedWorktreeProbe remembers before it starts over, whatever the time. */
+const LINKED_WORKTREE_MEMO_ENTRIES = 50_000;
+
+/**
+ * Finds the linked git worktrees below the indexed root for the two readers
+ * that judge ONE path at a time, the watcher and a scoped sync (#3495).
+ *
+ * A full scan needs none of this. git never lists the files of a nested
+ * worktree, and the filesystem walk meets the worktree's `.git` on its way
+ * down. A path handed over on its own has no such context: an edit inside a
+ * worktree reached the index through the watcher even in a git repo, as
+ * duplicate code until the next full sync took it out again.
+ *
+ * The worktrees are not listed up front. One made while the daemon runs must
+ * be skipped from its first event, and finding them all means a walk of the
+ * whole tree. Each folder above the path is asked instead: one `stat` of its
+ * `.git`, nearly always of a name that is not there. A folder seen not to be
+ * one is not asked again until the memo is dropped, which happens once it is
+ * {@link LINKED_WORKTREE_RECHECK_MS} old, so a checkout's burst of events and
+ * the watcher's walk of the tree ask each folder once. A worktree is never
+ * remembered: once its `.git` is gone, or points elsewhere, its files are in
+ * scope again at the next event.
+ *
+ * The root is never asked about. CodeGraph run inside a worktree indexes it.
+ */
+class LinkedWorktreeProbe {
+  /** Root-relative folders (no trailing slash) seen not to be a linked worktree since `since`. */
+  private clear = new Set<string>();
+  /** When the memo was started, on the monotonic clock. */
+  private since = 0;
+  /** Whether git lists the root, asked once a worktree is met: git skips every one, the walk only a second checkout. */
+  private gitLists: boolean | undefined;
+
+  constructor(private readonly rootDir: string) {}
+
+  /** True when `rel` lies inside a linked worktree below the root, or is one (written with its trailing slash). */
+  covers(rel: string): boolean {
+    for (let slash = rel.indexOf('/'); slash !== -1; slash = rel.indexOf('/', slash + 1)) {
+      if (this.isLinkedWorktree(rel.slice(0, slash))) return true;
+    }
+    return false;
+  }
+
+  /** Ask every folder again. A scoped sync starts from what is on disk now. */
+  forget(): void {
+    this.clear.clear();
+    this.gitLists = undefined;
+  }
+
+  private isLinkedWorktree(dir: string): boolean {
+    const now = performance.now();
+    if (now - this.since >= LINKED_WORKTREE_RECHECK_MS || this.clear.size >= LINKED_WORKTREE_MEMO_ENTRIES) {
+      this.clear.clear();
+      this.since = now;
+    } else if (this.clear.has(dir)) {
+      return false;
+    }
+    const gitFile = path.join(this.rootDir, dir, '.git');
+    let st: fs.Stats | undefined;
+    try {
+      st = fs.statSync(gitFile, { throwIfNoEntry: false });
+    } catch {
+      st = undefined; // unreadable: not a worktree we can name
+    }
+    if (st?.isFile() && gitFileNamesWorktree(gitFile)) {
+      // The answer the full scan gives, or a file would be in one and out of the other.
+      this.gitLists ??= gitListsRoot(this.rootDir);
+      if (this.gitLists || isSecondCheckout(path.dirname(gitFile), this.rootDir)) return true;
+    }
+    this.clear.add(dir);
+    return false;
+  }
+}
+
+/**
+ * Whether the linked worktree at `dir` is a second copy of code the walk of
+ * `rootDir` lists (#3495): its repository has a checkout of its own below the
+ * root. One of a bare repository (`git clone --bare <url> ws/.git`, worktrees
+ * beside it), or of a repository elsewhere, is the only copy there is, and so
+ * may be one whose repository can't be read: those are indexed.
+ */
+function isSecondCheckout(dir: string, rootDir: string): boolean {
+  try {
+    const pointer = readSmallGitFile(path.join(dir, '.git')).match(/^gitdir:\s*(.+)$/m)![1]!.trim();
+    const gitDir = path.resolve(dir, pointer.includes('/') ? pointer : pointer.replace(/\\/g, '/'));
+    const repo = path.resolve(gitDir, readSmallGitFile(path.join(gitDir, 'commondir')).trim());
+    // With `extensions.worktreeConfig`, `bare` moves to the second file.
+    const config = ['config', 'config.worktree'].map((name) => {
+      const file = path.join(repo, name);
+      return fs.existsSync(file) ? readSmallGitFile(file) : '';
+    }).join('\n');
+    if (/^\s*bare\s*(?:=\s*(?:true|yes|on|1)\s*)?$/im.test(config)) return false;
+    // A submodule's repository says where its checkout is; any other sits in it as `.git`.
+    const worktree = /^\s*worktree\s*=\s*"?([^"\r\n]+)/im.exec(config)?.[1]?.trim();
+    const checkout = fs.realpathSync.native(worktree ? path.resolve(repo, worktree) : path.dirname(repo));
+    if (!fs.existsSync(path.join(checkout, '.git'))) return false;
+    const rel = path.relative(fs.realpathSync.native(rootDir), checkout);
+    return rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -1073,9 +1198,25 @@ export class ScopeIgnore {
      * folder named `[draft]` or `a[b` read as a glob (or did not compile).
      */
     private gitIgnoredDirs: ReadonlySet<string> = new Set(),
+    /**
+     * Set for the matchers that judge one path at a time (the watcher, a
+     * scoped sync): asks the folders above a path whether one of them is a
+     * linked git worktree (#3495). Null for a full scan's matcher, whose file
+     * list never holds a worktree's files in the first place.
+     */
+    private linkedWorktrees: LinkedWorktreeProbe | null = null,
   ) {
     // Longest root first so paths in nested embedded repos hit the innermost matcher.
     this.embedded = [...embedded].sort((a, b) => b.root.length - a.root.length);
+  }
+
+  /**
+   * Look at the disk again for linked worktrees, instead of trusting what the
+   * last second's calls saw. A scoped sync calls this before it judges its
+   * paths: a worktree that has just taken a folder's place is seen at once.
+   */
+  recheckLinkedWorktrees(): void {
+    this.linkedWorktrees?.forget();
   }
 
   /** True when `rel` is one of {@link gitIgnoredDirs} or lies inside one. */
@@ -1104,6 +1245,15 @@ export class ScopeIgnore {
         return false;
       }
     }
+    // A linked worktree is asked about last, and only for a path every rule
+    // leaves in scope: the rules cost no file call, so the churn under
+    // `node_modules` or a build folder never reaches the disk. `exclude` and
+    // `include` above are the user's own word and win over it.
+    return this.ignoredByRules(rel) || (this.linkedWorktrees !== null && this.linkedWorktrees.covers(rel));
+  }
+
+  /** The embedded repos' own rules, then the root's: everything `ignores` decides without touching the disk. */
+  private ignoredByRules(rel: string): boolean {
     for (const { root, matcher } of this.embedded) {
       if (rel.startsWith(root)) {
         const inner = rel.slice(root.length);
@@ -1126,6 +1276,11 @@ export class ScopeIgnore {
  * Build the workspace-scope matcher. When the caller already knows the
  * embedded roots (the scanner discovers them during collection), pass them to
  * skip rediscovery; otherwise they're discovered here (the watcher path).
+ *
+ * A matcher built without them judges single paths, so it also leaves out
+ * whatever lies inside a linked git worktree below the root (#3495, see
+ * LinkedWorktreeProbe). The scanner's needs no such check and makes no file
+ * call per path.
  */
 export function buildScopeIgnore(rootDir: string, embeddedRoots?: Iterable<string>, ignoredEntries?: string[]): ScopeIgnore {
   const roots = embeddedRoots ? [...embeddedRoots] : discoverEmbeddedRepoRoots(rootDir);
@@ -1141,6 +1296,10 @@ export function buildScopeIgnore(rootDir: string, embeddedRoots?: Iterable<strin
     include,
     include ? includeStaticRoots(loadIncludePatterns(rootDir)) : [],
     new Set(listGitIgnoredDirectories(rootDir, ignoredEntries)),
+    // The scanner hands in the embedded roots it found, and filters a list
+    // git made, which holds no worktree's files. Everyone else (the watcher,
+    // a scoped sync) is handed single paths and has to ask.
+    embeddedRoots ? null : new LinkedWorktreeProbe(rootDir),
   );
 }
 
@@ -1547,6 +1706,24 @@ function gitRepoPrefix(dir: string): string {
   return prefix;
 }
 
+function gitToplevel(rootDir: string): string {
+  return execFileSync(
+    'git',
+    ['rev-parse', '--show-toplevel'],
+    { cwd: rootDir, encoding: 'utf-8', timeout: 5000, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true }
+  ).trim();
+}
+
+/** Whether git lists the files of `rootDir`, as {@link getGitVisibleFiles} decides it: the walk does otherwise. */
+function gitListsRoot(rootDir: string): boolean {
+  try {
+    const gitRoot = gitToplevel(rootDir);
+    return path.resolve(gitRoot) === path.resolve(rootDir) || !isIgnoredByEnclosingRepo(rootDir);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Get all files visible to git (tracked + untracked but not ignored).
  * Respects .gitignore at all levels (root, subdirectories) and descends into
@@ -1558,11 +1735,7 @@ function getGitVisibleFiles(rootDir: string, onManifestEvidence?: (evidence: Man
     // Check if the project directory is gitignored by a parent repo.
     // When rootDir lives inside a parent git repo that ignores it,
     // `git ls-files` returns nothing — fall back to filesystem walk.
-    const gitRoot = execFileSync(
-      'git',
-      ['rev-parse', '--show-toplevel'],
-      { cwd: rootDir, encoding: 'utf-8', timeout: 5000, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true }
-    ).trim();
+    const gitRoot = gitToplevel(rootDir);
 
     if (path.resolve(gitRoot) !== path.resolve(rootDir) && isIgnoredByEnclosingRepo(rootDir)) {
       // Directory is gitignored by parent repo — fall back to filesystem walk
@@ -2050,6 +2223,24 @@ function scanDirectoryWalk(
       return;
     }
 
+    // A linked git worktree is a second working view of a repo, not more
+    // code: the git listing has skipped one since #848, and this walk indexed
+    // every symbol of it again, right beside its repo in a plain folder of
+    // repos (#3495). Its `.git` is a FILE among the entries just read, so a
+    // folder without one costs nothing more. One with no other checkout below
+    // the root is indexed: it is the only copy.
+    // The root is indexed whatever it is: CodeGraph run inside a worktree
+    // gets here when git cannot answer for it.
+    if (
+      dir !== rootDir &&
+      entries.some((entry) => entry.name === '.git' && !entry.isDirectory()) &&
+      gitFileNamesWorktree(path.join(dir, '.git')) &&
+      isSecondCheckout(dir, rootDir)
+    ) {
+      logDebug('Skipping linked git worktree', { dir });
+      return;
+    }
+
     for (const entry of entries) {
       // Never descend into git internals or any CodeGraph data directory
       // (the active one or a sibling another environment created — #636).
@@ -2285,7 +2476,12 @@ export class ExtractionOrchestrator {
         }
       })
       .join('|');
-    if (this.scopedMatcher && this.scopedMatcher.key === key) return this.scopedMatcher.matcher;
+    if (this.scopedMatcher && this.scopedMatcher.key === key) {
+      // The rules are kept; which folders are linked worktrees is read again,
+      // so one made (or removed) since the last sync is judged as it is now.
+      this.scopedMatcher.matcher.recheckLinkedWorktrees();
+      return this.scopedMatcher.matcher;
+    }
     const matcher = buildScopeIgnore(this.rootDir);
     this.scopedMatcher = { key, matcher };
     return matcher;

@@ -9,8 +9,9 @@
 //! is source-order dependent) and extractModifiers (expect/actual platform
 //! modifiers → the node DECORATORS wire field, on every created node — the
 //! KMP synthesizer's input). Preserved on purpose: the FIELD_COUNT-0 dead
-//! cluster (no signatures, ZERO type-annotation refs), the bodiless-class
-//! header re-walk asymmetry, enum-entry bodies being invisible, KDoc
+//! cluster (no signatures, ZERO type-annotation refs), a bodiless class
+//! walking its whole header (a bodied one walks only the header's code —
+//! class_header_code), KDoc
 //! (`multiline_comment`) never being a docstring AND chain-breaking,
 //! comment-gluing into import/package extents,
 //! `@Anno(args)` emitting nothing while `@Anno` emits decorates, zero
@@ -113,6 +114,35 @@ fn accessor_owner<'t>(node: Node<'t>) -> Option<Node<'t>> {
         return if n.kind() == "property_declaration" { Some(n) } else { None };
     }
     None
+}
+
+/// The named child right after the first `token` child of `node`, if any.
+fn named_child_after<'t>(node: Node<'t>, token: &str) -> Option<Node<'t>> {
+    let children: Vec<_> = node.children(&mut node.walk()).collect();
+    let at = children.iter().position(|c| !c.is_named() && c.kind() == token)?;
+    children[at..].iter().copied().find(|c| c.is_named())
+}
+
+/// The code a class, object or enum header holds, in source order (TS
+/// `kotlinClassHeaderCode`): each constructor parameter's default value
+/// (`c: Clock = SystemClock()`), the arguments of the superclass constructor
+/// it calls (`: Base(load())`), and the expression after `by` it delegates an
+/// interface to (`I by Impl()`). The types and annotations around it are left alone.
+fn class_header_code<'t>(node: Node<'t>) -> Vec<Node<'t>> {
+    let mut out = Vec::new();
+    for child in named_kids(node) {
+        match (child.kind(), child.named_child(0)) {
+            ("primary_constructor", _) => out.extend(named_kids(child)
+                .filter(|p| p.kind() == "class_parameter")
+                .filter_map(|p| named_child_after(p, "="))),
+            ("delegation_specifier", Some(spec)) if spec.kind() == "constructor_invocation" =>
+                out.extend(named_kids(spec).find(|c| c.kind() == "value_arguments")),
+            ("delegation_specifier", Some(spec)) if spec.kind() == "explicit_delegation" =>
+                out.extend(named_child_after(spec, "by")),
+            _ => {}
+        }
+    }
+    out
 }
 
 /// The sibling accessors that follow a property declaration, in source order.
@@ -749,10 +779,10 @@ impl<'t> Walker<'t> {
         // primaryCtor refs: csharp-gated no-op.
         self.extract_decorators_for(node, row);
         self.stack.push(Scope { row, kind: "class", name });
-        // Bodied: ONLY class_body children (primary-ctor properties/defaults
-        // invisible). Bodiless: the class node itself → header children
-        // visited → ctor default-value + super-arg calls attribute to the
-        // CLASS (the asymmetry, pinned).
+        // Bodied: the header's code, then the class_body children (primary-ctor
+        // properties still mint nothing). Bodiless: the class node itself →
+        // every header child visited → the same calls attribute to the CLASS.
+        if resolved_body.is_some() { self.visit_header_code(node); }
         let body = resolved_body.unwrap_or(node);
         for c in named_kids(body) {
             self.visit_node(c);
@@ -789,6 +819,7 @@ impl<'t> Walker<'t> {
         let Some(row) = self.create_node("enum", &name, node, extra) else { return };
         self.extract_inheritance(node, row);
         self.stack.push(Scope { row, kind: "enum", name });
+        self.visit_header_code(node);
         for i in 0..body.named_child_count() {
             let Some(child) = body.named_child(i) else { continue };
             if child.kind() == "enum_entry" {
@@ -799,6 +830,10 @@ impl<'t> Walker<'t> {
             }
         }
         self.stack.pop();
+    }
+
+    fn visit_header_code(&mut self, node: Node<'t>) {
+        for code in class_header_code(node) { self.visit_node(code); }
     }
 
     fn extract_enum_members(&mut self, node: Node<'t>) -> Option<(u32, String)> {
