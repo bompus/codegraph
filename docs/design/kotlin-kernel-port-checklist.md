@@ -1,5 +1,8 @@
 # Kotlin kernel port (R7b) — the bug-for-bug checklist
 
+This records the port as done on grammar 0.3.8; for the one the kernel builds
+now, and what changed with it, see `docs/grammars/tree-sitter-kotlin.md`.
+
 **Status: PORT COMPLETE (2026-07-20)** — walker `codegraph-kernel/src/kotlin.rs`
 + the vendored-grammar-C build (codegraph-kernel/grammars/kotlin via build.rs
 cc — the mechanism's first use), all gates passed (bump dumps byte-identical

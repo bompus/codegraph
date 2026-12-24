@@ -69,7 +69,8 @@ fn blank_kotlin_fun_interface(source: &str) -> std::borrow::Cow<'_, str> {
 }
 
 /// A property's CODE children: the named child right after the `=` token, a
-/// `property_delegate` (`by lazy { … }`), and an accessor the grammar nested
+/// `property_delegate` (`by lazy { … }`), an explicit backing field (`field =
+/// MutableStateFlow(S())`, Kotlin 2.x), and an accessor the grammar nested
 /// under the declaration (`val x: Int get() = compute()` — written on ONE line;
 /// an accessor on its own line parses as a SIBLING of the property and is not
 /// reachable from here). What stays unwalked is the declaration itself —
@@ -91,7 +92,7 @@ fn property_initializers<'t>(node: Node<'t>) -> Vec<Node<'t>> {
         if after_eq {
             out.push(c);
             after_eq = false;
-        } else if matches!(c.kind(), "property_delegate" | "getter" | "setter") {
+        } else if matches!(c.kind(), "property_delegate" | "getter" | "setter" | "backing_field") {
             out.push(c);
         }
     }
@@ -501,27 +502,17 @@ impl<'t> Walker<'t> {
         None
     }
 
-    /// getReceiverType — extension functions: the last user_type BEFORE a `.`
-    /// child; its FIRST type_identifier's text (qualified receivers take the
-    /// FIRST segment — the `com::qext` bug, preserve).
+    /// getReceiverType — extension functions: the `receiver_type` child's
+    /// user_type (a nullable or function-type receiver gives none); its FIRST
+    /// type_identifier's text (qualified receivers take the FIRST segment —
+    /// the `com::qext` bug, preserve).
     fn receiver_type_of(&self, node: Node<'t>) -> Option<String> {
-        let mut found_user_type: Option<Node> = None;
-        for i in 0..node.child_count() {
-            let Some(child) = node.child(i) else { continue };
-            match child.kind() {
-                "user_type" => found_user_type = Some(child),
-                "." => {
-                    if let Some(ut) = found_user_type {
-                        let type_id = named_kids(ut)
-                            .find(|c| c.kind() == "type_identifier");
-                        return Some(self.text(type_id.unwrap_or(ut)).to_string());
-                    }
-                }
-                "simple_identifier" | "function_value_parameters" => break,
-                _ => {}
-            }
-        }
-        None
+        let receiver = named_kids(node)
+            .take_while(|c| !matches!(c.kind(), "simple_identifier" | "function_value_parameters"))
+            .find(|c| c.kind() == "receiver_type")?;
+        let ut = named_kids(receiver).find(|c| c.kind() == "user_type")?;
+        let type_id = named_kids(ut).find(|c| c.kind() == "type_identifier");
+        Some(self.text(type_id.unwrap_or(ut)).to_string())
     }
 
     // --- the visitNode hook (fun-interface recovery + property branch) ----------------
