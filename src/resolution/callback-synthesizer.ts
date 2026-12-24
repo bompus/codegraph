@@ -21,6 +21,7 @@
  * need receiver-type matching, deferred to Phase 3). All synthesized edges are
  * tagged `provenance:'heuristic'`. See docs/design/callback-edge-synthesis.md.
  */
+import { withoutLongRuns } from '../file-limits';
 import type { Edge, Language, Node, NodeKind } from '../types';
 import { SynthSkips, SYNTH_SKIPS_VERSION, skipped, recordSkip } from './synth-skips';
 import type { NodeScanFilter, QueryBuilder } from '../db/queries';
@@ -7388,7 +7389,9 @@ export interface SynthPassDef {
 const ALWAYS = (): boolean => true;
 
 /** Conservative input gates for SYNTH_PASSES; keep these in sync when adding a pass. */
-export function hasSynthesisPattern(filePath: string, content: string): boolean {
+export function hasSynthesisPattern(filePath: string, source: string): boolean {
+  // As the passes read it: a run no name is as long as holds no pattern.
+  const content = withoutLongRuns(source);
   // These passes consume declarations/layouts as well as dispatch sites. A
   // header or markup edit can change a channel whose endpoints live elsewhere.
   if (/\.(?:vue|svelte|dfm|fmx|nix|xml)$/.test(filePath)) return true;

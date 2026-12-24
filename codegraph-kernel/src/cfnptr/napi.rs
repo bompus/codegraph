@@ -135,7 +135,9 @@ pub fn cfnptr_scan_files(files: Vec<CfnptrFileIn>) -> Vec<CfnptrFacts> {
                 .into_iter()
                 .map(|s| super::StructExtent { id: s.id, start_line: s.start_line, end_line: s.end_line })
                 .collect();
-            facts_to_out(super::scan_file(&f.text, &structs))
+            let mut text = f.text.into_bytes();
+            crate::textutil::blank_long_runs(&mut text);
+            facts_to_out(super::scan_file(&String::from_utf8_lossy(&text), &structs))
         })
         .collect()
 }
@@ -143,7 +145,8 @@ pub fn cfnptr_scan_files(files: Vec<CfnptrFileIn>) -> Vec<CfnptrFacts> {
 /// Read a file the way JS `readFileSync(path, 'utf-8')` does: valid UTF-8
 /// moves in without a copy; invalid bytes take the lossy path.
 fn read_lossy(path: &str) -> Option<String> {
-    let bytes = std::fs::read(path).ok()?;
+    let mut bytes = std::fs::read(path).ok()?;
+    crate::textutil::blank_long_runs(&mut bytes);
     Some(String::from_utf8(bytes).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
 }
 
