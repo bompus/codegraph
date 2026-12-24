@@ -111,18 +111,18 @@ export function blanksExportTypeStar(source: string): boolean {
  * in {@link TRIVIA}: a block of commented-out lines that each end in a comma
  * would otherwise be read again from every one of them.
  */
-const VARIANCE_HINT = /[<,]\s*(?:(?:\/\*[^*]{0,200}\*\/|\/\/[^\n]{0,200}\n)\s*){0,8}(?:const\s+)?(?:in|out)\s/;
+const VARIANCE_HINT = /[<,]\s*(?:(?:\/\*(?:[^*]|\*(?!\/)){0,400}\*\/|\/\/[^\n]{0,400}\n)\s*){0,8}(?:const\s+)?(?:in|out)\s/;
 /** What separates two words: whitespace and comments. */
-const TRIVIA = /\s*(?:(?:\/\*[^*]{0,200}\*\/|\/\/[^\n]{0,200}\n)\s*){0,8}/y;
+const TRIVIA = /\s*(?:(?:\/\*(?:[^*]|\*(?!\/)){0,400}\*\/|\/\/[^\n]{0,400}\n)\s*){0,8}/y;
 /**
  * The head of a declaration whose type parameters may carry variance
  * annotations (a class, an interface or a type alias, and a function, where
  * TypeScript reports them but the code is still code), where a statement
- * or an expression starts (a line's first word, or after punctuation, `return`,
- * a decorator or the end of a block comment), up to the `<` that opens the type parameters. A class
+ * starts (a line's first word, or after `;`, `{`, `}`, a decorator or the end
+ * of a block comment), up to the `<` that opens the type parameters. A class
  * or a function may have no name.
  */
-const VARIANCE_HEAD = /(?:^|[;{}()=,>:[]|\breturn\b|\*\/)[ \t]*(?:@[\w$.]+[ \t]+)*(?:(?:export|default|declare|abstract|async)\s+){0,5}(?:(?:interface|class|type|function)\s+[A-Za-z_$][\w$]*|class|function\s*(?:\*\s*[\w$]*)?)\s*</gm;
+const VARIANCE_HEAD = /(?:^|[;{})]|\*\/)[ \t]*(?:@[\w$.]+[ \t]+)*(?:(?:export|default|declare|abstract|async)\s+){0,5}(?:(?:interface|class|type|function)\s+[A-Za-z_$][\w$]*|class|function\s*(?:\*\s*[\w$]*)?)\s*</gm;
 /** A word of a type parameter: a modifier or its name. */
 const TYPE_PARAMETER_WORD = /[A-Za-z_$][\w$]*/y;
 /** Most characters read for one type parameter list; a real one is far shorter. */
@@ -170,6 +170,7 @@ export function blankVarianceAnnotations(source: string): string {
  */
 function collectVarianceWords(source: string, from: number, blanks: Array<[number, number]>): void {
   const end = Math.min(source.length, from + MAX_TYPE_PARAMETERS_SPAN);
+  source = source.slice(0, end); // no search below runs past the list
   let angle = 1; // depth in <…>
   let other = 0; // depth in (…), […] and {…} of a constraint or a default
   let atParameter = true;

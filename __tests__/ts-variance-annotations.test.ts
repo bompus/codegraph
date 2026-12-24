@@ -92,6 +92,8 @@ describe('blankVarianceAnnotations', () => {
       ['the same on one line', ',//'.repeat(64_000)],
       ['declarations in comments', '//,class<a\n'.repeat(16_000)],
       ['modifiers', 'export\n'.repeat(32_000)],
+      ['a doc comment that never closes', `a,/** ${'x * '.repeat(100_000)}`],
+      ['doc comments that never close', ',/** a '.repeat(64_000)],
       ['spaces', `a,${' '.repeat(400_000)}b,`],
     ] as const) {
       const started = Date.now();
@@ -112,7 +114,7 @@ const DECLARATIONS: Array<[string, string]> = [
   ['a class with no name', 'export default class<in out T> extends Base<T> {}\n'],
   ['decorated classes', '@Component({ a: b() }) export class Box<in out T> {}\n@Foo class P<out T> {}\n'],
   ['a generator', 'function*gen<in out T>(x: T) {}\n'],
-  ['class expressions', 'register(class W<in out T> extends Base<T> {});\nconst C = class<out T> {};\nconst mk = () => { return class<in T> {}; };\n'],
+  ['documented parameters', 'interface S<\n  /** what A * is */\n  out A,\n  /**\n   * what E is\n   */\n  in E\n> {}\n'],
   [
     'an interface with defaults that extends',
     'export interface Eff<out A, out E = never, in R = never> extends Base<A>, Pipe { run(r: R): A }\nexport function use(e: Eff<Foo, Bar, Baz>): Qux { return go(e); }\n',
