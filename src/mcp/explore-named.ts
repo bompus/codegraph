@@ -13,6 +13,11 @@ export interface NamedSymbol {
   definitions: readonly Node[];
 }
 
+/** A path or a file name in a query: no symbol's name. */
+const PATHS = /[\w@.-]*\/[\w@./-]*|\b[\w-]+\.(?:[cm]?[jt]sx?|rs|json|md|sql|toml)\b/g;
+/** A word that can be a name, with its owner: `Store.open`, `Store::open`. */
+const CODE_TOKENS = /[A-Za-z_$][\w$]*(?:(?:\.|::)[A-Za-z_$][\w$]*)*/g;
+
 /** Definitions a row lists for one name; the rest are counted. */
 const PLACES = 5;
 
@@ -31,8 +36,7 @@ function placeRank(n: Node): number {
  */
 export function namedSymbols(query: string, lookup: (name: string) => Node[]): NamedSymbol[] {
   const out = new Map<string, NamedSymbol>();
-  // (A path or a file name is not a symbol's.)
-  for (const token of query.replace(/[\w@.-]*\/[\w@./-]*|\b[\w-]+\.(?:[cm]?[jt]sx?|rs|json|md|sql|toml)\b/g, ' ').match(/[A-Za-z_$][\w$]*(?:(?:\.|::)[A-Za-z_$][\w$]*)*/g) ?? []) {
+  for (const token of query.replace(PATHS, ' ').match(CODE_TOKENS) ?? []) {
     const parts = token.split(/\.|::/);
     parts.forEach((name, i) => {
       const owner = parts[i - 1];
@@ -107,4 +111,102 @@ export function cutKeepingNamed(body: string, named: readonly NamedSymbol[], cut
     else if (more.length === 0) return text;
     lost.push(...more);
   }
+}
+
+/** Words that may stand around names without asking for anything besides them. */
+const AROUND_NAMES = new Set('a an and are breaks call called caller callers callee callees calls changes does how if in is it of or the to usage usages use used uses vs what where who with'.split(' '));
+
+/** Whether a query asks about two or more symbols and nothing else: only their names, files and words like `callers`. */
+export function asksOnlyForNamed(query: string, named: readonly NamedSymbol[]): boolean {
+  const names = new Set(named.map((s) => s.name));
+  return names.size >= 2 && query.replace(PATHS, ' ').replace(CODE_TOKENS, (token) =>
+    (token.split(/\.|::/).some((part) => names.has(part)) ? ' ' : token))
+    .split(/[^\p{L}\p{N}_$]+/u).every((word) => word === '' || AROUND_NAMES.has(word.toLowerCase()));
+}
+
+/** The longest body shown whole under a named symbol's row, in lines. */
+const SHORT_BODY = 10;
+
+/**
+ * An answer without what the query did not name: the callers and links of
+ * other symbols, their rows, and files that hold none of the named ones, save
+ * the `pinned` ones the query gives by path. The summary, the call path
+ * between the names and any note stay. What was left out is counted in a last
+ * line, so nothing goes missing in silence. With `bodies`, a named symbol's row
+ * carries its source when that is short and the answer has it.
+ */
+export function sizeToNamed(text: string, named: readonly NamedSymbol[], pinned: ReadonlySet<string>, bodies: boolean): string {
+  const names = new Set(named.map((s) => s.name));
+  const at = new Map<string, Node>(named.flatMap((s) => s.definitions.map((d) => [`${s.name} ${d.filePath}:${d.startLine}`, d] as const)));
+  const out: string[] = [];
+  let section = '';
+  let fence = '';
+  let file = { path: '', header: '', rows: [] as { line: string; def?: Node }[], source: new Map<number, string>(), other: 0 };
+  let symbols = 0;
+  let files = 0;
+  const endFile = () => {
+    if (!file.path) return;
+    const defined = file.rows.filter((r) => r.def);
+    // A line the query gave asks for the symbols around it too.
+    const whole = file.rows.some((r) => r.line.startsWith('- line :')) || (defined.length === 0 && pinned.has(file.path));
+    if (!whole) symbols += file.other;
+    if (whole || defined.length > 0) {
+      out.push(file.header, ...(whole ? file.rows : defined).flatMap(({ line: row, def }) => {
+        if (!def) return [row];
+        const { startLine, endLine } = def;
+        const lines = Array.from({ length: Math.max(1, endLine - startLine + 1) }, (_, k) => file.source.get(startLine + k));
+        return bodies && lines.length <= SHORT_BODY && lines.every((l) => l !== undefined) ? [row, ...lines as string[]] : [row];
+      }));
+    } else {
+      files++;
+    }
+    file = { path: '', header: '', rows: [], source: new Map(), other: 0 };
+  };
+  for (const line of text.split('\n')) {
+    if (fence) {
+      if (line.trim() === fence) fence = '';
+      else file.source.set(parseInt(line, 10), line);
+      continue;
+    }
+    const open = section === 'source' ? /^`{3,}/.exec(line) : null;
+    if (open) {
+      fence = open[0];
+      continue;
+    }
+    const header = section === 'source' ? /^\*\*`([^`]+)`\*\*/.exec(line) : null;
+    if (header) {
+      endFile();
+      file = { path: header[1]!, header: header[0], rows: [], source: new Map(), other: 0 };
+      continue;
+    }
+    if (line.startsWith('**') && !/^\*\*[^*]+:\*\*$/.test(line)) {
+      endFile();
+      section = line.startsWith('**Blast radius') ? 'blast' : line.startsWith('**Relationships') ? 'links'
+        : line === '**Source Code**' ? 'source' : line.startsWith('**Not shown above') ? 'pointers' : '';
+      if (section !== 'pointers') out.push(line);
+      continue;
+    }
+    const entry = line.startsWith('- ');
+    if (section === 'pointers') {
+      if (entry) files++;
+    } else if (section === 'source' && file.path) {
+      const row = /^- `([^`]+)` \([^)]*\) :(\d+)/.exec(line);
+      const definition = row && at.get(`${row[1]} ${file.path}:${row[2]}`);
+      if (entry) file.rows.push({ line, def: definition || undefined });
+      if (row && !definition) file.other++;
+      else if (entry) file.other += Number(/^- \(\+(\d+) more/.exec(line)?.[1] ?? 0);
+    } else if (section === 'blast' && entry) {
+      const caller = /^- `([^`]+)` \((.+?):(\d+)\)/.exec(line);
+      if (!caller || at.has(`${caller[1]} ${caller[2]}:${caller[3]}`)) out.push(line);
+    } else if (section === 'links' && entry) {
+      if (line.slice(2).split(/ → | [([]|\)/).some((side) => names.has(side.split(/\.|::/).pop()!))) out.push(line);
+    } else {
+      out.push(line);
+    }
+  }
+  endFile();
+  // A kind of link that has none left keeps no heading.
+  const kept = out.filter((line, i) => !(/^\*\*[^*]+:\*\*$/.test(line) && !out.slice(i + 1).find((l) => l.trim())?.startsWith('- ')));
+  const left = [symbols > 0 ? `${symbols} other symbol${symbols === 1 ? '' : 's'}` : '', files > 0 ? `${files} other file${files === 1 ? '' : 's'}` : ''].filter(Boolean).join(' and ');
+  return kept.join('\n').trimEnd() + (left ? `\n\n> Only what you named is shown. The search also found ${left}; add a name or a topic to the query to see more.` : '');
 }

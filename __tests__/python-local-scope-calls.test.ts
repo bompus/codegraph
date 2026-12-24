@@ -212,3 +212,101 @@ describe("an enclosing function's binding is the nested function's too (#3231)",
     expect(callees('two_up::mid::inner')).toEqual([]);
   });
 });
+
+describe('which binding of a name a Python call reads', () => {
+  it("is its own function's, before a definition nested beside it", async () => {
+    await index({
+      't.py': [
+        'def outer():',
+        '    def helper():',
+        '        return 1',
+        '',
+        '    def by_param(helper):',
+        '        return helper()',
+        '',
+        '    def by_lambda():',
+        '        return (lambda helper: helper())(len)',
+        '',
+        '    def nested():',
+        '        return helper()',
+        '',
+        '    return helper()',
+        '',
+        '',
+        'def helper():',
+        '    return 2',
+        '',
+        '',
+        'def either(flag):',
+        '    if flag:',
+        '        def pick():',
+        '            return 1',
+        '    else:',
+        '        def pick():',
+        '            return 2',
+        '    return pick()',
+        '',
+      ].join('\n'),
+    });
+    expect(callees('outer::by_param')).toEqual([]);
+    expect(callees('outer::by_lambda')).toEqual([]);
+    expect(callees('outer::nested')).toEqual(['outer::helper@t.py']);
+    expect(callees('outer')).toEqual(['outer::helper@t.py']);
+    expect(callees('either')).toEqual(['either::pick@t.py']);
+  });
+
+  it('is the last one above the call, and a wrapped value is still what it wraps', async () => {
+    await index({
+      'pkg/__init__.py': '',
+      'pkg/tools.py': 'def handler():\n    return 1\n\n\ndef wrap(f):\n    return f\n',
+      't.py': [
+        'def rebound(make):',
+        '    from pkg.tools import handler',
+        '    handler = make()',
+        '    return handler()',
+        '',
+        '',
+        'def wrapped():',
+        '    from pkg.tools import handler, wrap',
+        '    handler = wrap(handler)',
+        '    return handler()',
+        '',
+        '',
+        'def before(make):',
+        '    from pkg.tools import handler',
+        '    handler()',
+        '    handler = make()',
+        '    return handler',
+        '',
+      ].join('\n'),
+    });
+    expect(callees('rebound')).toEqual([]);
+    expect(callees('wrapped')).toEqual(['handler@pkg/tools.py', 'wrap@pkg/tools.py']);
+    expect(callees('before')).toEqual(['handler@pkg/tools.py']);
+  });
+
+  it('is a wrap when the call it is given takes the name itself, however that is laid out', async () => {
+    const wraps = {
+      wrapped_lines: 'wrap(\n        handler,\n    )',
+      wrapped_twice: 'wrap(wrap(handler))',
+      wrapped_keyword: 'wrap(f=handler)',
+      made_by_name: 'make("handler")',
+      made_with_comment: 'make()  # handler',
+      made_from_attribute: 'make(options.handler)',
+    };
+    await index({
+      'pkg/__init__.py': '',
+      'pkg/tools.py': 'def handler():\n    return 1\n',
+      't.py': [
+        ...Object.entries(wraps).map(([name, value]) => `def ${name}(wrap, make, options):\n    from pkg.tools import handler\n    handler = ${value}\n    return handler()`),
+        'def wrapped_annotated(wrap):\n    from pkg.tools import handler\n    handler: object = wrap(handler)\n    return handler()',
+        'def wrapped_inline(wrap, on):\n    from pkg.tools import handler\n    if on: handler = wrap(handler)\n    return handler()',
+        '',
+      ].join('\n\n\n'),
+    });
+    for (const name of ['wrapped_lines', 'wrapped_twice', 'wrapped_keyword', 'wrapped_annotated', 'wrapped_inline']) {
+      expect(callees(name), name).toEqual(['handler@pkg/tools.py']);
+    }
+    for (const name of ['made_by_name', 'made_with_comment', 'made_from_attribute']) expect(callees(name), name).toEqual([]);
+  });
+});

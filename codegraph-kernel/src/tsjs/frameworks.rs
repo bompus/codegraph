@@ -5,8 +5,7 @@ use super::*;
 impl<'t> Walker<'t> {
     /// extractRtkHookBindings — `export const { useGetXQuery } = api`.
     pub(super) fn extract_rtk_hook_bindings(&mut self, pattern: Node<'t>, is_exported: bool) {
-        for i in 0..pattern.named_child_count() {
-            let Some(binding) = pattern.named_child(i) else { continue };
+        for binding in crate::walker::named_kids(pattern) {
             if binding.kind() != "shorthand_property_identifier_pattern" {
                 continue;
             }
@@ -50,10 +49,7 @@ impl<'t> Walker<'t> {
             .map(|c| util::slice_utf16(self.text(c), 60))
             .unwrap_or_default();
         let signature = format!("= {}(…)", callee_text);
-        for i in 0..pattern.named_child_count() {
-            let Some(binding) = pattern.named_child(i) else {
-                continue;
-            };
+        for binding in crate::walker::named_kids(pattern) {
             let name: Option<String> = match binding.kind() {
                 "shorthand_property_identifier_pattern" => Some(self.text(binding).to_string()),
                 "pair_pattern" => binding
@@ -88,8 +84,7 @@ impl<'t> Walker<'t> {
     }
 
     pub(super) fn extract_object_literal_functions(&mut self, obj: Node<'t>) {
-        for i in 0..obj.named_child_count() {
-            let Some(member) = obj.named_child(i) else { continue };
+        for member in crate::walker::named_kids(obj) {
             if member.kind() == "pair" {
                 let key = member.child_by_field_name("key");
                 let value = member.child_by_field_name("value");
@@ -125,8 +120,7 @@ impl<'t> Walker<'t> {
             return None;
         }
         let args = call.child_by_field_name("arguments")?;
-        for i in 0..args.named_child_count() {
-            let Some(arg) = args.named_child(i) else { continue };
+        for arg in crate::walker::named_kids(args) {
             if matches!(arg.kind(), "arrow_function" | "function_expression") {
                 if let Some(obj) = self.function_returned_object(arg) {
                     return Some(obj);
@@ -161,8 +155,7 @@ impl<'t> Walker<'t> {
             return Some(direct);
         }
         if body.kind() == "statement_block" {
-            for i in 0..body.named_child_count() {
-                let Some(stmt) = body.named_child(i) else { continue };
+            for stmt in crate::walker::named_kids(body) {
                 if stmt.kind() != "return_statement" {
                     continue;
                 }
@@ -177,8 +170,7 @@ impl<'t> Walker<'t> {
     }
 
     pub(super) fn object_has_inline_functions(&self, obj: Node) -> bool {
-        for i in 0..obj.named_child_count() {
-            let Some(member) = obj.named_child(i) else { continue };
+        for member in crate::walker::named_kids(obj) {
             if member.kind() == "method_definition" {
                 return true;
             }
@@ -207,13 +199,11 @@ impl<'t> Walker<'t> {
             return None;
         }
         let args = call.child_by_field_name("arguments")?;
-        for i in 0..args.named_child_count() {
-            let Some(arg) = args.named_child(i) else { continue };
+        for arg in crate::walker::named_kids(args) {
             if !matches!(arg.kind(), "object" | "object_expression") {
                 continue;
             }
-            for j in 0..arg.named_child_count() {
-                let Some(member) = arg.named_child(j) else { continue };
+            for member in crate::walker::named_kids(arg) {
                 if member.kind() == "pair" {
                     let Some(key) = member.child_by_field_name("key") else { continue };
                     if self.text(key) != "endpoints" {
@@ -237,8 +227,7 @@ impl<'t> Walker<'t> {
     }
 
     pub(super) fn extract_rtk_endpoints(&mut self, obj: Node<'t>) {
-        for i in 0..obj.named_child_count() {
-            let Some(member) = obj.named_child(i) else { continue };
+        for member in crate::walker::named_kids(obj) {
             if member.kind() != "pair" {
                 continue;
             }
@@ -279,16 +268,14 @@ impl<'t> Walker<'t> {
 
     pub(super) fn rtk_endpoint_handler(&self, call: Node<'t>) -> Option<Node<'t>> {
         let args = call.child_by_field_name("arguments")?;
-        for i in 0..args.named_child_count() {
-            let Some(arg) = args.named_child(i) else { continue };
+        for arg in crate::walker::named_kids(args) {
             if !matches!(arg.kind(), "object" | "object_expression") {
                 continue;
             }
             let mut query_fn: Option<Node> = None;
             let mut query: Option<Node> = None;
             let mut first_fn: Option<Node> = None;
-            for j in 0..arg.named_child_count() {
-                let Some(member) = arg.named_child(j) else { continue };
+            for member in crate::walker::named_kids(arg) {
                 let mut fn_node: Option<Node> = None;
                 let mut key_name = "";
                 if member.kind() == "pair" {
@@ -354,13 +341,11 @@ impl<'t> Walker<'t> {
         }
         let Some(args) = call.child_by_field_name("arguments") else { return vec![] };
         let mut objects = Vec::new();
-        for i in 0..args.named_child_count() {
-            let Some(arg) = args.named_child(i) else { continue };
+        for arg in crate::walker::named_kids(args) {
             if !matches!(arg.kind(), "object" | "object_expression") {
                 continue;
             }
-            for j in 0..arg.named_child_count() {
-                let Some(member) = arg.named_child(j) else { continue };
+            for member in crate::walker::named_kids(arg) {
                 if member.kind() != "pair" {
                     continue;
                 }
@@ -379,8 +364,7 @@ impl<'t> Walker<'t> {
     }
 
     pub(super) fn extract_store_collection_methods(&mut self, config: Node<'t>) {
-        for i in 0..config.named_child_count() {
-            let Some(member) = config.named_child(i) else { continue };
+        for member in crate::walker::named_kids(config) {
             if member.kind() != "pair" {
                 continue;
             }
@@ -402,8 +386,7 @@ impl<'t> Walker<'t> {
             return None;
         }
         let args = call.child_by_field_name("arguments")?;
-        for i in 0..args.named_child_count() {
-            let Some(arg) = args.named_child(i) else { continue };
+        for arg in crate::walker::named_kids(args) {
             if !matches!(arg.kind(), "arrow_function" | "function_expression") {
                 continue;
             }
@@ -421,13 +404,11 @@ impl<'t> Walker<'t> {
         if body.kind() != "statement_block" {
             return;
         }
-        for i in 0..body.named_child_count() {
-            let Some(stmt) = body.named_child(i) else { continue };
+        for stmt in crate::walker::named_kids(body) {
             if stmt.kind() == "function_declaration" {
                 self.extract_function(stmt, None);
             } else if is_variable_type(stmt.kind()) {
-                for j in 0..stmt.named_child_count() {
-                    let Some(decl) = stmt.named_child(j) else { continue };
+                for decl in crate::walker::named_kids(stmt) {
                     if decl.kind() != "variable_declarator" {
                         continue;
                     }

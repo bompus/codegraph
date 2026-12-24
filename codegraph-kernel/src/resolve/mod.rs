@@ -670,6 +670,7 @@ mod kotlin_receiver;
 mod this_member;
 mod member_fn_ref;
 mod python_globals;
+mod python_import_paths;
 mod python_expression_scope;
 mod python_calls;
 mod object_literal;
@@ -1006,6 +1007,12 @@ pub struct KernelResolver {
     python_hierarchies: HashMap<String, Rc<Vec<Arc<KNode>>>>,
     /// Whether a Python class rebinds a name as an attribute, by (class id, name).
     python_rebinds: HashMap<(String, String), bool>,
+    /// The last Python name looked up by `python_bound_in_function`: file, line, name.
+    python_local: Option<python_calls::PythonLocalLookup>,
+    /// And by `python_expression_binds`: file, line, column, name.
+    python_expression: Option<((String, i64, i64, String), bool)>,
+    /// What each Python class binds to its attributes, by class id.
+    python_attributes: HashMap<String, Rc<HashMap<String, Vec<python_calls::PythonAttributeValue>>>>,
     file_cache: FileCache,
     /// Trees the iteration and guard inference walk, by language and file.
     tree_cache: TreeCache,
@@ -1290,6 +1297,9 @@ impl KernelResolver {
             inherited_class_methods: HashMap::new(),
             python_hierarchies: HashMap::new(),
             python_rebinds: HashMap::new(),
+            python_local: None,
+            python_expression: None,
+            python_attributes: HashMap::new(),
             file_cache: FileCache::new(1024),
             ref_line: None,
             tree_cache: TreeCache::new(32),
@@ -1314,6 +1324,9 @@ impl KernelResolver {
         self.ref_line = None;
         self.bindings_cache.clear();
         self.js_objects.clear();
+        self.python_local = None;
+        self.python_expression = None;
+        self.python_attributes.clear();
         self.vb = Default::default();
     }
 
@@ -1834,7 +1847,7 @@ mod tests {
              start_line INTEGER NOT NULL, end_line INTEGER NOT NULL, start_column INTEGER NOT NULL, \
              end_column INTEGER NOT NULL, signature TEXT, visibility TEXT, \
              is_exported INTEGER NOT NULL DEFAULT 0, return_type TEXT, type_parameters TEXT, decorators TEXT, \
-             is_async INTEGER NOT NULL DEFAULT 0, is_static INTEGER NOT NULL DEFAULT 0); \
+             is_async INTEGER NOT NULL DEFAULT 0, is_static INTEGER NOT NULL DEFAULT 0, is_abstract INTEGER NOT NULL DEFAULT 0); \
              CREATE INDEX idx_nodes_name ON nodes(name); \
              CREATE INDEX idx_nodes_qualified_name ON nodes(qualified_name); \
              CREATE INDEX idx_nodes_file_path ON nodes(file_path); \
@@ -1900,6 +1913,8 @@ mod tests {
 
     const RECEIVERS: [&str; 7] = ["user", "x", "my_var", "über", "Foo", "this", "req"];
     const LINES: &[&str] = &[
+        "foreach (string user in names)",
+        "- (void)run:(const app::Tracker &)user;  app::Tracker user;",
         "let user = try! Foo.Bar<Baz>(path: p); var x = await Loader()",
         "const user = new UserStore();",
         "const user = inject<Foo.Bar>(TOKEN); x = this.svc.createInstance(Baz, 1); req = inject(Loader)",
@@ -1992,6 +2007,7 @@ mod tests {
             ("csharp", &[
                 r"(?-u:\b)R(?-u:\b)\s*=\s*new\s+([A-Za-z_][A-Za-z0-9_.]*)",
                 r"(?-u:\b)([A-Z][A-Za-z0-9_.]*)(?:\s*<[^;=(){}<>]*(?:<[^;=(){}<>]*>[^;=(){}<>]*)*>)?(?:\s*\[[\s,]*\])*\??\s+R(?-u:\b)\s*(?:[=;,)]|in\b)",
+                r"(?-u:\b)((?:bool|byte|sbyte|char|decimal|double|float|int|uint|long|ulong|short|ushort|string))\??\s+R(?-u:\b)\s*(?:[=;,)]|in\b)",
             ]),
             ("swift", &[
                 r"(?-u:\b)R(?-u:\b)\s*=\s*(_*[A-Z][A-Za-z0-9_.]*)\s*(?:<[^;=(){}<>]*(?:<[^;=(){}<>]*>[^;=(){}<>]*)*>)?\s*(?:\[[\s,]*\]\s*)*\(",
@@ -2001,8 +2017,10 @@ mod tests {
             ]),
             ("ruby", &[r"(?-u:\b)R(?-u:\b)\s*=\s*([A-Z][A-Za-z0-9_:]*)\.new(?-u:\b)"]),
             ("objc", &[
-                r"(?-u:\b)([A-Z][A-Za-z0-9_]*)\s*(?:<[^<>;]*>\s*)?\*\s*(?:(?:_Nullable|_Nonnull|__strong|__weak|__unsafe_unretained|const)\s+)*R(?-u:\b)",
-                r"\(\s*(?:(?:nullable|nonnull|__kindof)\s+)*([A-Z][A-Za-z0-9_]*)\s*(?:<[^<>)]*>\s*)?\*[^)]*\)\s*R(?-u:\b)",
+                r"(?-u:\b)([A-Z][A-Za-z0-9_]*)\s*(?:<[^<>;]*>\s*|[A-Z][A-Z0-9_]*\s*\([^;{}]*?\)\s*)?\*\s*(?:(?:_Nullable|_Nonnull|__strong|__weak|__unsafe_unretained|const)\s+)*R(?-u:\b)",
+                r"\(\s*(?:(?:nullable|nonnull|__kindof)\s+)*([A-Z][A-Za-z0-9_]*)\s*(?:<[^<>)]*>\s*|[A-Z][A-Z0-9_]*\s*\([^;{}]*?\)\s*)?\*[^)]*\)\s*R(?-u:\b)",
+                r"\(\s*(?:const\s+)?(?:[a-z_]\w*::)+([A-Z][A-Za-z0-9_]*)\s*(?:<[^<>)]*>\s*)?[*&][^)]*\)\s*R(?-u:\b)",
+                r"(?-u:\b)(?:[a-z_]\w*::)+([A-Z][A-Za-z0-9_]*)(?:\s*<[^<>;]*>)?(?:\s*&\s*|\s+)R(?-u:\b)",
             ]),
             ("scala", &[
                 r"(?-u:\b)R(?-u:\b)\s*=\s*(?:new\s+)?([A-Z][A-Za-z0-9_.]*)",
