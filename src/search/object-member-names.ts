@@ -24,6 +24,16 @@ export interface ListedMember {
   hasNode: boolean;
 }
 
+/** The id a listed member is shown under: its line, its path and the node whose list has it. No node is stored under it. */
+export function listedMemberId(ownerId: string, member: Pick<ListedMember, 'name' | 'path' | 'startLine'>): string {
+  return `field:listed:${member.startLine}:${[...member.path, member.name].join('.')}@${ownerId}`;
+}
+
+/** The id of the node whose list has the member `id` names; null for a stored node's id. */
+export function listedMemberOwner(id: string): string | null {
+  return id.startsWith('field:listed:') ? id.slice(id.indexOf('@') + 1) : null;
+}
+
 /** The words of a name or a search term, in small letters: `apiBaseUrl`, `api_base_url` and `api base url` are the same three. */
 export function memberNameWords(term: string): string[] {
   return term.replace(/([a-z0-9])(?=[A-Z])|([A-Z])(?=[A-Z][a-z])/g, '$1$2 ').toLowerCase().match(/[a-z0-9]+/g) ?? [];
