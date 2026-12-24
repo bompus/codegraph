@@ -945,9 +945,11 @@ function gitFileNamesWorktree(gitFile: string): boolean {
     // A worktree's gitdir lives under some repo's `.git/worktrees/<name>` —
     // either the top-level repo's (`.git/worktrees/`) or, for a worktree of a
     // submodule, that submodule's gitdir (`.git/modules/<module>/worktrees/`).
-    // The optional `modules/<module>` segment covers the submodule case (#945).
+    // The optional `modules/<module>` part covers the submodule case (#945); a
+    // submodule's name is its path by default, so it can hold a slash. A bare
+    // repo's worktree (`app.git/worktrees/`) is its only checkout: indexed.
     // Match both separators so a Windows-style pointer is recognized too.
-    return !!gitdir && /(^|[\\/])\.git[\\/](modules[\\/][^\\/]+[\\/])?worktrees[\\/]/.test(gitdir);
+    return !!gitdir && /(^|[\\/])\.git[\\/](modules[\\/]([^\\/]+[\\/])+)?worktrees[\\/]/.test(gitdir);
   } catch {
     return false;
   }

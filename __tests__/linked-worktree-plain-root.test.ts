@@ -124,6 +124,9 @@ describe('linked git worktrees below the indexed folder (#3495)', () => {
     it("skips a worktree of a submodule, and one whose pointer is written with Windows's separators", () => {
       write(path.join(ws, 'common-topic/c.ts'), 'export const c = 1;\n');
       write(path.join(ws, 'common-topic/.git'), 'gitdir: /repos/host/.git/modules/common/worktrees/common-topic\n');
+      // A submodule is named by its path unless told otherwise, so its name can hold a slash.
+      write(path.join(ws, 'core-topic/c.ts'), 'export const c = 1;\n');
+      write(path.join(ws, 'core-topic/.git'), 'gitdir: /repos/host/.git/modules/libs/core/worktrees/core-topic\n');
       write(path.join(ws, 'win-topic/w.ts'), 'export const w = 1;\n');
       write(path.join(ws, 'win-topic/.git'), 'gitdir: C:\\repos\\app\\.git\\worktrees\\win-topic\n');
       expect(scanDirectory(ws)).toEqual(['app/a.ts']);
@@ -139,6 +142,13 @@ describe('linked git worktrees below the indexed folder (#3495)', () => {
       // A folder that is merely named like git's own.
       write(path.join(ws, 'docs/worktrees/d.ts'), 'export const d = 1;\n');
       expect(scanDirectory(ws).sort()).toEqual(['api/a.ts', 'app/a.ts', 'docs/worktrees/d.ts', 'host/libs/core/l.ts', 'notes/n.ts']);
+    });
+
+    it('still indexes the worktrees of a bare repo, which has no other checkout', () => {
+      const root = temp('bare');
+      git(ws, 'clone', '-q', '--bare', 'app', path.join(root, 'app.git'));
+      git(path.join(root, 'app.git'), 'worktree', 'add', '-q', '../main-tree', '-b', 'main-tree');
+      expect(scanDirectory(root)).toEqual(['main-tree/a.ts']);
     });
 
     it('still indexes the root when CodeGraph runs inside a worktree', async () => {
