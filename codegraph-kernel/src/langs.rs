@@ -4,7 +4,9 @@
 //! JavaScript grammar; `tsx` uses the TypeScript package's TSX grammar.
 //! Languages with bespoke extraction also register a walker module.
 
-use tree_sitter::Language;
+use std::cell::Cell;
+use std::time::{Duration, Instant};
+use tree_sitter::{Language, ParseOptions, ParseState, Parser, Tree};
 
 // Vendored kotlin grammar (build.rs-compiled C — no usable crate exists;
 // see grammars/kotlin and the kotlin checklist §Grammar prep).
@@ -127,11 +129,53 @@ pub fn grammar_for(language: &str) -> Option<Language> {
 }
 
 /// Parses `source` with `language`'s grammar — every walker's first step.
-pub fn parse(language: &str, source: &str) -> Result<tree_sitter::Tree, String> {
+pub fn parse(language: &str, source: &str) -> Result<Tree, String> {
     let grammar = grammar_for(language).ok_or_else(|| format!("no grammar for language: {language}"))?;
-    let mut parser = tree_sitter::Parser::new();
+    let mut parser = Parser::new();
     parser
         .set_language(&grammar)
         .map_err(|e| format!("set_language({language}) failed: {e}"))?;
-    parser.parse(source, None).ok_or_else(|| "parser returned null tree".to_string())
+    let started = Instant::now();
+    let tree = parse_within(&mut parser, source, PARSE_BUDGET.get());
+    PARSE_BUDGET.set(PARSE_BUDGET.get().map(|left| left.saturating_sub(started.elapsed())));
+    tree
+}
+
+thread_local! {
+    /// How long the next [`parse`] on this thread may run; unbounded when None.
+    static PARSE_BUDGET: Cell<Option<Duration>> = const { Cell::new(None) };
+}
+
+/// Run `f` with one budget for every [`parse`] it makes. `f` must not unwind.
+pub fn with_parse_budget<T>(budget_ms: Option<u32>, f: impl FnOnce() -> T) -> T {
+    let previous = PARSE_BUDGET.replace(budget_ms.map(|ms| Duration::from_millis(ms.into())));
+    let out = f();
+    PARSE_BUDGET.set(previous);
+    out
+}
+
+/// Parses `source`, cancelled with a `timeout:` error past `budget` (#3274):
+/// tree-sitter's error recovery can loop without reading on, and nothing
+/// outside a native parse can stop it. A cancelled parser is reset, so its next
+/// parse does not resume this one.
+pub fn parse_within(parser: &mut Parser, source: &str, budget: Option<Duration>) -> Result<Tree, String> {
+    let Some(budget) = budget else {
+        return parser.parse(source, None).ok_or_else(|| "parser returned null tree".to_string());
+    };
+    let started = Instant::now();
+    let bytes = source.as_bytes();
+    let mut cancelled = budget.is_zero();
+    let mut progress = |_: &ParseState| {
+        cancelled = cancelled || started.elapsed() >= budget;
+        cancelled
+    };
+    let tree = parser.parse_with_options(
+        &mut |offset, _| bytes.get(offset..).unwrap_or_default(),
+        None,
+        Some(ParseOptions::new().progress_callback(&mut progress)),
+    );
+    tree.ok_or_else(|| {
+        parser.reset();
+        if cancelled { "timeout: parse budget exceeded" } else { "parser returned null tree" }.to_string()
+    })
 }

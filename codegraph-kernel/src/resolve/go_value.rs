@@ -766,6 +766,16 @@ impl KernelResolver {
                     }
                     return Ok(None);
                 }
+                // `append(xs, x)` has the slice's own type; `new(T)` and
+                // `make(T, …)` write theirs.
+                if function.kind() == "identifier" {
+                    if let Some((builtin, first)) = go_typed_builtin(expr, file_text) {
+                        return match builtin {
+                            "append" => self.go_expr_written(first, file_text, r),
+                            _ => Ok(Some((file_text[first.byte_range()].trim().to_string(), file))),
+                        };
+                    }
+                }
                 // A conversion spells its result type where a call spells a
                 // name: `[]T(x)`, `Pair[A,B](x)`, `map[K]V(x)`, `(*T)(x)`.
                 if matches!(
@@ -966,26 +976,50 @@ impl KernelResolver {
         Ok(methods)
     }
 
+    /// The type a type parameter stands for, which is its constraint and never
+    /// the package's namesake type: `F[T model.Validator]` gives the
+    /// constraint's name, `F[T interface{…}]` a literal with nothing to read
+    /// (`Some(None)`). None when `written` is no type parameter at `r`.
+    fn go_constraint_of(&mut self, written: &str, r: &ResolveRefIn) -> Res<Option<Option<String>>> {
+        if written.contains('.') {
+            return Ok(None);
+        }
+        Ok(self.go_type_param_constraint(written, r)?.map(|constraint| Self::go_named_type(&constraint)))
+    }
+
     /// The settled type of `expr` where `r` is read: a project type with its
     /// package, `Outside`, or `None` (unreadable — name matching decides).
     fn go_expr_type(&mut self, expr: TsNode, file_text: &str, r: &ResolveRefIn) -> Res<Option<GoAsserted>> {
         let Some((written, at)) = self.go_expr_written(expr, file_text, r)? else { return Ok(None); };
-        // A type parameter is its constraint, never the package's namesake
-        // type: `F[T interface{…}]` → literal (nothing to read), `F[T
-        // model.Validator]` → the constraint's type.
         if let Some(named) = Self::go_named_type(&written) {
-            if !named.contains('.') {
-                if let Some(constraint) = self.go_type_param_constraint(&named, r)? {
-                    return match Self::go_named_type(&constraint) {
-                        Some(_) => self.go_written_type(&constraint, r),
-                        None => Ok(Some(GoAsserted::Outside)),
-                    };
-                }
+            if let Some(constraint) = self.go_constraint_of(&named, r)? {
+                return match constraint {
+                    Some(constraint) => self.go_written_type(&constraint, r),
+                    None => Ok(Some(GoAsserted::Outside)),
+                };
             }
         }
         let mut site = r.clone();
         site.file_path = at;
         self.go_written_type(&written, &site)
+    }
+
+    /// A call on what `new(T)` or `make(T, …)` hands back, which the extractor
+    /// keeps with the named type the builtin writes (`new(Route).Host`): that
+    /// type's method, or one embedding promotes into it. `Some(None)`, never a
+    /// guess by the name, for a type from outside the project.
+    pub(super) fn match_go_builtin_receiver_call(&mut self, r: &ResolveRefIn) -> Res<Option<Option<KCand>>> {
+        if r.language != "go" || r.reference_kind != "calls" {
+            return Ok(None);
+        }
+        let Some(m) = re!(r"^(?:new|make)\((.+)\)\.([A-Za-z_]\w*)$").captures(&r.reference_name) else { return Ok(None) };
+        let written = m[1].split('[').next().unwrap_or(&m[1]);
+        let written = match self.go_constraint_of(written, r)? {
+            Some(Some(constraint)) => constraint,
+            Some(None) => return Ok(Some(None)),
+            None => written.to_string(),
+        };
+        self.go_method_on_declared_type(&written, &r.file_path, &m[2], r).map(Some)
     }
 
     /// matchGoIndexedCall + matchGoChainedCall — a bare `calls` name whose
@@ -1011,7 +1045,13 @@ impl KernelResolver {
                 if let Some(function) = node.child_by_field_name("function") {
                     if function.kind() == "selector_expression" {
                         if let Some(field) = function.child_by_field_name("field") {
-                            if file.text()[field.byte_range()] == r.reference_name {
+                            // (`new(T).M` keeps its T in the name, so a bare `M` is a later link.)
+                            let typed = function
+                                .child_by_field_name("operand")
+                                .is_some_and(|o| go_typed_builtin(o, file.text()).is_some_and(|(builtin, t)| {
+                                    builtin != "append" && matches!(t.kind(), "type_identifier" | "qualified_type" | "generic_type")
+                                }));
+                            if !typed && file.text()[field.byte_range()] == r.reference_name {
                                 selector = Some(function);
                                 break;
                             }
@@ -1047,6 +1087,14 @@ impl KernelResolver {
             }
         }
     }
+}
+
+/// A call of a Go builtin whose first argument gives its result's type
+/// (`new(T)`, `make(T, …)`, `append(xs, …)`): the builtin and that argument.
+fn go_typed_builtin<'t, 's>(call: TsNode<'t>, text: &'s str) -> Option<(&'s str, TsNode<'t>)> {
+    let function = call.child_by_field_name("function").filter(|f| call.kind() == "call_expression" && f.kind() == "identifier")?;
+    let name = Some(&text[function.byte_range()]).filter(|name| matches!(*name, "new" | "make" | "append"))?;
+    Some((name, call.child_by_field_name("arguments")?.named_child(0)?))
 }
 
 /// The `index`th result a written Go func type declares: `func() A` is `A`,
