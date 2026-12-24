@@ -97,6 +97,12 @@ impl MemberSite {
     }
 }
 
+/// The names a `using static` gives a type: its last name, and all of it.
+fn static_using_names(written: &str, names: &mut HashSet<String>) {
+    names.insert(written.rsplit('.').next().unwrap_or("").to_string());
+    names.insert(written.to_string());
+}
+
 impl KernelResolver {
     pub(super) fn member_site(&mut self, r: &ResolveRefIn) -> MemberSite {
         let word = re!(r"^[A-Za-z0-9_]+$").is_match(&r.reference_name);
@@ -314,8 +320,10 @@ impl KernelResolver {
     pub(super) fn csharp_written_bases(&mut self, decl: &KNode) -> Res<Vec<String>> {
         let Some(lines) = self.read_file(&decl.file_path) else { return Ok(Vec::new()) };
         let from = ((decl.start_line - 1).max(0) as usize).min(lines.len());
-        let to = ((decl.start_line + 8).max(0) as usize).min(lines.len());
-        let mut head = lines[from..to.max(from)].to_vec();
+        let to = (decl.end_line.max(0) as usize).min(lines.len()).max(from);
+        // (A primary constructor's parameters can fill many lines.)
+        let body = lines[from..to].iter().position(|line| line.contains('{')).map_or(to, |k| from + k + 1);
+        let mut head = lines[from..body.max(to.min(from + 9))].to_vec();
         if let Some(first) = head.first_mut() {
             *first = super::names::js_slice(first, decl.start_column.max(0) as usize).to_string();
         }
@@ -341,7 +349,8 @@ impl KernelResolver {
     /// its own `using static A.B.Type;`, a `global using static` in any file of
     /// the same project (the nearest `.csproj` directory above each file), and
     /// `<Using Include="A.B.Type" Static="true"/>` in the `.csproj` /
-    /// `Directory.Build.props` files above it.
+    /// `Directory.Build.props` files above it. Each is there as written and by
+    /// its last name.
     pub(super) fn csharp_static_usings(&mut self, file: &str) -> Res<Rc<HashSet<String>>> {
         if let Some(hit) = self.csharp_static_usings_memo.get(file) {
             return Ok(hit.clone());
@@ -354,7 +363,7 @@ impl KernelResolver {
         }
         if let Some(src) = self.read_file(file) {
             for m in re!(r"(?m)^\s*(?:global\s+)?using\s+static\s+([A-Za-z0-9_.]+)\s*;").captures_iter(src.text()) {
-                owners.insert(m[1].rsplit('.').next().unwrap_or("").to_string());
+                static_using_names(&m[1], &mut owners);
             }
         }
         let owners = Rc::new(owners);
@@ -386,9 +395,8 @@ impl KernelResolver {
         let mut by_project: HashMap<Option<String>, HashSet<String>> = HashMap::new();
         for (file, signature) in rows {
             let Some(m) = re!(r"^\s*global\s+using\s+static\s+([A-Za-z0-9_.]+)\s*;").captures(&signature) else { continue };
-            let owner = m[1].rsplit('.').next().unwrap_or("").to_string();
             let project = self.csharp_project_of(pos_dirname(&file));
-            by_project.entry(project).or_default().insert(owner);
+            static_using_names(&m[1], by_project.entry(project).or_default());
         }
         let by_project = Rc::new(by_project);
         self.csharp_global_statics = Some(by_project.clone());
@@ -527,7 +535,7 @@ impl KernelResolver {
             let rel = if dir.is_empty() { entry } else { format!("{dir}/{entry}") };
             let Some(text) = self.read_file(&rel) else { continue };
             for m in re!(r#"(?i)<Using\s+Include\s*=\s*"([A-Za-z0-9_.]+)"[^>]*(?-u:\b)Static\s*=\s*"true""#).captures_iter(text.text()) {
-                owners.insert(m[1].rsplit('.').next().unwrap_or("").to_string());
+                static_using_names(&m[1], &mut owners);
             }
         }
         let owners = Rc::new(owners);
