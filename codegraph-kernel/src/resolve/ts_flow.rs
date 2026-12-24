@@ -1,7 +1,8 @@
 //! What a TS/JS receiver holds at a call, where its own declaration doesn't
 //! write it but the checker knows it: a local takes what the called function
-//! returns. Read from syntax trees, exactly or not at all: one
-//! project function that is no overload, one type, no assignment in between.
+//! returns, and a callback's parameter what its callee declares for it. Read
+//! from syntax trees, exactly or not at all: one project function that is no
+//! overload, one type, no assignment in between.
 use super::iteration::named_children;
 use super::method_call::TsTypedLocal;
 use super::ts_known::TsNamedType;
@@ -421,6 +422,44 @@ impl KernelResolver {
         given.is_some_and(|name| returned.as_ref() == Some(&name) && type_parameters(node, text).contains(&name))
     }
 
+    /// A callback's untyped parameter, by the function type its callee
+    /// declares for that argument.
+    fn callback_parameter_type(&mut self, file: &Rc<FlowFile>, param: Span, r: &ResolveRefIn) -> Res<Option<TsRead>> {
+        let text = file.source.text();
+        let Some(node) = file.node(param) else { return Ok(None) };
+        if node.child_by_field_name("value").is_some() { return Ok(None); }
+        let mut function = node;
+        while !is_function(function.kind()) {
+            let Some(parent) = function.parent() else { return Ok(None) };
+            function = parent;
+        }
+        let own = parameters(function, text);
+        let Some(position) = own.iter().position(|p| span(*p) == param) else { return Ok(None) };
+        if !matches!(function.kind(), "arrow_function" | "function_expression") || own[..position].iter().any(|p| is_rest(*p)) {
+            return Ok(None);
+        }
+        let Some(arguments) = function.parent().filter(|p| p.kind() == "arguments") else { return Ok(None) };
+        let Some(call) = arguments.parent().filter(|c| c.kind() == "call_expression" && c.child_by_field_name("type_arguments").is_none()) else { return Ok(None) };
+        let Some(callee) = call.child_by_field_name("function").filter(|c| c.kind() == "identifier") else { return Ok(None) };
+        let given = children(arguments);
+        let Some(index) = given.iter().position(|a| *a == function) else { return Ok(None) };
+        if given[..index].iter().any(|a| a.kind() == "spread_element") { return Ok(None); }
+        let Some((target, declared)) = self.called_function(file, &text[callee.byte_range()], call.start_byte(), r)? else { return Ok(None) };
+        let text = target.source.text();
+        let Some(declared) = target.node(declared) else { return Ok(None) };
+        let at = |list: &[Node<'_>], index: usize| -> Option<Span> {
+            let upto = list.get(..=index)?;
+            if upto.iter().any(|p| is_rest(*p)) { return None; }
+            upto[index].child_by_field_name("type").map(span)
+        };
+        let Some(callback) = at(&parameters(declared, text), index).and_then(|t| target.node(t)).and_then(one_type) else { return Ok(None) };
+        if callback.kind() != "function_type" { return Ok(None); }
+        let mut generic = type_parameters(declared, text);
+        generic.extend(type_parameters(callback, text));
+        let name = at(&parameters(callback, text), position).and_then(|t| target.node(t)).and_then(|t| type_name(t, text));
+        Ok(name.filter(|n| !generic.contains(n.split('.').next().unwrap_or(n))).map(|n| target.read(n, declared, vec![target.path.clone()])))
+    }
+
     /// The class or interface a read type names, in the file that writes it.
     fn read_type_node(&mut self, read: &TsRead, r: &ResolveRefIn) -> Res<Option<Arc<KNode>>> {
         let at = read.site(r);
@@ -443,7 +482,8 @@ impl KernelResolver {
         let Some(line) = file.source.get((r.line - 1).max(0) as usize) else { return Ok(None) };
         let at = file.line_start(r.line) + names::js_unit_to_byte(line, r.column.max(0) as usize);
         let Some(bind) = file.bind_at(receiver, at) else { return Ok(None) };
-        if bind.kind != BindKind::Variable || file.own_type(bind).is_some() || file.assigned_between(receiver, bind.node.1, at) { return Ok(None); }
+        if !matches!(bind.kind, BindKind::Param | BindKind::Variable) { return Ok(None); }
+        if file.own_type(bind).is_some() || file.assigned_between(receiver, bind.node.1, at) { return Ok(None); }
         let Some(read) = self.read_elsewhere(&file, bind, r)? else { return Ok(None) };
         self.ts_type_from = read.from.iter().filter(|f| **f != r.file_path).cloned().collect::<std::collections::BTreeSet<_>>().into_iter().collect();
         self.member_of_read(&read, method, r)
@@ -453,10 +493,14 @@ impl KernelResolver {
     fn read_elsewhere(&mut self, file: &Rc<FlowFile>, bind: Bind, r: &ResolveRefIn) -> Res<Option<TsRead>> {
         let key = (file.path.clone(), bind.node.0);
         if let Some(known) = self.ts_flow_reads.get(&key) { return Ok(known.clone()); }
-        let value = file.node(bind.node).filter(|n| n.child_by_field_name("type").is_none()).and_then(|n| n.child_by_field_name("value"));
-        let read = match value {
-            Some(value) => self.value_type(file, value, r, 0, true)?,
-            None => None,
+        let read = match (bind.kind, file.node(bind.node)) {
+            (_, Some(node)) if node.child_by_field_name("type").is_some() => None,
+            (BindKind::Param, _) => self.callback_parameter_type(file, bind.node, r)?,
+            (BindKind::Variable, Some(node)) => match node.child_by_field_name("value") {
+                Some(value) => self.value_type(file, value, r, 0, true)?,
+                None => None,
+            },
+            _ => None,
         };
         self.ts_flow_reads.insert(key, read.clone());
         Ok(read)
