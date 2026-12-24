@@ -419,6 +419,9 @@ pub(super) struct SourceFile {
     /// receiver, line and whether the name is kept as written, and what
     /// `js_binding_says_nothing` says, by name, its binding's line and the call's.
     js_line_types: RefCell<HashMap<(String, i64, bool), Option<String>>>,
+    /// By receiver and whether the name is kept as written: a run of the lines
+    /// that name it, as places in `lines_containing`, which say nothing of its type.
+    untyping_lines: RefCell<HashMap<(String, bool), (usize, usize)>>,
     js_says_nothing: RefCell<HashMap<(String, i64, i64), bool>>,
     /// The object literals read from this text, by their extent.
     literals: RefCell<object_literal::LiteralReads>,
@@ -447,6 +450,7 @@ impl SourceFile {
             cpp_field_tree: OnceCell::new(),
             dart_tokens: OnceCell::new(),
             js_line_types: RefCell::new(HashMap::new()),
+            untyping_lines: RefCell::new(HashMap::new()),
             js_says_nothing: RefCell::new(HashMap::new()),
             literals: RefCell::new(HashMap::new()),
             line_units: OnceCell::new(),

@@ -364,11 +364,26 @@ impl KernelResolver {
                     }
                 }
             } else {
-                for &i in candidates[..upto].iter().rev() {
+                // A receiver nothing types was looked for line by line again for
+                // each call on it. The run of lines last found to say nothing
+                // of it is stepped over.
+                let keep = !component_scoped && hidden.is_empty() && upto >= 32;
+                let key = (scan_receiver.clone(), preserve);
+                let known = if keep { lines.untyping_lines.borrow().get(&key).copied() } else { None };
+                let mut at = upto;
+                // The nearest line that declares the name in a block closed since: it
+                // may hold for another call, so the run ends there.
+                let mut closed = None;
+                while at > 0 {
+                    if let Some((lo, hi)) = known {
+                        if lo < at && at <= hi { at = lo; continue; }
+                    }
+                    let i = candidates[at - 1];
                     if (i as usize) < start_idx {
                         break;
                     }
                     if hidden.iter().any(|(from, to)| (*from..=*to).contains(&(i64::from(i) + 1))) {
+                        at -= 1;
                         continue;
                     }
                     let line = &lines[i as usize];
@@ -381,12 +396,19 @@ impl KernelResolver {
                     // `x` when its initializer is a call with a known return
                     // annotation; otherwise `x` stays untyped here rather than
                     // taking an outer same-named declaration's type.
-                    if shadow_scan && declares(line, &scan_receiver, js) && block_reaches(lines, i as usize, call_idx) {
+                    let declared = shadow_scan && declares(line, &scan_receiver, js);
+                    if declared && block_reaches(lines, i as usize, call_idx) {
                         if js {
                             hit = self.untyped_local_call_type(lines, i as usize, &scan_receiver, site, preserve)?;
                         }
                         break;
                     }
+                    if declared { closed.get_or_insert(at); }
+                    at -= 1;
+                }
+                let lo = closed.unwrap_or(at);
+                if keep && lo < upto && known.is_none_or(|(a, b)| upto - lo > b - a) {
+                    lines.untyping_lines.borrow_mut().insert(key, (lo, upto));
                 }
             }
             hit
