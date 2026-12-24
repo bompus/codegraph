@@ -109,6 +109,35 @@ describe('a standard global an ES module neither declares nor imports', () => {
     expect(linksFrom(graph, 'lazy.ts')).toEqual(['later -instantiates-> lib/other.ts:URL']);
   }, 120_000);
 
+  it.each([
+    ['Panel.vue', '<template><p>{{ show }}</p></template>\n<script>\n', '</script>\n'],
+    ['Panel.svelte', '<script lang="ts">\n', '</script>\n<p>hello</p>\n'],
+    ['Panel.astro', '---\n', '---\n<p>hello</p>\n'],
+  ])("holds in a component's script: %s", async (file, open, close) => {
+    const graph = await index({
+      'lib/other.ts': DECOYS,
+      'polyfills/clone.js': 'export function structuredClone(v) { return v; }\nwindow.structuredClone = structuredClone;\n',
+      [file]: `${open}function parse(s) { return parseInt(s, 10); }\nfunction reply() { return new Response('x'); }\nfunction copy(v) { return structuredClone(v); }\n${close}`,
+      // A component's own function is no other module's global either.
+      'Other.vue': '<script setup>\nfunction fetch() { return 1; }\n</script>\n<template><p /></template>\n',
+      'load.ts': "export function load() { return fetch('/x'); }\n",
+    });
+    expect(linksFrom(graph, file)).toEqual(['copy -calls-> polyfills/clone.js:structuredClone']);
+    expect(linksFrom(graph, 'load.ts')).toEqual([]);
+  }, 120_000);
+
+  it("leaves a name in a component's template to the component: a mixin's method", async () => {
+    const files = (name: string): Record<string, string> => ({
+      'mixins/list.js': `export function ${name}() { return 1; }\nexport default { methods: { ${name} } };\n`,
+      'Page.vue': `<template><button @click="${name}()">go</button></template>\n<script>\nimport list from './mixins/list';\nexport default { mixins: [list] };\n</script>\n`,
+    });
+    // `print` is a standard global; `printAll` is not.
+    const global = linksFrom(await index(files('print')), 'Page.vue').filter((l) => l.includes('mixins'));
+    const other = linksFrom(await index(files('printAll')), 'Page.vue').filter((l) => l.includes('mixins'));
+    expect(other).toHaveLength(1);
+    expect(global).toEqual(other.map((l) => l.replace('printAll', 'print')));
+  }, 120_000);
+
   it("keeps an app's auto-imported exports linked by name, and any other name's match", async () => {
     const graph = await index({
       'package.json': JSON.stringify({ name: 'app', dependencies: { nuxt: '^3.0.0' } }),
