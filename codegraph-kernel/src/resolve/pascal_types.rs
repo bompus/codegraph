@@ -16,7 +16,7 @@ struct Link {
 type Reached = (Option<Arc<KNode>>, bool);
 
 /// The offset of the bracket that closes the one at `open`.
-pub(super) fn closing(text: &str, open: usize) -> Option<usize> {
+pub(in crate::resolve) fn closing(text: &str, open: usize) -> Option<usize> {
     let code = text.as_bytes();
     let (mut depth, mut at) = (0usize, open);
     while at < code.len() {
