@@ -38,20 +38,17 @@ pub(in super::super) fn rust_ancestor<'a>(
 }
 pub(in super::super) fn rust_at<'a>(
     tree: &'a tree_sitter::Tree,
-    text: &str,
+    source: &SourceFile,
     line: i64,
     col: i64,
 ) -> tree_sitter::Node<'a> {
     // The extractor writes JS (UTF-16) columns; tree-sitter points count
     // bytes, so a line holding an emoji before the call would land past it.
-    let line_text = text
-        .split('\n')
-        .nth((line - 1).max(0) as usize)
-        .unwrap_or("");
+    let line_text = source.get((line - 1).max(0) as usize).map_or("", String::as_str);
     let byte_col = super::super::names::js_unit_to_byte(line_text, col.max(0) as usize);
     descendant_for_position(
         tree.root_node(),
-        text,
+        source.text(),
         ((line - 1).max(0) as usize, byte_col),
     )
 }
@@ -68,6 +65,48 @@ pub(in super::super) fn rust_inline_at(mut n: tree_sitter::Node<'_>, text: &str)
     }
     names.reverse();
     names
+}
+
+/// What the `use`s written straight inside a node name, in order, and the
+/// inline modules around them.
+pub(in super::super) struct NodeUses {
+    leaves: Vec<(String, Vec<String>)>,
+    inline: Vec<String>,
+}
+
+/// Read once: a function of thousands of calls is asked for each of them.
+fn rust_node_uses(source: &SourceFile, n: tree_sitter::Node<'_>) -> Rc<NodeUses> {
+    if let Some(known) = source.rust_node_uses.borrow().get(&node_span(n)) {
+        return known.clone();
+    }
+    let text = source.text();
+    let mut leaves = Vec::new();
+    let mut inline = Vec::new();
+    for child in rust_children(n).into_iter().filter(|c| c.kind() == "use_declaration") {
+        if leaves.is_empty() {
+            inline = rust_inline_at(child, text);
+        }
+        rust_use_leaves(child, text, &[], &mut leaves);
+    }
+    let read = Rc::new(NodeUses { leaves, inline });
+    source.rust_node_uses.borrow_mut().insert(node_span(n), read.clone());
+    read
+}
+
+/// The `let`s written straight inside a block, in order.
+pub(in super::super) fn rust_node_lets<'t>(source: &SourceFile, block: tree_sitter::Node<'t>) -> Vec<tree_sitter::Node<'t>> {
+    let known = source.rust_node_lets.borrow().get(&node_span(block)).cloned();
+    let starts = known.unwrap_or_else(|| {
+        let starts: Rc<[usize]> = rust_children(block).iter().filter(|c| c.kind() == "let_declaration").map(|c| c.start_byte()).collect();
+        source.rust_node_lets.borrow_mut().insert(node_span(block), starts.clone());
+        starts
+    });
+    let mut cursor = block.walk();
+    starts.iter().filter_map(|&at| {
+        cursor.reset(block);
+        cursor.goto_first_child_for_byte(at)?;
+        Some(cursor.node())
+    }).collect()
 }
 
 /// Flatten one grammar use tree, preserving full paths and local aliases.
@@ -215,7 +254,7 @@ impl KernelResolver {
     ) -> RustModule {
         let inline = self
             .rust_tree_for(file)
-            .map(|(s, t)| rust_inline_at(rust_at(&t, s.text(), line, col), s.text()))
+            .map(|(s, t)| rust_inline_at(rust_at(&t, &s, line, col), s.text()))
             .unwrap_or_default();
         RustModule {
             file: file.into(),
@@ -261,26 +300,20 @@ impl KernelResolver {
         let mut seen = HashSet::new();
         let mut sees_parent = false;
         loop {
-            for child in rust_children(n) {
-                if child.kind() != "use_declaration" {
-                    continue;
-                }
-                let mut leaves = Vec::new();
-                rust_use_leaves(child, text, &[], &mut leaves);
-                for (name, path) in leaves {
-                    sees_parent |= name == "*" && path == ["super"];
-                    if name == "*" || seen.insert(name.clone()) {
-                        out.push((
-                            name,
-                            path,
-                            RustModule {
-                                file: file.into(),
-                                inline: rust_inline_at(child, text),
-                                parent: None,
-                                choices: Vec::new(),
-                            },
-                        ));
-                    }
+            let uses = rust_node_uses(&source, n);
+            for (name, path) in &uses.leaves {
+                sees_parent |= name == "*" && path == &["super"];
+                if name == "*" || seen.insert(name.clone()) {
+                    out.push((
+                        name.clone(),
+                        path.clone(),
+                        RustModule {
+                            file: file.into(),
+                            inline: uses.inline.clone(),
+                            parent: None,
+                            choices: Vec::new(),
+                        },
+                    ));
                 }
             }
             if n.kind() == "mod_item" && !std::mem::replace(&mut sees_parent, false) {
@@ -982,7 +1015,7 @@ impl KernelResolver {
         }
         let (source, tree) = self.rust_tree_for(&r.file_path)?;
         let text = source.text();
-        let at = rust_at(&tree, text, r.line, r.column);
+        let at = rust_at(&tree, &source, r.line, r.column);
         let offset = at.start_byte();
         let name = r
             .reference_name
@@ -1182,7 +1215,7 @@ impl KernelResolver {
         };
         let enclosing = |line, col| {
             rust_ancestor(
-                rust_at(&t, s.text(), line, col),
+                rust_at(&t, &s, line, col),
                 &["impl_item", "trait_item"],
             )
             .map(|n| n.id())
