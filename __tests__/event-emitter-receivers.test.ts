@@ -232,11 +232,17 @@ describe('EventEmitter synthesis pairs an emit with its own object (#2973)', () 
       // `module.exports = require('./bus')`.
       'cjs/bus.js': "const { EventEmitter } = require('events');\nconst bus = new EventEmitter();\nconst other = new EventEmitter();\nmodule.exports = { bus, other };\n",
       'cjs/index.js': "module.exports = require('./bus');\n",
+      // The module itself, and a member taken from it and handed on.
+      'cjs/member.js': "const bus = require('./bus').bus;\nmodule.exports = { bus };\n",
+      'cjs/on-member.js': "const { bus } = require('./member');\nfunction onMember() {}\nfunction listen() { bus.on('saved', onMember); }\nmodule.exports = listen;\n",
+      'cjs/on-whole.js': "const direct = require('./bus');\nconst through = require('./index');\nfunction onDirect() {}\nfunction onThrough() {}\nfunction onDirectOther() {}\n" +
+        "function listen() { direct.bus.on('saved', onDirect); through.bus.on('saved', onThrough); through.other.on('saved', onDirectOther); }\nmodule.exports = listen;\n",
       'cjs/save.js': "const { bus } = require('./bus');\nfunction save() { bus.emit('saved'); }\nmodule.exports = save;\n",
       'cjs/on.js': "const { bus, other } = require('./index');\nfunction onSaved() {}\nfunction onSavedOther() {}\nfunction listen() { bus.on('saved', onSaved); other.on('saved', onSavedOther); }\nmodule.exports = listen;\n",
     });
     expect(edges.map((e) => `${e.event}: ${e.from} -> ${e.to}`).sort()).toEqual([
-      'rung: ring -> onAgain', 'rung: ring -> onSpace', 'saved: save -> onSaved',
+      'rung: ring -> onAgain', 'rung: ring -> onSpace',
+      'saved: save -> onDirect', 'saved: save -> onMember', 'saved: save -> onSaved', 'saved: save -> onThrough',
       'sent: send -> onAlias', 'sent: send -> onSent', 'tick: fire -> onTick', 'tick: fire -> onTickToo',
     ]);
   });

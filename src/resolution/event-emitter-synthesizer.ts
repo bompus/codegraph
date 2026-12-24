@@ -992,11 +992,12 @@ function findExportedBinding(env: Env, module: string, exported: string, depth: 
     const keys = [`bind:${module}#${decl.name}`, `mod:${module}#${exported}`];
     // `const bus = realBus`: the same object as that name's.
     const other = new RegExp(String.raw`(?<![\w$.])${escapeRe(decl.name)}\s*(?::\s*[\w$.<>, ]+)?=\s*([A-Za-z_$][\w$]*)\s*(?:;|$)`, 'm').exec(textOf(facts, decl).text)?.[1];
-    if (!other) return { keys, made: madeClass(env, facts, decl) };
-    const source = env.ctx.getImportMappings(module, facts.language).find((m) => m.localName === other && !m.isNamespace);
-    const same = values.find((n) => n.name === other);
+    // (`const bus = require('./bus').bus` is an import of its own name.)
+    const source = env.ctx.getImportMappings(module, facts.language).find((m) => m.localName === (other ?? decl.name) && !m.isNamespace);
+    if (!other && !source) return { keys, made: madeClass(env, facts, decl) };
+    const same = other ? values.find((n) => n.name === other) : undefined;
     const origin = source ? next(source.source, source.isDefault ? 'default' : source.exportedName)
-      : same ? { keys: [`bind:${module}#${other}`, ...exportNamesOf(env, facts, other).map((name) => `mod:${module}#${name}`)], made: madeClass(env, facts, same) } : null;
+      : same ? { keys: [`bind:${module}#${other}`, ...exportNamesOf(env, facts, same.name).map((name) => `mod:${module}#${name}`)], made: madeClass(env, facts, same) } : null;
     return { keys: [...keys, ...(origin?.keys ?? [])], made: origin?.made ?? null };
   }
   const rows = (env.ctx.getBindings?.(module) ?? []).filter((row) => row.kind === 'reexport' && row.targetSpec);
@@ -1014,7 +1015,9 @@ function findExportedBinding(env: Env, module: string, exported: string, depth: 
   if (required) return next(required[2]!, exported);
   if (exported === 'default') {
     const made = DEFAULT_MADE.exec(content);
-    return made ? { keys: [`mod:${module}#default`], made: classNamed(env, facts, made[1]!, lineOf(facts, made.index)) } : null;
+    if (made) return { keys: [`mod:${module}#default`], made: classNamed(env, facts, made[1]!, lineOf(facts, made.index)) };
+    // `const events = require('./bus')`: a CommonJS module is the object of its exports.
+    return /\bexports\b/.test(content) ? { keys: [], made: null, namespace: module } : null;
   }
   for (const row of rows) {
     if (row.name !== '*' || (row.exportedAs ?? '*') !== '*') continue;
