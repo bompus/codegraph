@@ -105,10 +105,15 @@ export function blanksExportTypeStar(source: string): boolean {
   return EXPORT_TYPE_STAR_HINT.test(source) && blankExportTypeStar(source) !== source;
 }
 
-/** Whether the file may write a variance annotation: most files don't, and skip the scan. */
-const VARIANCE_HINT = /[<,](?:\s|\/\*[^*]*\*\/|\/\/[^\n]*\n)*(?:const\s+)?(?:in|out)\s/;
+/**
+ * Whether the file may write a variance annotation: most files don't, and skip
+ * the scan. The comments read past after a `,` are few and short, as they are
+ * in {@link TRIVIA}: a block of commented-out lines that each end in a comma
+ * would otherwise be read again from every one of them.
+ */
+const VARIANCE_HINT = /[<,]\s*(?:(?:\/\*[^*]{0,200}\*\/|\/\/[^\n]{0,200}\n)\s*){0,8}(?:const\s+)?(?:in|out)\s/;
 /** What separates two words: whitespace and comments. */
-const TRIVIA = /(?:\s|\/\*[^*]*\*\/|\/\/[^\n]*\n)+/y;
+const TRIVIA = /\s*(?:(?:\/\*[^*]{0,200}\*\/|\/\/[^\n]{0,200}\n)\s*){0,8}/y;
 /**
  * The head of a declaration whose type parameters may carry variance
  * annotations (a class, an interface or a type alias, and a function, where
@@ -117,7 +122,7 @@ const TRIVIA = /(?:\s|\/\*[^*]*\*\/|\/\/[^\n]*\n)+/y;
  * a decorator or the end of a block comment), up to the `<` that opens the type parameters. A class
  * or a function may have no name.
  */
-const VARIANCE_HEAD = /(?:^|[;{}()=,>:[]|\breturn\b|\*\/)[ \t]*(?:@[\w$.]+[ \t]+)*(?:(?:export|default|declare|abstract|async)\s+)*(?:(?:interface|class|type|function)\s+[A-Za-z_$][\w$]*|class|function\s*(?:\*\s*[\w$]*)?)\s*</gm;
+const VARIANCE_HEAD = /(?:^|[;{}()=,>:[]|\breturn\b|\*\/)[ \t]*(?:@[\w$.]+[ \t]+)*(?:(?:export|default|declare|abstract|async)\s+){0,5}(?:(?:interface|class|type|function)\s+[A-Za-z_$][\w$]*|class|function\s*(?:\*\s*[\w$]*)?)\s*</gm;
 /** A word of a type parameter: a modifier or its name. */
 const TYPE_PARAMETER_WORD = /[A-Za-z_$][\w$]*/y;
 /** Most characters read for one type parameter list; a real one is far shorter. */

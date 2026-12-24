@@ -101,6 +101,23 @@ describe('blankVarianceAnnotations', () => {
       expect(blankVarianceAnnotations(source)).toBe(source);
     }
   });
+
+  it('reads a long file once, whatever it repeats', () => {
+    const marked = 'interface Effect<out A> {}\n';
+    for (const [name, long] of [
+      ['commented-out lines that end in a comma', '  // { id: 1, name: "x" },\n'.repeat(16_000)],
+      ['the same on one line', ',//'.repeat(64_000)],
+      ['declarations in comments', '//,class<a\n'.repeat(16_000)],
+      ['modifiers', 'export\n'.repeat(32_000)],
+      ['spaces', `a,${' '.repeat(400_000)}b,`],
+    ] as const) {
+      const started = Date.now();
+      expect(blankVarianceAnnotations(long), name).toBe(long);
+      expect(blankVarianceAnnotations(marked + long), name).toBe('interface Effect<    A> {}\n' + long);
+      // A few hundredths of a second; the first two took 4 s and 2 s when every comma read on to the end.
+      expect(Date.now() - started, name).toBeLessThan(1000);
+    }
+  });
 });
 
 /** The report's rows, and the shapes a library that uses them writes. */
