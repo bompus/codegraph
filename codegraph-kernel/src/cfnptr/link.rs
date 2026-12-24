@@ -567,7 +567,10 @@ pub(super) fn link_dispatch_file(text: &str, f: &LinkFile, tabs: &Tabs, out: &mu
 pub(super) fn read_text(abs: &str) -> Option<String> {
     std::fs::read(abs)
         .ok()
-        .map(|b| String::from_utf8(b).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
+        .map(|mut b| {
+            crate::textutil::blank_long_runs(&mut b);
+            String::from_utf8(b).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
+        })
         .filter(|t| !t.is_empty())
 }
 

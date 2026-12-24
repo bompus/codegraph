@@ -158,6 +158,25 @@ pub fn col16(src: &str, starts: &[usize], row: usize, byte_pos: usize) -> u32 {
     utf16_len(&src[ls..byte_pos]) as u32
 }
 
+/// The longest run of name characters a scan is given as written
+/// (LONGEST_NAME_RUN in file-limits.ts).
+const LONGEST_NAME_RUN: usize = 1024;
+
+/// withoutLongRuns (file-limits.ts): blank, at its length, every longer run of
+/// name characters and what joins them. A scan that reads a chain of names
+/// starts one at each of them and reads to the run's end.
+pub fn blank_long_runs(text: &mut [u8]) {
+    let in_run = |b: u8| b.is_ascii_alphanumeric() || b"_$.:/+=-".contains(&b);
+    let mut start = 0;
+    while start < text.len() {
+        let end = text[start..].iter().position(|&b| !in_run(b)).map_or(text.len(), |n| start + n);
+        if end - start > LONGEST_NAME_RUN {
+            text[start..end].fill(1);
+        }
+        start = end + 1;
+    }
+}
+
 /// Prefix table: UTF-16 units before each byte offset (len + 1 entries).
 pub fn utf16_prefix(src: &str) -> Vec<u32> {
     let bytes = src.as_bytes();

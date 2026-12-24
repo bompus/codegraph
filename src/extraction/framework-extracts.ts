@@ -1,4 +1,5 @@
 import { frameworks } from './lazy-frameworks';
+import { withoutLongRuns } from '../file-limits';
 import type { ExtractionResult, Language } from '../types';
 
 /**
@@ -21,10 +22,12 @@ export function applyFrameworkExtracts(
     getAllFrameworkResolvers().filter((r) => frameworkNames.includes(r.name)),
     language
   );
+  // Their patterns read names, and a megabyte of hex holds none.
+  const text = withoutLongRuns(source);
   for (const fw of applicable) {
     if (!fw.extract) continue;
     try {
-      const fwResult = fw.extract(filePath, source);
+      const fwResult = fw.extract(filePath, text);
       result.nodes.push(...fwResult.nodes);
       result.unresolvedReferences.push(...fwResult.references);
     } catch (err) {
