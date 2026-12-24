@@ -512,6 +512,15 @@ function printIndexResult(clack: typeof import('@clack/prompts'), result: IndexR
     return;
   }
 
+  // Files over the size limit are stored without being parsed. That is on
+  // purpose, and it used to be silent: "Indexed 1,678 files" with one of
+  // them, 37,000 lines of hand-written source, holding no symbol at all.
+  const oversize = describeOversizeFiles(
+    result.errors
+      .filter((e) => e.code === 'size_exceeded' && e.filePath)
+      .map((e) => ({ path: e.filePath!, size: Number(/\((\d+) > \d+\)/.exec(e.message)?.[1] ?? 0) })),
+  );
+
   if (result.filesIndexed > 0) {
     if (hasErrors) {
       clack.log.success(`Indexed ${formatNumber(result.filesIndexed)} files (${formatNumber(result.filesErrored)} could not be parsed)`);
@@ -535,15 +544,6 @@ function printIndexResult(clack: typeof import('@clack/prompts'), result: IndexR
     // failures are indexed but possibly incomplete — say so here, or the run
     // reads as fully clean and the index quietly disagrees with a later
     // re-parse of the same bytes (#1565).
-    // Files over the size limit are stored without being parsed. That is on
-    // purpose, and it used to be silent: "Indexed 1,678 files" with one of
-    // them, 37,000 lines of hand-written source, holding no symbol at all.
-    const oversize = describeOversizeFiles(
-      result.errors
-        .filter((e) => e.code === 'size_exceeded' && e.filePath)
-        .map((e) => ({ path: e.filePath!, size: Number(/\((\d+) > \d+\)/.exec(e.message)?.[1] ?? 0) })),
-    );
-    if (oversize) clack.log.warn(oversize);
     const salvaged = result.errors.filter((e) => e.code === 'salvaged_stripped');
     if (salvaged.length > 0) {
       const sample = salvaged.slice(0, 3).map((e) => e.filePath).filter(Boolean).join(', ');
@@ -566,9 +566,10 @@ function printIndexResult(clack: typeof import('@clack/prompts'), result: IndexR
       + (top ? `: ${top}` : '')
     );
     clack.log.info('CodeGraph is inactive for this workspace — searches will return nothing. Use your own file tools here.');
-  } else {
+  } else if (!oversize) {
     clack.log.warn('No files found to index');
   }
+  if (oversize) clack.log.warn(oversize);
 
   if (hasErrors) {
     const errorsByCode = new Map<string, number>();
@@ -908,6 +909,8 @@ async function runInit(
           `synced ${formatNumber(sync.filesAdded)} added, ${formatNumber(sync.filesModified)} modified, ` +
           `${formatNumber(sync.filesRemoved)} removed in ${formatDuration(sync.durationMs)}`
         );
+        const oversize = describeOversizeFiles(seeded.codegraph.getIndexHealth().oversize);
+        if (oversize) clack.log.warn(oversize);
         try {
           const { offerWatchFallback } = await import('../installer');
           await offerWatchFallback(clack, projectPath, { yes: options.yes });

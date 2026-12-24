@@ -3337,11 +3337,11 @@ export class CodeGraph {
         // Every parse stores at least the file node, so zero nodes means a
         // wiped row (#1541) or a recorded failure — except file-level-only
         // languages and files over the size limit, which are empty on purpose.
-        if (isFileLevelOnlyLanguage(file.language)) continue;
         if (errors.some((e) => e.code === 'size_exceeded')) {
           oversize.push({ path: file.path, size: file.size });
           continue;
         }
+        if (isFileLevelOnlyLanguage(file.language)) continue;
         if (errors.length === 0) needsReindex.push(file.path);
         else if (errors.some((e) => e.severity === 'error' || e.code === 'parse_error')) parseErrors.push(file.path);
       } else if (errors.some((e) => e.code === 'parse_error')) {

@@ -119,6 +119,38 @@ describe('files left out of the graph for their size are said to be', () => {
     expect(said).toMatch(/src\/big\.ts \(1\.0 MB\), src\/bigger\.ts \(1\.3 MB\)/);
   });
 
+  it('init says so when the left-out file is the only one', () => {
+    write({ 'src/big.ts': BIG });
+    const only = cli('init', dir);
+    expect(`${only.stdout}\n${only.stderr}`).toContain('src/big.ts (1.0 MB)');
+    expect(`${only.stdout}\n${only.stderr}`).not.toContain('No files found');
+  });
+
+  it('names a file of a language without symbols too, in sync and status', () => {
+    write({ 'src/small.ts': SMALL });
+    expect(cli('init', dir).code).toBe(0);
+    write({ 'app.yaml': `a: ${'x'.repeat(MAX_SOURCE_FILE_SIZE_BYTES)}\n` });
+    expect(cli('sync', dir).stdout).toContain('app.yaml (1.0 MB)');
+    expect(JSON.parse(cli('status', dir, '--json').stdout).index.filesOverSizeLimit).toBe(1);
+  });
+
+  it('init in a worktree that starts from its sibling\'s index says so', () => {
+    const git = (cwd: string, ...args: string[]) => {
+      const run = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd, encoding: 'utf-8' });
+      expect(run.status, run.stderr).toBe(0);
+    };
+    write({ 'main/src/small.ts': SMALL, 'main/src/big.ts': BIG });
+    const main = path.join(dir, 'main');
+    git(main, 'init', '-q');
+    git(main, 'add', '.');
+    git(main, 'commit', '-qm', 'one');
+    expect(cli('init', main).code).toBe(0);
+    git(main, 'worktree', 'add', '-q', path.join(dir, 'side'));
+    const { stdout, stderr } = cli('init', path.join(dir, 'side'));
+    expect(stdout).toContain('from the index in');
+    expect(`${stdout}\n${stderr}`).toContain('src/big.ts (1.0 MB)');
+  });
+
   it('sync says so too, for a file that grew past the limit and for one already left out', async () => {
     write({ 'src/small.ts': SMALL, 'src/big.ts': SMALL });
     expect(cli('init', dir).code).toBe(0);
