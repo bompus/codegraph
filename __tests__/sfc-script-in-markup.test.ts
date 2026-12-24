@@ -1,7 +1,8 @@
 /**
  * Which `<script>` in a Svelte file is a script (#3489): one written as an
  * element, not text in a template expression, an HTML comment or a quoted
- * attribute value.
+ * attribute value. One whose `type` is not JavaScript is an element with a body
+ * of data: not parsed, and not read as markup either.
  */
 import { describe, it, expect, beforeAll } from 'vitest';
 import { extractFromSource } from '../src/extraction';
@@ -60,5 +61,211 @@ describe('a <script> written inside a Svelte template expression', () => {
     // The markup between the two is still read.
     expect(calls(r)).toEqual(expect.arrayContaining(['JSON.stringify@1', 'fmt@2']));
     expect(r.unresolvedReferences.some((u) => u.referenceName === 'Header' && u.line === 3)).toBe(true);
+  });
+
+  it('holds for a template literal over several lines, with JavaScript in it', () => {
+    const r = extractFromSource('src/routes/+layout.svelte', lines(
+      '<script>',
+      '\tfunction real() {}',
+      '</script>',
+      `{@html ${T}`,
+      '\t<script>',
+      '\t\twindow.__DATA__ = ${serialize(data)};',
+      '\t\tfunction boot() {}',
+      '\t</script>',
+      `${T}}`,
+    ));
+    expect(r.errors).toEqual([]);
+    // `boot` is text the page is sent, not a function of this component.
+    expect(symbols(r)).toEqual(['real@2']);
+    expect(calls(r)).toContain('serialize@6');
+  });
+
+  it('holds for a string, a concatenation and a nested template', () => {
+    for (const expression of [
+      `{@html '<script type="application/ld+json">' + JSON.stringify(schema) + '</script>'}`,
+      `{@html "<script>window.x = " + JSON.stringify(schema) + "</script>"}`,
+      `{@html ${T}\${head ? ${T}<script>window.x = \${JSON.stringify(schema)}</script>${T} : ''}${T}}`,
+      `<svelte:head>{@html ${T}<script>window.x = \${JSON.stringify(schema)}</script>${T}}</svelte:head>`,
+      `<Seo jsonLd={${T}<script type="application/ld+json">\${JSON.stringify(schema)}</script>${T}} />`,
+    ]) {
+      const r = extractFromSource('src/routes/+page.svelte', lines(expression, '<script>', '\tfunction real() {}', '</script>'));
+      expect(r.errors, expression).toEqual([]);
+      expect(symbols(r), expression).toEqual(['real@3']);
+    }
+  });
+
+  it('reads past braces, strings and comments inside an expression to its end', () => {
+    const r = extractFromSource('src/lib/List.svelte', lines(
+      '{#each items as { id, name } (id)}',
+      `\t<li title={label({ a: '}', b: "{" })} class={${T}row \${odd ? ${T}}${T} : '{'} end${T}}>{name}</li>`,
+      '{/each}',
+      `{@html /* </script> */ note(${T}<script>\${'}'}</script>${T})}`,
+      '<script>',
+      '\tfunction real() {}',
+      '</script>',
+    ));
+    expect(r.errors).toEqual([]);
+    expect(symbols(r)).toEqual(['real@6']);
+    expect(calls(r)).toContain('label@2');
+  });
+
+  it('never hides the script that follows an expression or a comment it cannot close', () => {
+    for (const markup of [
+      '<p>{oops</p>',
+      '<!-- never closed',
+      `<p title="never closed>{label}</p>`,
+      `<p>{text.replace(/{/g, '')}</p>`,
+      `<p>{text.replace(/${T}/g, '')}</p>`,
+      `<p>{text.replace(/\\/\\//g, '/')}</p>`,
+      `<p>it's {count} o'clock</p>`,
+    ]) {
+      const r = extractFromSource('src/lib/Odd.svelte', lines(markup, '<script>', '\tfunction real() {}', '</script>', '<p>{after()}</p>'));
+      expect(symbols(r), markup).toEqual(['real@3']);
+      expect(calls(r), markup).toContain('after@5');
+    }
+  });
+
+  it('leaves a <style> inside an expression to the markup scan', () => {
+    const r = extractFromSource('src/lib/Theme.svelte', lines(
+      `{@html ${T}<style>\${themeCss(theme)}</style>${T}}`,
+      '<p>{label(theme)}</p>',
+    ));
+    expect(r.errors).toEqual([]);
+    expect(calls(r)).toEqual(['themeCss@1', 'label@2']);
+  });
+});
+
+describe('a <script> that is not an element of a Svelte file', () => {
+  it('is not read inside an HTML comment', () => {
+    const r = extractFromSource('src/lib/Old.svelte', lines(
+      '<!-- <script>',
+      '\tfunction old() {}',
+      '</script> -->',
+      '<script>',
+      '\tfunction current() {}',
+      '</script>',
+      '<!--',
+      '<p>{gone()}</p> <script>function alsoOld() {}</script>',
+      '-->',
+    ));
+    expect(r.errors).toEqual([]);
+    expect(symbols(r)).toEqual(['current@5']);
+  });
+
+  it('is not read inside a quoted attribute value', () => {
+    const r = extractFromSource('src/lib/Frame.svelte', lines(
+      '<script>',
+      '\tfunction real() {}',
+      '</script>',
+      '<iframe title="demo" srcdoc="<script>function inFrame() {}</script>"></iframe>',
+      `<iframe title='demo' srcdoc='<p>{label}</p><script>function inFrame() {}</script>'></iframe>`,
+    ));
+    expect(r.errors).toEqual([]);
+    expect(symbols(r)).toEqual(['real@2']);
+  });
+});
+
+describe('a <script> whose type is not JavaScript', () => {
+  it('is neither parsed nor read as markup, in <svelte:head> or at the top', () => {
+    for (const data of [
+      '<script type="application/ld+json">{"@context": "https://schema.org", "@type": "Thing"}</script>',
+      '<script type="text/template" id="row"><div>{{ format(name) }}</div></script>',
+      '<script type="text/x-handlebars-template">{{#each rows}}<Row>{{ format(this) }}</Row>{{/each}}</script>',
+      '<script type="importmap">{ "imports": { "app": "/app.js" } }</script>',
+      '<script type="application/json" id="state">{"count": 1}</script>',
+    ]) {
+      for (const markup of [`<svelte:head>\n\t${data}\n</svelte:head>`, data]) {
+        const r = extractFromSource('src/routes/+layout.svelte', lines('<script>', '\tconst ready = true;', '</script>', markup, '<p>{fmt(ready)}</p>'));
+        expect(r.errors, markup).toEqual([]);
+        expect(symbols(r), markup).toEqual(['ready@2']);
+        expect(calls(r).map((c) => c.replace(/@\d+$/, '')), markup).toEqual(['fmt']);
+        expect(r.unresolvedReferences.some((u) => u.referenceName === 'Row'), markup).toBe(false);
+      }
+    }
+  });
+
+  it('still reads a type that is JavaScript', () => {
+    for (const attribute of [
+      'type="module"',
+      'type="text/javascript"',
+      'type="text/javascript; charset=utf-8"',
+      'type="application/javascript"',
+      'type="text/partytown"',
+      'type="text/typescript"',
+      // svelte-preprocess's bare name.
+      'type="ts"',
+      // Not a `type` at all.
+      'data-type="lazy"',
+    ]) {
+      const r = extractFromSource('src/routes/+layout.svelte', lines(
+        '<svelte:head>',
+        `\t<script ${attribute}>`,
+        '\t\tfunction track() {}',
+        '\t</script>',
+        '</svelte:head>',
+      ));
+      expect(r.errors, attribute).toEqual([]);
+      expect(symbols(r), attribute).toEqual(['track@3']);
+    }
+  });
+});
+
+describe("a Svelte component's own scripts", () => {
+  it('are found before and after markup, module and instance, around an inline one', () => {
+    for (const module of ['context="module"', 'module']) {
+      const r = extractFromSource('src/lib/Card.svelte', lines(
+        `<script ${module} lang="ts">`,
+        '\texport const prerender = true;',
+        '\texport function load() { return fetchCard(); }',
+        '</script>',
+        '',
+        '<svelte:head>',
+        `\t{@html ${T}<script type="application/ld+json">\${JSON.stringify(schema)}</script>${T}}`,
+        '</svelte:head>',
+        '<article>{title(card)}</article>',
+        '',
+        '<script lang="ts">',
+        '\tlet { card } = $props();',
+        '\tlet open = $state(false);',
+        '\tconst schema = $derived(toSchema(card));',
+        '\tfunction toggle() { open = !open; }',
+        '</script>',
+      ));
+      expect(r.errors, module).toEqual([]);
+      expect(symbols(r), module).toEqual(expect.arrayContaining(['load@3', 'prerender@2', 'schema@14', 'toggle@15']));
+      expect(symbols(r).some((s) => /@(?:[5-9]|10)$/.test(s)), module).toBe(false);
+      // Runes are the compiler's, not calls; the rest are the component's.
+      const made = calls(r);
+      expect(made, module).toEqual(expect.arrayContaining(['fetchCard@3', 'JSON.stringify@7', 'title@9', 'toSchema@14']));
+      expect(made.some((c) => c.startsWith('$')), module).toBe(false);
+    }
+  });
+
+  it('keep a JavaScript <script> nested in <svelte:head>, as before', () => {
+    const r = extractFromSource('src/routes/+layout.svelte', lines(
+      '<svelte:head>',
+      '\t<script>',
+      '\t\twindow.dataLayer = window.dataLayer || [];',
+      '\t\tfunction gtag() { dataLayer.push(arguments); }',
+      '\t</script>',
+      '</svelte:head>',
+      '<script>',
+      '\tconst a = 1;',
+      '</script>',
+    ));
+    expect(r.errors).toEqual([]);
+    expect(symbols(r)).toEqual(['a@8', 'gtag@4']);
+  });
+
+  it('read an opening tag whose quoted attribute holds a ">"', () => {
+    const r = extractFromSource('src/lib/Pick.svelte', lines(
+      '<script lang="ts" generics="T extends Record<string, unknown>">function first() {}',
+      '\tfunction pick() {}',
+      '</script>',
+      '<p>{pick()}</p>',
+    ));
+    expect(r.errors).toEqual([]);
+    expect(symbols(r)).toEqual(['first@1', 'pick@2']);
   });
 });

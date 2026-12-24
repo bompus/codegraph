@@ -65,6 +65,21 @@ export function sfcBlockLineRanges(source: string): Array<[number, number]> {
   return ranges;
 }
 
+/**
+ * Whether a `<script>` element's attributes leave it JavaScript or
+ * TypeScript: no `type`, or one a browser or a build step runs. Any other
+ * `type` makes the element a block of data (`application/ld+json`,
+ * `importmap`, a `text/template`), which no script grammar reads.
+ */
+export function isJavaScriptBlock(attrs: string): boolean {
+  // `type`, not `data-type`; and the type itself, not its `; charset=…`.
+  const type = /(?:^|\s)type\s*=\s*["']([^"']*)["']/i.exec(attrs)?.[1]?.split(';')[0]!.trim().toLowerCase();
+  if (type === undefined || type === '') return true;
+  // A browser's (`module`, `text/javascript`), a build step's (`text/babel`,
+  // svelte-preprocess's bare `ts`), and Partytown's, which runs it in a worker.
+  return /^(?:module|(?:(?:text|application)\/)?(?:x-)?(?:javascript|ecmascript|typescript|babel|jsx|tsx|js|ts)|text\/partytown)$/.test(type);
+}
+
 /** A `<script>` or `<style>` element written in a component's markup. */
 export interface SfcMarkupElement {
   tag: 'script' | 'style';
