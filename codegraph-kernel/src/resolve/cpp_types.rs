@@ -204,7 +204,9 @@ impl KernelResolver {
             if parent.kind() == "template_declaration" {
                 if let Some(parameters) = parent.child_by_field_name("parameters") {
                     let text = &source.text()[parameters.start_byte()..parameters.end_byte()];
-                    if re!(r"\b(?:class|typename)\s*(?:\.\.\.\s*)?([A-Za-z_]\w*)").captures_iter(text).any(|m| &m[1] == root) { return Ok(true); }
+                    // (Not what a default or a value's type names: `class A = typename ns::B`, `typename ns::B* = nullptr`.)
+                    if re!(r"(=\s*)?\b(?:class|typename)\s*(?:\.\.\.\s*)?([A-Za-z_]\w*)(\s*::)?").captures_iter(text)
+                        .any(|m| &m[2] == root && m.get(1).is_none() && m.get(3).is_none()) { return Ok(true); }
                 }
             }
             node = parent;
