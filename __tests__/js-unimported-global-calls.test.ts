@@ -131,11 +131,11 @@ describe('a standard global an ES module neither declares nor imports', () => {
       'mixins/list.js': `export function ${name}() { return 1; }\nexport default { methods: { ${name} } };\n`,
       'Page.vue': `<template><button @click="${name}()">go</button></template>\n<script>\nimport list from './mixins/list';\nexport default { mixins: [list] };\n</script>\n`,
     });
-    // `print` is a standard global; `printAll` is not.
-    const global = linksFrom(await index(files('print')), 'Page.vue').filter((l) => l.includes('mixins'));
-    const other = linksFrom(await index(files('printAll')), 'Page.vue').filter((l) => l.includes('mixins'));
+    // `confirm` is a standard global; `confirmAll` is not.
+    const global = linksFrom(await index(files('confirm')), 'Page.vue').filter((l) => l.includes('mixins'));
+    const other = linksFrom(await index(files('confirmAll')), 'Page.vue').filter((l) => l.includes('mixins'));
     expect(other).toHaveLength(1);
-    expect(global).toEqual(other.map((l) => l.replace('printAll', 'print')));
+    expect(global).toEqual(other.map((l) => l.replace('confirmAll', 'confirm')));
   }, 120_000);
 
   it("keeps an app's auto-imported exports linked by name, and any other name's match", async () => {
