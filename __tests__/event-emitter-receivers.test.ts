@@ -206,6 +206,41 @@ describe('EventEmitter synthesis pairs an emit with its own object (#2973)', () 
     ]);
   });
 
+  it('knows it through a default with no name, another name, a whole required module and an exported namespace', async () => {
+    const klass = (name: string, event: string): string => `import { EventEmitter } from 'node:events';\nexport class ${name} extends EventEmitter { fire() { this.emit('${event}'); } }\n`;
+    const listen = (from: string, path: string, event: string, handler: string): string => `${from}\nfunction ${handler}() {}\nexport function listen() { ${path}.on('${event}', ${handler}); }\n`;
+    const edges = await emitterEdges({
+      'package.json': '{ "name": "app" }',
+      // `export default new Bus()`, imported directly and through a barrel; another module's is another object.
+      'src/default.ts': `${klass('Bus', 'tick')}export default new Bus();\n`,
+      'src/second.ts': "import { Bus } from './default';\nexport default new Bus();\n",
+      'src/barrel.ts': "export { default as bus } from './default';\n",
+      'src/a.ts': listen("import bus from './default';", 'bus', 'tick', 'onTick'),
+      'src/b.ts': listen("import { bus } from './barrel';", 'bus', 'tick', 'onTickToo'),
+      'src/send.ts': "import bus from './default';\nexport function send() { bus.emit('sent'); }\n",
+      'src/c.ts': listen("import { bus } from './barrel';", 'bus', 'sent', 'onSent'),
+      'src/d.ts': listen("import second from './second';", 'second', 'sent', 'onOther'),
+      // Exported under a constant of its own.
+      'src/alias.ts': "import realBus from './default';\nexport const renamed = realBus;\n",
+      'src/e.ts': listen("import { renamed } from './alias';", 'renamed', 'sent', 'onAlias'),
+      // `export * as events`, and a namespace imported and exported again.
+      'src/named.ts': "import { Bus } from './default';\nexport const main = new Bus();\nexport const spare = new Bus();\nexport function ring() { main.emit('rung'); }\n",
+      'src/spaces.ts': "import * as again from './named';\nexport * as events from './named';\nexport { again };\n",
+      'src/f.ts': listen("import { events } from './spaces';", 'events.main', 'rung', 'onSpace'),
+      'src/g.ts': listen("import { again } from './spaces';", 'again.main', 'rung', 'onAgain'),
+      'src/h.ts': listen("import { events } from './spaces';", 'events.spare', 'rung', 'onSpare'),
+      // `module.exports = require('./bus')`.
+      'cjs/bus.js': "const { EventEmitter } = require('events');\nconst bus = new EventEmitter();\nconst other = new EventEmitter();\nmodule.exports = { bus, other };\n",
+      'cjs/index.js': "module.exports = require('./bus');\n",
+      'cjs/save.js': "const { bus } = require('./bus');\nfunction save() { bus.emit('saved'); }\nmodule.exports = save;\n",
+      'cjs/on.js': "const { bus, other } = require('./index');\nfunction onSaved() {}\nfunction onSavedOther() {}\nfunction listen() { bus.on('saved', onSaved); other.on('saved', onSavedOther); }\nmodule.exports = listen;\n",
+    });
+    expect(edges.map((e) => `${e.event}: ${e.from} -> ${e.to}`).sort()).toEqual([
+      'rung: ring -> onAgain', 'rung: ring -> onSpace', 'saved: save -> onSaved',
+      'sent: send -> onAlias', 'sent: send -> onSent', 'tick: fire -> onTick', 'tick: fire -> onTickToo',
+    ]);
+  });
+
   it("links a class's emit to listeners on its instances and its subclasses, not to another class's", async () => {
     const edges = await emitterEdges({
       'lib/receiver.js': [
