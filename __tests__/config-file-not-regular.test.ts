@@ -104,9 +104,11 @@ interface Run {
 /** Run node with `args` in a child that is killed after the time limit. Never from inside a project: the working directory holds no FIFO. */
 function node(args: string[]): Promise<Run> {
   return new Promise((resolve) => {
+    // (The suite pins an explore mode, which would answer before codegraph.json is read.)
+    const { CODEGRAPH_EXPLORE_MODE: _pinned, ...inherited } = process.env;
     const child = spawn(process.execPath, args, {
       cwd: os.tmpdir(),
-      env: { ...process.env, CODEGRAPH_NO_DAEMON: '1', CODEGRAPH_TELEMETRY: '0', CODEGRAPH_NO_UPDATE_CHECK: '1', NO_COLOR: '1', CI: '1' },
+      env: { ...inherited, CODEGRAPH_NO_DAEMON: '1', CODEGRAPH_TELEMETRY: '0', CODEGRAPH_NO_UPDATE_CHECK: '1', NO_COLOR: '1', CI: '1' },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     let output = '';
