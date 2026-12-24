@@ -786,6 +786,10 @@ if site.language == "dart" && site.reference_kind == "calls" {
     /// declared in the owner's file (Go: its package directory; C++: anywhere),
     /// the lone candidate or the owner-file one.
     fn own_bound_member(&mut self, owner: &KNode, method: &str, site: &ResolveRefIn) -> Res<Option<Arc<KNode>>> {
+        // PHP method names ignore case.
+        if site.language == "php" {
+            return self.php_own_method(owner, method);
+        }
         let members: Vec<Arc<KNode>> = self
             .nodes_by_qualified_name(&format!("{}::{}", owner.qualified_name, method))?
             .iter()
