@@ -5272,6 +5272,39 @@ describe('Installer targets — Codex prompt hook (#3335)', () => {
     }
   });
 
+  it('leaves alone a file Codex drops, whichever event has the wrong shape', () => {
+    // Codex 0.180 answers each of these with a warning and no hooks at all.
+    for (const unreadable of [
+      '{ "hooks": { // mine\n } }', '[]', '{"hooks": []}', '{"hooks": {"UserPromptSubmit": {}}}',
+      '{"hooks": {"Stop": {}}}', '{"hooks": {"Stop": ["x"]}}', '{"hooks": {"Stop": [{"hooks": {}}]}}', '{"hooks": {"Stop": [{"hooks": ["x"]}]}}',
+    ]) {
+      seed(globalHooks(), unreadable);
+      expect(writeCodexPromptHook('global').note, unreadable).toMatch(/was not added/);
+      expect(removeCodexPromptHook('global').action).toBe('unchanged');
+      expect(fs.readFileSync(globalHooks(), 'utf-8')).toBe(unreadable);
+    }
+  });
+
+  it('puts no hook beside hooks declared in config.toml, however they are written', () => {
+    const toml = path.join(tmpHome, '.codex', 'config.toml');
+    const stop = '[{ hooks = [{ type = "command", command = "notify-done" }] }]\n';
+    for (const declared of [`[hooks]\nStop = ${stop}`, `hooks . Stop = ${stop}`, `"hooks".Stop = ${stop}`, `hooks = { Stop = ${stop.trim()} }\n# codegraph prompt-hook\n`]) {
+      seed(toml, declared);
+      // Absent, empty, or with no hook in it: all the same to Codex.
+      for (const json of [null, '\n', '{"description": "none yet"}']) {
+        fs.rmSync(globalHooks(), { force: true });
+        if (json !== null) seed(globalHooks(), json);
+        expect(writeCodexPromptHook('global').note, declared).toMatch(/config\.toml declares this layer's hooks/);
+        expect(fs.existsSync(globalHooks()) ? fs.readFileSync(globalHooks(), 'utf-8') : null).toBe(json);
+      }
+    }
+    // Ours in config.toml already: a second one in hooks.json would run too.
+    seed(toml, '[[hooks.UserPromptSubmit]]\n\n[[hooks.UserPromptSubmit.hooks]]\ntype = "command"\ncommand = "codegraph prompt-hook"\n');
+    const mine = seed(globalHooks(), { hooks: { Stop: [{ hooks: [{ type: 'command', command: 'notify-done' }] }] } });
+    expect(writeCodexPromptHook('global')).toEqual({});
+    expect(fs.readFileSync(globalHooks(), 'utf-8')).toBe(mine);
+  });
+
   it('an empty hooks.json is filled in', () => {
     seed(globalHooks(), '\n');
     expect(writeCodexPromptHook('global').file).toEqual({ path: globalHooks(), action: 'updated' });

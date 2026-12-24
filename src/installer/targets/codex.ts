@@ -51,7 +51,7 @@ import {
   upsertInstructionsEntry,
   writeJsonFile,
 } from './shared';
-import { buildTomlTable, deleteTomlTable, tomlDefinesTable, writeTomlTable } from './toml';
+import { buildTomlTable, deleteTomlTable, scanTomlStatements, tomlDefinesTable, writeTomlTable } from './toml';
 
 const TOML_HEADER = 'mcp_servers.codegraph';
 
@@ -250,9 +250,11 @@ function readHooksFile(file: string): Record<string, any> | null {
   }
   if (!isPlainObject(json)) return null;
   if (json.hooks !== undefined && !isPlainObject(json.hooks)) return null;
-  const groups = json.hooks?.UserPromptSubmit;
-  if (groups !== undefined && !Array.isArray(groups)) return null;
-  return json;
+  // One event of the wrong shape is enough for Codex to drop the whole file.
+  const isGroup = (group: unknown): boolean => isPlainObject(group)
+    && (group.hooks === undefined || (Array.isArray(group.hooks) && group.hooks.every(isPlainObject)));
+  const readable = Object.values(json.hooks ?? {}).every((groups) => Array.isArray(groups) && groups.every(isGroup));
+  return readable ? json : null;
 }
 
 /**
@@ -261,8 +263,7 @@ function readHooksFile(file: string): Record<string, any> | null {
  * both forms and warns at every start when one layer uses both, so a
  * `hooks.json` is not created beside hooks that are written in TOML.
  * `[hooks.state.*]` is not a declaration: it is where Codex keeps what the
- * user has reviewed. Read line by line and no more; anything this takes for
- * a declaration that is not one costs a note, never a write.
+ * user has reviewed.
  */
 function hooksDeclaredInToml(loc: Location): 'none' | 'ours' | 'others' {
   let content: string;
@@ -271,25 +272,14 @@ function hooksDeclaredInToml(loc: Location): 'none' | 'ours' | 'others' {
   } catch {
     return 'none';
   }
-  const isState = (key: string): boolean => key === 'state' || key.startsWith('state.');
-  let table = '';
   let declared = false;
-  for (const raw of content.split(/\r?\n/)) {
-    const line = raw.trim();
-    if (line === '' || line.startsWith('#')) continue;
-    const header = /^\[\[?\s*([^\]]+?)\s*\]/.exec(line);
-    if (header) {
-      table = header[1]!.replace(/["'\s]/g, '');
-      if (table.startsWith('hooks.') && !isState(table.slice('hooks.'.length))) declared = true;
-      continue;
-    }
-    const key = /^([A-Za-z0-9_."'-]+)\s*=/.exec(line)?.[1]?.replace(/["']/g, '');
-    if (key === undefined) continue;
-    if (table === 'hooks' && !isState(key)) declared = true;
-    if (table === '' && (key === 'hooks' || (key.startsWith('hooks.') && !isState(key.slice('hooks.'.length))))) declared = true;
+  for (const { kind, path: key, start, end } of scanTomlStatements(content)) {
+    if (key?.[0] !== 'hooks' || key[1] === 'state' || (key.length === 1 && kind !== 'key')) continue;
+    declared = true;
+    const text = content.slice(start, end);
+    if ((key.length === 1 || key[1] === 'UserPromptSubmit') && PROMPT_HOOK_FORMS.some((form) => text.includes(form))) return 'ours';
   }
-  if (!declared) return 'none';
-  return PROMPT_HOOK_FORMS.some((form) => content.includes(form)) ? 'ours' : 'others';
+  return declared ? 'others' : 'none';
 }
 
 /**
@@ -302,15 +292,6 @@ function hooksDeclaredInToml(loc: Location): 'none' | 'ours' | 'others' {
 export function writePromptHookEntry(loc: Location): { file?: WriteResult['files'][number]; note?: string } {
   const file = hooksJsonPath(loc);
   const exists = fs.existsSync(file);
-  if (!exists) {
-    const inToml = hooksDeclaredInToml(loc);
-    if (inToml === 'ours') return {};
-    if (inToml === 'others') {
-      return {
-        note: `The prompt hook was not added: ${tomlConfigPath(loc)} declares this layer's hooks, and Codex warns when a hooks.json sits beside them. To add it there by hand, see ${PROMPT_HOOK_DOCS}`,
-      };
-    }
-  }
   const json = readHooksFile(file);
   if (json === null) {
     return {
@@ -320,6 +301,13 @@ export function writePromptHookEntry(loc: Location): { file?: WriteResult['files
   const groups: unknown[] = json.hooks?.UserPromptSubmit ?? [];
   if (groups.some((group) => isPlainObject(group) && Array.isArray(group.hooks) && group.hooks.some(isPromptHookHandler))) {
     return { file: { path: file, action: 'unchanged' } };
+  }
+  const inToml = hooksDeclaredInToml(loc);
+  if (inToml === 'ours') return {};
+  if (inToml === 'others' && !Object.values(json.hooks ?? {}).some((declared) => Array.isArray(declared) && declared.length > 0)) {
+    return {
+      note: `The prompt hook was not added: ${tomlConfigPath(loc)} declares this layer's hooks, and Codex warns when a hooks.json sits beside them. To add it there by hand, see ${PROMPT_HOOK_DOCS}`,
+    };
   }
   json.hooks = { ...json.hooks, UserPromptSubmit: [...groups, { hooks: [{ ...PROMPT_HOOK_ENTRY }] }] };
   writeJsonFile(file, json);
