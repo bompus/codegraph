@@ -20,9 +20,9 @@
 import * as path from 'path';
 import { readRegularFileSync } from '../file-limits';
 import type { QueryBuilder } from '../db/queries';
-import type { Binding, Edge, Language, Node, UnresolvedReference } from '../types';
+import type { Binding, Edge, Language, UnresolvedReference } from '../types';
 import type { ImportMapping, ReExport } from './types';
-import { importMappingsFromBindings, pythonModulePath } from './import-resolver';
+import { ESM_IMPORT_LANGUAGES, importMappingsFromBindings, pythonModulePath } from './import-resolver';
 import { resurrectRefFromDroppedEdge } from './resurrect-ref';
 import { parseSourceTreeSync } from '../extraction/parse-tree';
 import { moduleReferenceKeys } from '../db/reference-tail';
@@ -400,93 +400,50 @@ const BARREL_LANGUAGES = new Set<Language>(['typescript', 'tsx', 'javascript', '
  * so neither the rebind nor the passes above re-open the call: it kept the
  * old answer until the caller's file changed or the project was indexed again.
  *
- * Each object literal `files` export (a constant or variable another file
- * imports) is read from its new text, and the references its importers make
- * through it go back only where that text disagrees with where they landed:
- *  - on the object, though the literal now has the member;
- *  - on anything else, though it has the member no more;
- *  - on another name than the identifier the member now names;
- *  - outside the literal, though the member is now written inline.
- * An edit that leaves the members alone re-opens nothing, and a file with no
- * imported literal costs its nodes read once. A literal whose members a spread
- * or a computed key hides is left as it was. Returns the number re-opened.
+ * For each object literal `files` export (a constant or variable another file
+ * imports), one reference of each importer to each member is resolved again,
+ * and those that land elsewhere go back with the rest of their kind. An edit
+ * that leaves the members alone re-opens nothing, and a file with no imported
+ * literal costs its nodes read once. Returns the number re-opened.
  */
 export function reopenReferencesThroughObjectMembers(
   queries: QueryBuilder,
-  reader: ImportReader,
   files: ReadonlyArray<{ path: string; language: Language }>,
-  membersOf: (holderId: string) => Map<string, string | null> | null,
+  isObjectLiteral: (holderId: string) => boolean,
+  resolveNow: (ref: UnresolvedReference) => { targetNodeId: string } | null,
 ): number {
   const stale: Array<Edge & { edgeId: number; sourceFilePath: string; sourceLanguage: Language }> = [];
   for (const file of files) {
-    if (!BARREL_LANGUAGES.has(file.language)) continue;
-    // What an identifier a member names may resolve to under its own name:
-    // `{ fetchUser }` after `import { getUser as fetchUser }` lands on `getUser`.
-    let declaredAs: Map<string, Set<string>> | undefined;
+    if (!ESM_IMPORT_LANGUAGES.has(file.language)) continue;
     for (const holder of queries.getNodesByFile(file.path)) {
       if (holder.kind !== 'constant' && holder.kind !== 'variable') continue;
       const names = new Map<string, Set<string>>();
       for (const i of queries.getImportsInto(holder.id, holder.filePath)) {
-        if (i.refName === null || !BARREL_LANGUAGES.has(i.language)) continue;
+        if (i.refName === null || !ESM_IMPORT_LANGUAGES.has(i.language)) continue;
         const set = names.get(i.filePath) ?? new Set<string>();
         set.add(i.refName);
         names.set(i.filePath, set);
       }
-      const members = names.size > 0 ? membersOf(holder.id) : null;
-      if (!members) continue;
-      declaredAs ??= importedNames(reader.mappings(file.path, file.language));
+      if (names.size === 0 || !isObjectLiteral(holder.id)) continue;
       for (const [importer, bound] of names) {
+        // A name means one thing in a file but where a local hides it, so what
+        // one reference to a member lands on now stands for those that landed with it.
+        const now = new Map<string, boolean>();
         for (const e of queries.getResolutionEdgesThrough(importer, [...bound])) {
-          const refName = e.metadata?.refName;
-          if (typeof refName !== 'string') continue;
-          const dot = refName.indexOf('.');
-          if (dot <= 0 || !bound.has(refName.slice(0, dot))) continue;
-          // The member a chain goes through first, as the resolver reads it.
-          const member = refName.slice(dot + 1).split('.')[0]!;
-          if (memberEdgeIsStale(queries, e, holder, members, member, declaredAs)) stale.push(e);
+          const ref = resurrectRefFromDroppedEdge(e);
+          if (!ref || !bound.has(ref.referenceName.split('.')[0]!) || !ref.referenceName.includes('.')) continue;
+          const key = `${ref.referenceName}\0${ref.referenceKind}\0${e.target}`;
+          let moved = now.get(key);
+          if (moved === undefined) {
+            moved = resolveNow(ref)?.targetNodeId !== e.target;
+            now.set(key, moved);
+          }
+          if (moved) stale.push(e);
         }
       }
     }
   }
   return reopenEdgeList(queries, stale);
-}
-
-/** Each local name a file's imports bind, with the names it is declared under where it comes from. */
-function importedNames(mappings: readonly ImportMapping[]): Map<string, Set<string>> {
-  const out = new Map<string, Set<string>>();
-  for (const m of mappings) {
-    if (m.isNamespace || m.isDefault) continue;
-    const set = out.get(m.localName) ?? new Set<string>();
-    set.add(m.exportedName);
-    out.set(m.localName, set);
-  }
-  return out;
-}
-
-/** Whether an edge through `holder`'s `member` landed where the literal's text no longer sends it (see reopenReferencesThroughObjectMembers). */
-function memberEdgeIsStale(
-  queries: QueryBuilder,
-  edge: Edge,
-  holder: Node,
-  members: ReadonlyMap<string, string | null>,
-  member: string,
-  declaredAs: ReadonlyMap<string, ReadonlySet<string>>,
-): boolean {
-  if (!members.has(member)) return edge.target !== holder.id;
-  if (edge.target === holder.id) return true;
-  const target = queries.getNodeById(edge.target);
-  if (!target) return true;
-  const binding = members.get(member)!;
-  if (binding !== null) return target.name !== binding && !declaredAs.get(binding)?.has(target.name);
-  // Written inline: the answer is a node inside the literal.
-  return target.filePath !== holder.filePath || !nodeWithin(target, holder);
-}
-
-/** Whether `inner`'s range lies within `outer`'s. */
-function nodeWithin(inner: Node, outer: Node): boolean {
-  const starts = inner.startLine > outer.startLine || (inner.startLine === outer.startLine && inner.startColumn >= outer.startColumn);
-  const ends = inner.endLine < outer.endLine || (inner.endLine === outer.endLine && inner.endColumn <= outer.endColumn);
-  return starts && ends;
 }
 
 /**

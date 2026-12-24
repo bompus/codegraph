@@ -212,21 +212,12 @@ impl KernelResolver {
     }
 }
 
-/// A member of an object literal, and the identifier its value names, if any.
-#[cfg_attr(feature = "addon", napi(object))]
-pub struct KernelLiteralMember {
-    pub key: String,
-    pub binding: Option<String>,
-}
-
 #[cfg_attr(feature = "addon", napi)]
 impl KernelResolver {
-    /// The members of the object literal the node is initialized with, the last
-    /// of a key winning, as a call through it finds them. None when it is no
-    /// such literal, or a spread or computed key leaves its members unknowable.
+    /// Whether the node is initialized with an object literal, `name = { … }`.
     #[cfg_attr(feature = "addon", napi)]
-    pub fn object_literal_members(&mut self, node_id: String) -> Option<Vec<KernelLiteralMember>> {
-        let holder = self.node_by_id(&node_id).ok().flatten()?;
-        self.literal_members(&holder)?.into_iter().map(|m| Some(KernelLiteralMember { key: m.key?, binding: m.binding })).collect()
+    pub fn is_object_literal(&mut self, node_id: String) -> bool {
+        let holder = self.node_by_id(&node_id).ok().flatten();
+        holder.is_some_and(|holder| self.literal_members(&holder).is_some())
     }
 }

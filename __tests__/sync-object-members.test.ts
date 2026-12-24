@@ -148,6 +148,51 @@ describe('sync re-links calls through an object literal whose members changed (#
     expect(stateOf(root, graph)).toEqual(full);
   }, 120_000);
 
+  it('when the member names the same name of another module', async () => {
+    const api = (members: string, from = './impl1'): string =>
+      `import { bar } from '${from}';\nimport { bar as other } from './impl2';\nexport const api = { ${members} };\nexport { other };\n`;
+    const before: Files = {
+      'src/impl1.ts': 'export function bar() { return 1; }\n',
+      'src/impl2.ts': 'export function bar() { return 2; }\n',
+      'src/api.ts': api('bar'),
+      'src/use.ts': "import { api } from './api';\nexport function use() { return api.bar(); }\n",
+    };
+    for (const after of [api('bar: other'), api('bar', './impl2')]) {
+      const { root, graph, full } = await syncEdit(before, { 'src/api.ts': after });
+      expect(targetsOf(graph, 'api.bar')).toEqual(['use -> function src/impl2.ts::bar']);
+      expect(stateOf(root, graph)).toEqual(full);
+    }
+  }, 120_000);
+
+  it('from a Vue component', async () => {
+    const { root, graph, full } = await syncEdit(
+      {
+        'src/lib.ts': LIB('foo, bar'),
+        'src/Page.vue': "<script setup>\nimport { __testing } from './lib';\nfunction show() { return __testing.bar(); }\n</script>\n<template><p /></template>\n",
+      },
+      { 'src/lib.ts': LIB('foo') },
+    );
+    expect(targetsOf(graph, '__testing.bar')).toEqual(['show -> constant src/lib.ts::__testing']);
+    expect(stateOf(root, graph)).toEqual(full);
+  }, 120_000);
+
+  it('leaves members alone that a default import or a plain value names, on an edit that keeps them', async () => {
+    const reopened = vi.spyOn(QueryBuilder.prototype, 'replaceResolutionEdgesWithUnresolvedRefs');
+    const api = (extra: string): string => `import fetchUser from './users';\nexport const api = { fetchUser, size: 42 };\n${extra}`;
+    const { root, graph, full } = await syncEdit(
+      {
+        'src/users.ts': 'export default function getUser() { return 1; }\n',
+        'src/api.ts': api(''),
+        'src/page.ts': "import { api } from './api';\nexport function page() { return api.fetchUser(api.size()); }\n",
+      },
+      { 'src/api.ts': api('export const later = 2;\n') },
+    );
+    const refs = reopened.mock.calls.flatMap(([, refs]) => refs.map((ref) => ref.referenceName));
+    expect(refs.filter((name) => name.startsWith('api.'))).toEqual([]);
+    expect(targetsOf(graph, 'api.fetchUser')).toEqual(['page -> function src/users.ts::getUser']);
+    expect(stateOf(root, graph)).toEqual(full);
+  }, 120_000);
+
   it('leaves a member alone that names an import under another name, on an edit that keeps it', async () => {
     const reopened = vi.spyOn(QueryBuilder.prototype, 'replaceResolutionEdgesWithUnresolvedRefs');
     const api = (extra: string): string =>

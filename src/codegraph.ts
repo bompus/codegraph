@@ -1628,12 +1628,12 @@ export class CodeGraph {
               // member the literal names, or to the object when it names none.
               // An edit that adds, drops or rebinds a member declares no name
               // (`{ foo }` to `{ foo, bar }`), so nothing above re-opens the
-              // caller's unchanged file (#3015): read each edited literal and
-              // send back what its importers' references now disagree with.
+              // caller's unchanged file (#3015): send back what its importers'
+              // references through it no longer land on.
               const tMembers = Date.now();
               const throughMembers = editedModules.length === 0 || process.env.CODEGRAPH_NO_REBIND === '1' ? 0
                 : this.resolver.holdKernel(() => reopenReferencesThroughObjectMembers(
-                  this.queries, importReader, editedModules, (holderId) => this.resolver.objectLiteralMembers(holderId)));
+                  this.queries, editedModules, (holderId) => this.resolver.isObjectLiteral(holderId), (ref) => this.resolver.resolveNow(ref)));
               if (process.env.CODEGRAPH_SYNTH_TIMINGS) console.error(`[phase-timing] sync-object-members: ${Date.now() - tMembers}ms (${throughMembers} refs re-opened)`);
             } finally {
               this.resolver.closeKernel();
