@@ -2248,6 +2248,18 @@ impl KernelResolver {
         Ok(None)
     }
 
+    /// Whether `qualifier` is the package `node` is in by its `package` clause
+    /// where the folder has another name, and the reference's file imports that
+    /// folder without a name of its own: `kit.Render` after `import
+    /// "example.com/app/ui-kit"`, whose files say `package kit`.
+    pub(super) fn go_clause_import(&mut self, qualifier: &str, node: &KNode, r: &ResolveRefIn) -> Res<bool> {
+        if self.go_package_clause(&node.file_path).as_deref() != Some(qualifier) { return Ok(false); }
+        let dir = pos_dirname(&node.file_path);
+        Ok(self.import_mappings(&r.file_path)?.iter().any(|imp|
+            imp.source.rsplit('/').next() == Some(imp.local_name.as_str())
+                && self.go_package_dir(&imp.source, &r.file_path).as_deref() == Some(dir)))
+    }
+
     pub(super) fn python_package_import(&mut self, binding: &KBinding, r: &ResolveRefIn) -> bool {
         let Some(source) = binding.target_spec.as_deref() else { return false };
         if binding.target_name.as_deref() != Some("*")
