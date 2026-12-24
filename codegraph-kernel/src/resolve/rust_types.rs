@@ -375,7 +375,7 @@ impl KernelResolver {
         &mut self,
         n: &KNode,
         t: &'a tree_sitter::Tree,
-        s: &str,
+        s: &SourceFile,
         kinds: &[&str],
     ) -> Option<tree_sitter::Node<'a>> {
         rust_ancestor(rust_at(t, s, n.start_line, n.start_column), kinds)
@@ -383,7 +383,7 @@ impl KernelResolver {
     fn rust_self_written(&mut self, r: &ResolveRefIn) -> Option<Written> {
         let (source, tree) = self.rust_tree_for(&r.file_path)?;
         let text = source.text();
-        let at = rust_at(&tree, text, r.line, r.column);
+        let at = rust_at(&tree, &source, r.line, r.column);
         let block = rust_ancestor(at, &["impl_item", "trait_item"])?;
         let ty = block
             .child_by_field_name("type")
@@ -512,7 +512,7 @@ impl KernelResolver {
                 continue;
             };
             let Some(decl) =
-                self.rust_declaration_node(&node, &t, s.text(), &["enum_variant", "struct_item"])
+                self.rust_declaration_node(&node, &t, &s, &["enum_variant", "struct_item"])
             else {
                 continue;
             };
@@ -619,10 +619,10 @@ impl KernelResolver {
             .unwrap_or(tree.root_node());
         loop {
             if matches!(scope.kind(), "block" | "source_file") {
-                for decl in rust_children(scope)
+                for decl in super::rust_modules::rust_paths::rust_node_lets(&source, scope)
                     .into_iter()
                     .rev()
-                    .filter(|n| n.kind() == "let_declaration" && n.end_byte() <= at)
+                    .filter(|n| n.end_byte() <= at)
                 {
                     let Some(pattern) = decl.child_by_field_name("pattern") else {
                         continue;
@@ -914,7 +914,7 @@ impl KernelResolver {
                     if name == "clone" {
                         for declaration in self.rust_type_decls(&w)? {
                             let Some((source, tree)) = self.rust_tree_for(&declaration.file_path) else { continue };
-                            let Some(mut node) = self.rust_declaration_node(&declaration, &tree, source.text(), &["struct_item", "enum_item"]) else { continue };
+                            let Some(mut node) = self.rust_declaration_node(&declaration, &tree, &source, &["struct_item", "enum_item"]) else { continue };
                             while let Some(attribute) = node.prev_named_sibling().filter(|n| n.kind() == "attribute_item") {
                                 if re!(r"\bderive\s*\([^)]*\bClone\b").is_match(rust_text(attribute, source.text())) { return Ok(Some(w)); }
                                 node = attribute;
@@ -1127,7 +1127,7 @@ impl KernelResolver {
             let Some(node) = self.rust_declaration_node(
                 &decl,
                 &tree,
-                source.text(),
+                &source,
                 &["struct_item", "enum_item"],
             ) else {
                 continue;
@@ -1343,7 +1343,7 @@ impl KernelResolver {
         let Some(function) = self.rust_declaration_node(
             target,
             &tree,
-            text,
+            &source,
             &["function_item", "function_signature_item"],
         ) else {
             return Ok(None);
@@ -1473,7 +1473,7 @@ impl KernelResolver {
                     continue;
                 };
                 if let Some(item) =
-                    self.rust_declaration_node(&decl, &tree, source.text(), &["trait_item"])
+                    self.rust_declaration_node(&decl, &tree, &source, &["trait_item"])
                 {
                     if let Some(bounds) = item.child_by_field_name("bounds") {
                         found.extend(self.rust_trait_methods(
@@ -1568,7 +1568,7 @@ impl KernelResolver {
                 let Some(function) = self.rust_declaration_node(
                     &method,
                     &tree,
-                    source.text(),
+                    &source,
                     &["function_item", "function_signature_item"],
                 ) else {
                     continue;
@@ -1605,7 +1605,7 @@ impl KernelResolver {
             let Some(function) = self.rust_declaration_node(
                 &method,
                 &tree,
-                source.text(),
+                &source,
                 &["function_item", "function_signature_item"],
             ) else {
                 continue;
@@ -1808,7 +1808,7 @@ impl KernelResolver {
                 let Some((s, t)) = self.rust_tree_for(&alias.file_path) else {
                     continue;
                 };
-                if let Some(item) = self.rust_declaration_node(&alias, &t, s.text(), &["type_item"])
+                if let Some(item) = self.rust_declaration_node(&alias, &t, &s, &["type_item"])
                 {
                     if let Some(ty) = item.child_by_field_name("type") {
                         let (target, args_alias, _) = type_head(rust_text(ty, s.text()));
@@ -1835,7 +1835,7 @@ impl KernelResolver {
             if decl.kind == "type_alias" {
                 if let Some((s, t)) = self.rust_tree_for(&decl.file_path) {
                     if let Some(alias) =
-                        self.rust_declaration_node(decl, &t, s.text(), &["type_item"])
+                        self.rust_declaration_node(decl, &t, &s, &["type_item"])
                     {
                         if let Some(target) = alias.child_by_field_name("type") {
                             return self.rust_method_on(
@@ -1907,7 +1907,7 @@ impl KernelResolver {
     pub(super) fn rust_impl_start(&mut self, file: &str, line: i64, col: i64) -> Option<usize> {
         let (s, t) = self.rust_tree_for(file)?;
         rust_ancestor(
-            rust_at(&t, s.text(), line, col),
+            rust_at(&t, &s, line, col),
             &["impl_item", "trait_item"],
         )
         .map(|n| n.start_byte())
@@ -1918,7 +1918,7 @@ impl KernelResolver {
             return Ok(None);
         };
         let text = source.text();
-        let argument = rust_named_call(rust_at(&tree, text, r.line, r.column), text, &r.reference_name)
+        let argument = rust_named_call(rust_at(&tree, &source, r.line, r.column), text, &r.reference_name)
             .and_then(|call| call.child_by_field_name("arguments"))
             .and_then(|a| rust_children(a).first().copied());
         match argument {
@@ -1938,7 +1938,7 @@ impl KernelResolver {
         let Some((s, t)) = self.rust_tree_for(&r.file_path) else {
             return Ok(false);
         };
-        let at = rust_at(&t, s.text(), r.line, r.column).start_byte();
+        let at = rust_at(&t, &s, r.line, r.column).start_byte();
         for (local, path, m) in self.rust_visible_uses(&r.file_path, at) {
             if local == name {
                 return Ok(true);
@@ -1985,7 +1985,7 @@ impl KernelResolver {
         if r.reference_name.starts_with("Self::") || r.reference_name.contains("Self::") {
             return Ok(None);
         }
-        let at = rust_at(&tree, text, r.line, r.column);
+        let at = rust_at(&tree, &source, r.line, r.column);
         let (call, mut function) = if let Some(path) = rust_path_value_at(at, text, &r.reference_name) {
             (path, path)
         } else {
@@ -2217,7 +2217,7 @@ impl KernelResolver {
         let Some(node) = self.rust_declaration_node(
             decl,
             &tree,
-            text,
+            &source,
             &["struct_item", "enum_item", "union_item"],
         ) else {
             return Ok(Vec::new());
@@ -2252,7 +2252,7 @@ impl KernelResolver {
         let Some((source, tree)) = self.rust_tree_for(&m.file_path) else {
             return false;
         };
-        self.rust_declaration_node(m, &tree, source.text(), &["function_item"])
+        self.rust_declaration_node(m, &tree, &source, &["function_item"])
             .is_some()
     }
 

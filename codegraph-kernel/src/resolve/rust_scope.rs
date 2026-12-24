@@ -485,7 +485,7 @@ impl KernelResolver {
     /// The binding a bare ref means, read at its call site.
     pub(super) fn rust_binding_at(&mut self, r: &ResolveRefIn) -> Option<RustBound> {
         let (source, tree) = self.rust_tree_for(&r.file_path)?;
-        let at = rust_at(&tree, source.text(), r.line, r.column);
+        let at = rust_at(&tree, &source, r.line, r.column);
         self.rust_binding_at_offset(&r.file_path, at.start_byte(), &r.reference_name)
     }
 }
@@ -630,7 +630,7 @@ impl KernelResolver {
         name: &str,
     ) -> Option<RustBound> {
         let (source, tree) = self.rust_tree_for(file)?;
-        let offset = rust_at(&tree, source.text(), line, col).start_byte();
+        let offset = rust_at(&tree, &source, line, col).start_byte();
         self.rust_binding_at_offset(file, offset, name)
     }
 

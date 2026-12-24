@@ -398,6 +398,13 @@ enum McShape {
 // Tiny LRU for file contents (queries.fileCache equivalent).
 // ---------------------------------------------------------------------------
 
+type TextRange = (usize, usize);
+/// A node of a file's tree, whichever parse it came from: its kind, start and end.
+type NodeSpan = (u16, usize, usize);
+fn node_span(node: tree_sitter::Node<'_>) -> NodeSpan {
+    (node.kind_id(), node.start_byte(), node.end_byte())
+}
+
 /// A cached source file: its lines (what the TS fileCache holds), plus
 /// whole-file derivations computed on first use instead of once per ref.
 pub(super) struct SourceFile {
@@ -417,6 +424,15 @@ pub(super) struct SourceFile {
     dart_tokens: OnceCell<Vec<dart_libraries::DartToken>>,
     /// The names a JS file hangs on the global object, `window.btoa = …`.
     js_global_assignments: OnceCell<HashSet<String>>,
+    /// The `using`s of a C# scope.
+    csharp_directives: RefCell<HashMap<NodeSpan, Rc<language_type_scope::CsharpDirectives>>>,
+    /// By name and scope, `scala_closed_binder`'s answer, and by name and node, the
+    /// first text in it that binds the name.
+    scala_closed_binders: RefCell<HashMap<(String, NodeSpan), Option<i64>>>,
+    scala_binders: RefCell<HashMap<(String, NodeSpan), Option<TextRange>>>,
+    /// The `use`s written straight inside a Rust node, and where its `let`s start.
+    rust_node_uses: RefCell<HashMap<NodeSpan, Rc<rust_modules::rust_paths::NodeUses>>>,
+    rust_node_lets: RefCell<HashMap<NodeSpan, Rc<[usize]>>>,
     /// `lines_containing` memo, by needle.
     needle_lines: RefCell<HashMap<String, Rc<[u32]>>>,
 }
@@ -439,6 +455,11 @@ impl SourceFile {
             cpp_field_tree: OnceCell::new(),
             dart_tokens: OnceCell::new(),
             js_global_assignments: OnceCell::new(),
+            csharp_directives: RefCell::default(),
+            scala_closed_binders: RefCell::default(),
+            scala_binders: RefCell::default(),
+            rust_node_uses: RefCell::default(),
+            rust_node_lets: RefCell::default(),
             needle_lines: RefCell::new(HashMap::new()),
         }
     }

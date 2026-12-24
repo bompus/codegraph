@@ -188,11 +188,12 @@ impl KernelResolver {
         let Some(tree) = self.parsed_tree(&source, r) else {
             return Ok(None);
         };
-        let mut at = super::iteration::descendant_for_position(
+        let call = super::iteration::descendant_for_position(
             tree.root_node(),
             source.text(),
             ((r.line - 1).max(0) as usize, r.column.max(0) as usize),
         );
+        let mut at = call;
         let mut scopes = Vec::new();
         loop {
             if matches!(
@@ -214,35 +215,15 @@ impl KernelResolver {
         let binder = Self::cached_regex(&format!(
             r"(?:[(,\[]\s*(?:implicit\s+|using\s+)?{name}\s*:)|(?:\b(?:val|var|def|lazy\s+val)\s+{name}\b)|(?:^|[^\w$.]){name}\s*(?:=>|<-)|\(\s*{name}\s*(?:,[^)]*)?\)\s*=>"
         ))?;
+        // Nothing past the call can shadow it.
+        let call_end = call.end_byte();
         for scope in scopes {
-            let mut snippets = String::new();
-            // Exclude sibling blocks: their binders cannot shadow this call.
-            for child in super::iteration::named_children(scope) {
-                if child.start_position().row as i64 + 1 > r.line {
-                    break;
-                }
-                if child.end_position().row as i64 + 1 < r.line
-                    && matches!(
-                        child.kind(),
-                        "block" | "function_definition" | "lambda_expression" | "call_expression"
-                    )
-                {
-                    continue;
-                }
-                let end = child.end_byte().min(
-                    super::iteration::descendant_for_position(
-                        tree.root_node(),
-                        source.text(),
-                        ((r.line - 1).max(0) as usize, r.column.max(0) as usize),
-                    )
-                    .end_byte(),
-                );
-                if child.start_byte() < end {
-                    snippets.push_str(&source.text()[child.start_byte()..end]);
-                    snippets.push('\n');
-                }
-            }
-            if binder.is_match(&snippets) {
+            let bound = scala_closed_binder(&source, scope, &r.reference_name, &binder)
+                .is_some_and(|row| row + 1 < r.line)
+                || super::iteration::children_on_row(scope, (r.line - 1).max(0) as usize)
+                    .into_iter()
+                    .any(|child| scala_binds_before(&source, child, call_end, &r.reference_name, &binder));
+            if bound {
                 return Ok(Some((
                     scope.start_position().row as i64 + 1,
                     scope.end_position().row as i64 + 1,
@@ -261,4 +242,56 @@ fn scala_supers(clause: &str) -> Vec<String> {
                 .map(|m| m[1].to_string())
         })
         .collect()
+}
+
+/// The row on which the first of a scope's finished children that binds `name`
+/// ends. Sibling blocks aren't asked: their binders cannot shadow a later call.
+fn scala_closed_binder(source: &SourceFile, scope: tree_sitter::Node<'_>, name: &str, binder: &Regex) -> Option<i64> {
+    let key = (name.to_string(), node_span(scope));
+    if let Some(&row) = source.scala_closed_binders.borrow().get(&key) {
+        return row;
+    }
+    let lines = source.lines_containing(name);
+    let (first, last) = (scope.start_position().row, scope.end_position().row);
+    let from = lines.partition_point(|&line| (line as usize) < first);
+    let mut row = None;
+    let mut next = 0;
+    'lines: for &line in lines[from..].iter().take_while(|&&line| line as usize <= last) {
+        for child in super::iteration::children_on_row(scope, line as usize) {
+            // (A child of many lines is read once.)
+            if child.start_byte() < next {
+                continue;
+            }
+            next = child.end_byte();
+            if !matches!(child.kind(), "block" | "function_definition" | "lambda_expression" | "call_expression")
+                && binder.is_match(&source.text()[child.byte_range()])
+            {
+                row = Some(child.end_position().row as i64 + 1);
+                break 'lines;
+            }
+        }
+    }
+    source.scala_closed_binders.borrow_mut().insert(key, row);
+    row
+}
+
+/// Whether `node` binds `name` before `end`. Where its first binder stands is kept.
+fn scala_binds_before(source: &SourceFile, node: tree_sitter::Node<'_>, end: usize, name: &str, binder: &Regex) -> bool {
+    let (start, end) = (node.start_byte(), end.min(node.end_byte()));
+    if start >= end {
+        return false;
+    }
+    let key = (name.to_string(), node_span(node));
+    let known = source.scala_binders.borrow().get(&key).copied();
+    let first = known.unwrap_or_else(|| {
+        let first = binder.find(&source.text()[start..node.end_byte()]).map(|m| (start + m.start(), start + m.end()));
+        source.scala_binders.borrow_mut().insert(key, first);
+        first
+    });
+    match first {
+        Some((_, stop)) if stop <= end => true,
+        // Cut in the middle of the binder: what is left of it may still be one.
+        Some((begin, _)) if begin < end => binder.is_match(&source.text()[start..end]),
+        _ => false,
+    }
 }

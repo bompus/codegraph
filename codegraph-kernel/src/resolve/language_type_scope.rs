@@ -304,7 +304,9 @@ impl KernelResolver {
     }
 
     /// Directives at each enclosing namespace body, innermost first, then the file scope.
-    fn csharp_directive_scopes(&mut self, r: &ResolveRefIn) -> Option<Vec<Vec<String>>> {
+    /// The `using`s in force at a reference, innermost scope first. A scope's are
+    /// read once: a file has as many references as it has lines to read them from.
+    fn csharp_directive_scopes(&mut self, r: &ResolveRefIn) -> Option<CsharpUsings> {
         let source = self.read_file(&r.file_path)?;
         let tree = self.parsed_tree(&source, r)?;
         let mut node = super::iteration::descendant_for_position(
@@ -318,53 +320,28 @@ impl KernelResolver {
                 node.kind(),
                 "declaration_list" | "compilation_unit" | "file_scoped_namespace_declaration"
             ) {
-                scopes.push(
-                    super::iteration::named_children(node)
-                        .into_iter()
-                        .filter(|n| n.kind() == "using_directive")
-                        .map(|directive| {
-                            source.text()[directive.start_byte()..directive.end_byte()].to_string()
-                        })
-                        .collect(),
-                );
+                let known = source.csharp_directives.borrow().get(&node_span(node)).cloned();
+                scopes.push(known.unwrap_or_else(|| {
+                    let read = Rc::new(CsharpDirectives::of(node, source.text()));
+                    source.csharp_directives.borrow_mut().insert(node_span(node), read.clone());
+                    read
+                }));
             }
             let Some(parent) = node.parent() else { break };
             node = parent;
         }
-        Some(scopes)
+        Some(CsharpUsings(scopes))
     }
 
-    pub(super) fn csharp_namespace_usings_at(&mut self, r: &ResolveRefIn) -> HashSet<String> {
-        let mut namespaces = HashSet::new();
-        for scope in self.csharp_directive_scopes(r).unwrap_or_default() {
-            for text in scope {
-                if let Some(imported) =
-                    re!(r"^\s*(?:global\s+)?using\s+(?:global::)?([\w.]+)\s*;").captures(&text)
-                {
-                    namespaces.insert(imported[1].to_string());
-                }
-            }
-        }
-        namespaces
+    pub(super) fn csharp_namespace_usings_at(&mut self, r: &ResolveRefIn) -> CsharpUsings {
+        self.csharp_directive_scopes(r).unwrap_or_default()
     }
 
     /// Using aliases belong to their enclosing namespace body, then the file scope.
     pub(super) fn csharp_alias_at(&mut self, name: &str, r: &ResolveRefIn) -> Option<String> {
-        for scope in self.csharp_directive_scopes(r)? {
-            let mut targets = HashSet::new();
-            for text in scope {
-                if let Some(alias) = re!(r"^\s*(?:global\s+)?using\s+([A-Za-z_]\w*)\s*=\s*(?:global::)?([\w.]+)\s*(?:<[^;>]*>)?\s*;").captures(&text) {
-                    if &alias[1] == name { targets.insert(alias[2].to_string()); }
-                }
-            }
-            if targets.len() == 1 {
-                return targets.into_iter().next();
-            }
-            if !targets.is_empty() {
-                return None;
-            }
-        }
-        None
+        let scopes = self.csharp_directive_scopes(r)?;
+        let targets = scopes.0.iter().find_map(|scope| scope.aliases.get(name))?;
+        if targets.len() == 1 { targets.iter().next().cloned() } else { None }
     }
 
     pub(super) fn csharp_alias_type_target(&mut self, r: &ResolveRefIn) -> Res<Option<KCand>> {
@@ -978,5 +955,42 @@ impl KernelResolver {
             node = parent;
         }
         None
+    }
+}
+
+/// The `using`s one C# scope is headed by: the namespaces it opens, and each
+/// alias with what it is declared as.
+#[derive(Default)]
+pub(super) struct CsharpDirectives {
+    namespaces: HashSet<String>,
+    aliases: HashMap<String, HashSet<String>>,
+}
+
+impl CsharpDirectives {
+    fn of(scope: tree_sitter::Node<'_>, text: &str) -> Self {
+        let mut read = Self::default();
+        for directive in super::iteration::named_children(scope) {
+            if directive.kind() != "using_directive" {
+                continue;
+            }
+            let text = &text[directive.byte_range()];
+            if let Some(imported) = re!(r"^\s*(?:global\s+)?using\s+(?:global::)?([\w.]+)\s*;").captures(text) {
+                read.namespaces.insert(imported[1].to_string());
+            }
+            if let Some(alias) = re!(r"^\s*(?:global\s+)?using\s+([A-Za-z_]\w*)\s*=\s*(?:global::)?([\w.]+)\s*(?:<[^;>]*>)?\s*;").captures(text) {
+                read.aliases.entry(alias[1].to_string()).or_default().insert(alias[2].to_string());
+            }
+        }
+        read
+    }
+}
+
+/// The `using`s of the scopes around a place, innermost first.
+#[derive(Default)]
+pub(super) struct CsharpUsings(Vec<Rc<CsharpDirectives>>);
+
+impl CsharpUsings {
+    pub(super) fn contains(&self, namespace: &str) -> bool {
+        self.0.iter().any(|scope| scope.namespaces.contains(namespace))
     }
 }
