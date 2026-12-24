@@ -1515,7 +1515,10 @@ impl KernelResolver {
                 if r.reference_kind == "calls"
                     && (target.kind == "function" || target.kind == "method")
                 {
-                    return Ok(None);
+                    // `fn.call(…)` and `fn.apply(…)` run it, and `fn.bind(…)` hands it on.
+                    let runs = matches!(&r.reference_name[imp.local_name.len() + 1..], "call" | "apply" | "bind");
+                    let runs = runs && target.kind == "function" && is_js_family(&r.language);
+                    return Ok(runs.then_some(KCand { node: target, confidence: 0.9, resolved_by: "import" }));
                 }
             }
             return Ok(Some(KCand {
