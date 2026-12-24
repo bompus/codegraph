@@ -15,7 +15,8 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import CodeGraph from '../src/index';
-import { extractFromSource } from '../src/extraction';
+import { tryKernelExtract } from '../src/extraction/kernel';
+import { TreeSitterExtractor } from '../src/extraction/tree-sitter';
 
 /** The issue's module, plus decoys: `Router` sorts first, so the name alone found its methods. */
 const FILES: Record<string, string> = {
@@ -138,7 +139,10 @@ func (r *Route) Host(h string) *Route { return r }
 };
 
 describe('Go calls on a builtin call are recorded with the type it writes (#3237)', () => {
-  it('`new(T).M` and `make(T).M`; the bare name for any other builtin call', () => {
+  it.each([
+    ['native', (source: string) => tryKernelExtract('use.go', source, 'go')!],
+    ['generic', (source: string) => new TreeSitterExtractor('use.go', source, 'go').extract()],
+  ] as const)('`new(T).M` and `make(T).M`; the bare name for any other builtin call (%s walker)', (_walker, extract) => {
     const source = `package p
 
 func f(list List) {
@@ -150,7 +154,7 @@ func f(list List) {
 	new(*Route).Host("z")
 }
 `;
-    const refs = extractFromSource('use.go', source, 'go').unresolvedReferences
+    const refs = extract(source).unresolvedReferences
       .filter((r) => r.referenceKind === 'calls')
       .map((r) => `${r.referenceName} ${r.line}:${r.column}`)
       .sort();
