@@ -76,6 +76,7 @@ import { installFatalHandlers } from './fatal-handler';
 import { requireKernel } from '../extraction/kernel/loader';
 import { installCommandSupervision, watchParent } from './command-supervision';
 import { EXTRACTION_VERSION } from '../extraction/extraction-version';
+import type { CodeGraph } from '../codegraph';
 import { MAX_SOURCE_FILE_SIZE_BYTES } from '../file-limits';
 import { getTelemetry, TELEMETRY_DOCS, recordIndexEvent } from '../telemetry';
 // The one resolver for "which build is this?" — package version, plus the
@@ -492,7 +493,7 @@ type IndexResult = {
 /**
  * Print indexing results using clack log methods
  */
-function printIndexResult(clack: typeof import('@clack/prompts'), result: IndexResult, projectPath?: string): void {
+function printIndexResult(clack: typeof import('@clack/prompts'), result: IndexResult, cg: Pick<CodeGraph, 'getIndexHealth'>, projectPath?: string): void {
   const hasErrors = result.filesErrored > 0;
   const parseWarnings = result.errors.filter((e) => e.code === 'parse_error' && e.severity === 'warning');
 
@@ -516,11 +517,7 @@ function printIndexResult(clack: typeof import('@clack/prompts'), result: IndexR
   // Files over the size limit are stored without being parsed. That is on
   // purpose, and it used to be silent: "Indexed 1,678 files" with one of
   // them, 37,000 lines of hand-written source, holding no symbol at all.
-  const oversize = describeOversizeFiles(
-    result.errors
-      .filter((e) => e.code === 'size_exceeded' && e.filePath)
-      .map((e) => ({ path: e.filePath!, size: Number(/\((\d+) > \d+\)/.exec(e.message)?.[1] ?? 0) })),
-  );
+  const oversize = describeOversizeFiles(cg.getIndexHealth().oversize);
 
   if (result.filesIndexed > 0) {
     if (hasErrors) {
@@ -634,7 +631,7 @@ async function offerIndexIgnoredRepos(
   clack: typeof import('@clack/prompts'),
   projectPath: string,
   reindex: () => Promise<IndexResult>,
-  opts: { interactive: boolean },
+  opts: { interactive: boolean; cg: Pick<CodeGraph, 'getIndexHealth'> },
 ): Promise<IndexResult | undefined> {
   let repos: string[];
   let patterns: string[];
@@ -692,7 +689,7 @@ async function offerIndexIgnoredRepos(
   clack.log.success(`Added ${formatNumber(added)} ${added === 1 ? 'entry' : 'entries'} to ${PROJECT_CONFIG_FILENAME} ${getGlyphs().dash} re-indexing…`);
 
   const result = await reindex();
-  printIndexResult(clack, result, projectPath);
+  printIndexResult(clack, result, opts.cg, projectPath);
   return result;
 }
 
@@ -959,7 +956,7 @@ async function runInit(
       }
     };
     const result = await runIndex();
-    printIndexResult(clack, result, projectPath);
+    printIndexResult(clack, result, cg, projectPath);
     await recordIndexTelemetry(cg, result);
 
     // An empty graph at a git super-repo usually means `.gitignore` excludes
@@ -968,7 +965,7 @@ async function runInit(
     // Under --yes the offer prints its one-line opt-in snippet instead of
     // prompting (same as a non-TTY run).
     if (result.nodesCreated === 0) {
-      await offerIndexIgnoredRepos(clack, projectPath, runIndex, { interactive: !options.yes });
+      await offerIndexIgnoredRepos(clack, projectPath, runIndex, { interactive: !options.yes, cg });
     }
 
     try {
@@ -1162,14 +1159,14 @@ program
 
             const result = await renderIndex();
 
-            printIndexResult(clack, result, projectPath);
+            printIndexResult(clack, result, cg, projectPath);
             await recordIndexTelemetry(cg, result);
 
             // Empty graph at a git super-repo → likely `.gitignore`d child repos;
             // name them and offer to opt in instead of a silent 0-node result (#1156).
             let finalResult = result;
             if (result.nodesCreated === 0) {
-              finalResult = (await offerIndexIgnoredRepos(clack, projectPath, renderIndex, { interactive: true })) ?? result;
+              finalResult = (await offerIndexIgnoredRepos(clack, projectPath, renderIndex, { interactive: true, cg })) ?? result;
             }
 
             if (!finalResult.success) {

@@ -60,7 +60,7 @@ import { logWarn } from './errors';
 import type { FileWatcher, WatchOptions, PendingFile } from './sync';
 import { EXTRACTION_VERSION } from './extraction/extraction-version';
 import { isGeneratedFile } from './extraction/generated-detection';
-import { hasGrammarLoadFailure, isFileLevelOnlyLanguage, yieldsSymbols } from './extraction/grammars';
+import { hasGrammarLoadFailure, isFileLevelOnlyLanguage, isLeftOutForSize, yieldsSymbols } from './extraction/grammars';
 import { refreshNearDuplicates, type NearDupSigner } from './graph/near-duplicates';
 import { getCodeGraphDir } from './directory';
 import { deriveProjectNameTokens } from './search/query-utils';
@@ -3361,7 +3361,7 @@ export class CodeGraph {
         // Every parse stores at least the file node, so zero nodes means a
         // wiped row (#1541) or a recorded failure — except file-level-only
         // languages and files over the size limit, which are empty on purpose.
-        if (errors.some((e) => e.code === 'size_exceeded')) {
+        if (isLeftOutForSize(file)) {
           oversize.push({ path: file.path, size: file.size });
           continue;
         }

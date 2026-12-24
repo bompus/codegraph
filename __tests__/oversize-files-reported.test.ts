@@ -132,12 +132,15 @@ describe('files left out of the graph for their size are said to be', () => {
     expect(`${beside.stdout}\n${beside.stderr}`).not.toContain('No supported source files found');
   });
 
-  it('names a file of a language without symbols too, in sync and status', () => {
-    write({ 'src/small.ts': SMALL });
-    expect(cli('init', dir).code).toBe(0);
-    write({ 'app.yaml': `a: ${'x'.repeat(MAX_SOURCE_FILE_SIZE_BYTES)}\n` });
-    expect(cli('sync', dir).stdout).toContain('app.yaml (1.0 MB)');
-    expect(JSON.parse(cli('status', dir, '--json').stdout).index.filesOverSizeLimit).toBe(1);
+  it('says nothing of a file whose language has no symbols to miss', async () => {
+    // A lock file over the limit would otherwise warn on every run.
+    write({ 'src/small.ts': SMALL, 'app.yaml': `a: ${'x'.repeat(1_500_000)}\n` });
+    for (const args of [['init', dir], ['index', dir], ['sync', dir], ['status', dir]]) {
+      const { code, stdout, stderr } = cli(...args);
+      expect(code, args[0]).toBe(0);
+      expect(`${stdout}\n${stderr}`, args[0]).not.toContain('size limit');
+    }
+    expect(JSON.parse(cli('status', dir, '--json').stdout).index.filesOverSizeLimit).toBe(0);
   });
 
   it('init in a worktree that starts from its sibling\'s index says so', () => {
