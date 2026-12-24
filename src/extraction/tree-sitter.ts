@@ -4,6 +4,7 @@
  * Handles parsing source code and extracting structural information.
  */
 
+import { withoutLongRuns } from '../file-limits';
 import type { TreeNode as SyntaxNode, ParsedTree as Tree } from './parse-tree';
 import * as path from 'path';
 import {
@@ -10607,7 +10608,9 @@ function isMarkdownPathStringNode(nodeType: string): boolean {
   return MARKDOWN_PATH_STRING_NODE_TYPES.has(nodeType);
 }
 
-function extractMarkdownPathCandidates(text: string): Array<{ referenceName: string; column: number }> {
+function extractMarkdownPathCandidates(literal: string): Array<{ referenceName: string; column: number }> {
+  // An embedded asset's text names no file, and the pattern would start a path at each of its characters.
+  const text = withoutLongRuns(literal);
   const candidates: Array<{ referenceName: string; column: number }> = [];
   const pattern = /((?:\.{1,2}[\\/]+|[A-Za-z0-9_.@-]+[\\/]+|[\\/]+)?(?:[A-Za-z0-9_.@-]+[\\/]+)*[A-Za-z0-9_.@-]+\.(?:mdx|markdown|md)(?:\?[^'"`\s)>,;]*)?(?:#[^'"`\s)>,;]*)?)/gi;
   let match: RegExpExecArray | null;

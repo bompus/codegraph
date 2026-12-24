@@ -154,6 +154,10 @@ fn normalize(reference_name: &str, file_path: &str) -> Option<String> {
 /// (normalized name, UTF-16 offset of the match within `text`). The offset is
 /// added to the literal's own column, mirroring the generic extractor.
 pub fn markdown_path_refs(text: &str, file_path: &str) -> Vec<(String, usize)> {
+    // As the generic extractor reads it: a run too long to be a path is blanked, at its length.
+    let mut read = text.as_bytes().to_vec();
+    crate::textutil::blank_long_runs(&mut read);
+    let Ok(text) = std::str::from_utf8(&read) else { return Vec::new() };
     let mut refs = Vec::new();
     for m in candidate_re().find_iter(text) {
         // A `scheme://host/x.md` URL is not a repo path. The generic extractor looks

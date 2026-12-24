@@ -88,9 +88,11 @@ describe('named definitions', () => {
     const dir = mkdtempSync(join(tmpdir(), 'named-definitions-'));
     try {
       writeFileSync(join(dir, 'a.ts'), 'export class Store { open() {} }\nexport class Door { open() {} }\n');
+      writeFileSync(join(dir, 'helpers.py'), 'def slugify(s):\n    return s\n');
       (await CodeGraph.init(dir, { index: true })).close();
-      expect(namedDefinitions(join(dir, '.codegraph', 'codegraph.db'), ['Store.open', 'open', 'Window.open']))
-        .toEqual([[{ name: 'open', file: 'a.ts', line: 1 }], [], []]);
+      const store = { name: 'open', file: 'a.ts', line: 1 };
+      expect(namedDefinitions(join(dir, '.codegraph', 'codegraph.db'), ['Store.open', 'open', 'Window.open', 'Store.open Door.open', 'helpers.slugify', 'other.slugify']))
+        .toEqual([[store], [], [], [store, { ...store, line: 2 }], [{ name: 'slugify', file: 'helpers.py', line: 1 }], []]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

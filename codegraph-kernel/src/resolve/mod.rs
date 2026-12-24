@@ -415,6 +415,8 @@ pub(super) struct SourceFile {
     python_field_file: OnceCell<bound::PyFile>,
     cpp_field_tree: OnceCell<Option<Rc<tree_sitter::Tree>>>,
     dart_tokens: OnceCell<Vec<dart_libraries::DartToken>>,
+    /// The names a JS file hangs on the global object, `window.btoa = …`.
+    js_global_assignments: OnceCell<HashSet<String>>,
     /// `lines_containing` memo, by needle.
     needle_lines: RefCell<HashMap<String, Rc<[u32]>>>,
 }
@@ -436,6 +438,7 @@ impl SourceFile {
             python_field_file: OnceCell::new(),
             cpp_field_tree: OnceCell::new(),
             dart_tokens: OnceCell::new(),
+            js_global_assignments: OnceCell::new(),
             needle_lines: RefCell::new(HashMap::new()),
         }
     }
@@ -627,6 +630,7 @@ mod names;
 mod name_scope;
 mod language_type_scope;
 mod resolver_upstream;
+mod js_modules;
 mod js_scope_upstream;
 mod js_objects_upstream;
 mod js_object_facts_upstream;
