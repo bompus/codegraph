@@ -96,8 +96,8 @@ describe('an answer sized to the names', () => {
   const symbols = (query: string) => namedSymbols(query, (name) => INDEX.filter((n) => n.name === name));
   const only = (query: string) => asksOnlyForNamed(query, symbols(query));
 
-  it('is for a query of two or more names and nothing else', () => {
-    for (const query of ['getNodeById openStore', 'who calls getNodeById and openStore?', 'src/db.ts getNodeById FileStore.openStore']) expect(only(query), query).toBe(true);
+  it('is for a query of names and nothing else', () => {
+    for (const query of ['getNodeById', 'getNodeById openStore', 'who calls getNodeById and openStore?', 'src/db.ts getNodeById FileStore.openStore']) expect(only(query), query).toBe(true);
     // A topic beside the names; a plain word that is a symbol; a name the index does not have.
     for (const query of ['getNodeById openStore retries', 'getNodeById openStore timeout', 'getNodeById openStore missingName', 'getNodeById openStore 重试逻辑', 'getNodeById openStore кэш']) expect(only(query), query).toBe(false);
   });
