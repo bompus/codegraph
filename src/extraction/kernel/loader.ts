@@ -216,6 +216,8 @@ export interface KernelResolverConfig {
   goModules?: { modulePath: string; dir: string }[];
   /** The folder PHP's `$_SERVER['DOCUMENT_ROOT']` names, project-relative ('' for the root). */
   phpWebRoot?: string;
+  /** Without one: the root the project's includes agree on, for each folder that holds such an include. */
+  phpWebRoots?: { folder: string; root: string }[];
   cppIncludeDirs?: string[];
   nodeBuiltinSpecifiers: string[];
   frameworksActive: boolean;

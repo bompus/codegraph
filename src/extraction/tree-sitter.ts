@@ -18,6 +18,7 @@ import {
   UnresolvedReference,
 } from '../types';
 import { detectLanguage, isLanguageSupported, isFileLevelOnlyLanguage } from './grammars';
+import { objectLiteralOf, walkDataMembers } from './object-data-members';
 import { parseSourceTreeSync } from './parse-tree';
 import { parseTimeoutResult, timedOutBudgetMs } from './parse-timeout';
 import { KernelUnavailableError } from './kernel/loader';
@@ -3631,6 +3632,24 @@ export class TreeSitterExtractor {
     return this.ownsObjects;
   }
 
+  /** The documented data members of the literal a module-scope owner is initialized with (object-data-members.ts). */
+  private extractObjectDataMembers(value: SyntaxNode | null, ownerId: string): void {
+    const literal = objectLiteralOf(value);
+    if (!literal || !this.ownsObjectLiterals()) return;
+    this.nodeStack.push(ownerId);
+    walkDataMembers({
+      source: this.source,
+      isFunctionMember: (member) => this.ownedMemberFunction(member) !== null,
+      enterField: (name, member, extra) => {
+        const field = this.createNode('field', name, member, extra, false);
+        if (field) this.nodeStack.push(field.id);
+        return field !== null;
+      },
+      leave: () => { this.nodeStack.pop(); },
+    }, literal);
+    this.nodeStack.pop();
+  }
+
   /**
    * The function an owned literal's member becomes, named by its static key:
    * `load() {…}`, `load: () => {…}`, `load: function () {…}`, `load: function* () {…}`.
@@ -4372,6 +4391,7 @@ export class TreeSitterExtractor {
             // Extract type annotation references (e.g., const x: ITextModel = ...)
             if (varNode) {
               this.extractVariableTypeAnnotation(child, varNode.id);
+              this.extractObjectDataMembers(valueNode, varNode.id);
             }
 
             const ownedObject = this.ownedObjectValue(valueNode);
