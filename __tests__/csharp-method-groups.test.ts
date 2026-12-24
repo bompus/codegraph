@@ -246,6 +246,7 @@ const TWO_NAMES: Record<string, string> = {
     public class Worker { public static void Tick() { } public void Run() { } }
     public class Base { public void Run() { } }
 }
+public class Plain { public static void Tick() { } }
 namespace Lib.Core { public class Root { public void Run() { } } }
 namespace Third.Core { public class Root { public void Run() { } } }
 `,
@@ -258,6 +259,9 @@ namespace Mine.Code
     public class User
     {
         public void Path() { Task.Run(My.App.Worker.Tick); }
+        public void RootedPath() { Task.Run(global::My.App.Worker.Tick); }
+        public void RootedType() { Task.Run(global::Plain.Tick); }
+        public void RootedParameter(global::My.App.Worker worker) { Task.Run(worker.Run); }
         public void Alias() { Task.Run(W.Tick); }
         public void Parameter(My.App.Worker worker) { Task.Run(worker.Run); }
         public void AliasParameter(W worker) { Task.Run(worker.Run); }
@@ -286,6 +290,9 @@ describe('C# method groups on types of a namespace of two names', () => {
 
   it.each([
     ['Path', 'My.App::Worker::Tick'],
+    ['RootedPath', 'My.App::Worker::Tick'],
+    ['RootedType', 'Plain::Tick'],
+    ['RootedParameter', 'My.App::Worker::Run'],
     ['Alias', 'My.App::Worker::Tick'],
     ['Parameter', 'My.App::Worker::Run'],
     ['AliasParameter', 'My.App::Worker::Run'],

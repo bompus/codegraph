@@ -398,6 +398,10 @@ enum McShape {
 // Tiny LRU for file contents (queries.fileCache equivalent).
 // ---------------------------------------------------------------------------
 
+/// The nodes hidden from a reference: class expressions' members, mocks.
+type NodeView = (bool, bool);
+type LineTypeKey = (String, i64, bool, NodeView);
+
 /// A cached source file: its lines (what the TS fileCache holds), plus
 /// whole-file derivations computed on first use instead of once per ref.
 pub(super) struct SourceFile {
@@ -415,6 +419,22 @@ pub(super) struct SourceFile {
     python_field_file: OnceCell<bound::PyFile>,
     cpp_field_tree: OnceCell<Option<Rc<tree_sitter::Tree>>>,
     dart_tokens: OnceCell<Vec<dart_libraries::DartToken>>,
+    /// On a script's long lines: the type `infer_local_receiver_type` finds, by
+    /// receiver, line and whether the name is kept as written, and what
+    /// `js_binding_says_nothing` says, by name, its binding's line and the call's.
+    /// Both also by which nodes the reference sees (`node_view`).
+    js_line_types: RefCell<HashMap<LineTypeKey, Option<String>>>,
+    /// By receiver and whether the name is kept as written: a run of the lines
+    /// that name it, as places in `lines_containing`, which say nothing of its type.
+    untyping_lines: RefCell<HashMap<(String, bool), (usize, usize)>>,
+    js_says_nothing: RefCell<HashMap<(String, i64, i64, NodeView), bool>>,
+    /// The object literals read from this text, by their extent.
+    literals: RefCell<object_literal::LiteralReads>,
+    /// UTF-16 units before each line, its line breaks counted.
+    line_units: OnceCell<Vec<i64>>,
+    js_braces: OnceCell<object_literal::BraceScopes>,
+    /// The names a JS file hangs on the global object, `window.btoa = …`.
+    js_global_assignments: OnceCell<HashSet<String>>,
     /// `lines_containing` memo, by needle.
     needle_lines: RefCell<HashMap<String, Rc<[u32]>>>,
 }
@@ -436,6 +456,13 @@ impl SourceFile {
             python_field_file: OnceCell::new(),
             cpp_field_tree: OnceCell::new(),
             dart_tokens: OnceCell::new(),
+            js_line_types: RefCell::new(HashMap::new()),
+            untyping_lines: RefCell::new(HashMap::new()),
+            js_says_nothing: RefCell::new(HashMap::new()),
+            literals: RefCell::new(HashMap::new()),
+            line_units: OnceCell::new(),
+            js_braces: OnceCell::new(),
+            js_global_assignments: OnceCell::new(),
             needle_lines: RefCell::new(HashMap::new()),
         }
     }
@@ -448,6 +475,18 @@ impl SourceFile {
     /// The 0-based line, or None past the file's end.
     pub(super) fn line(&self, i: usize) -> Option<&str> {
         self.lines.get(i).map(String::as_str)
+    }
+
+    /// The UTF-16 units before 0-based line `i`; the text's end past the last.
+    fn units_before_line(&self, i: usize) -> i64 {
+        let sums = self.line_units.get_or_init(|| {
+            let mut sums = vec![0i64];
+            for line in &self.lines {
+                sums.push(sums[sums.len() - 1] + utf16_len(line) as i64 + 1);
+            }
+            sums
+        });
+        sums.get(i).copied().unwrap_or(sums[sums.len() - 1])
     }
 
     fn dart_tokens(&self) -> &[dart_libraries::DartToken] {
@@ -536,6 +575,9 @@ impl std::ops::Deref for SourceFile {
 }
 
 /// A bounded map that evicts its oldest insertion first.
+/// A line longer than this is a minified script's, asked about by many calls.
+const LONG_LINE: usize = 4096;
+
 struct Lru<V> {
     map: HashMap<String, V>,
     order: VecDeque<String>,
@@ -627,6 +669,7 @@ mod names;
 mod name_scope;
 mod language_type_scope;
 mod resolver_upstream;
+mod js_modules;
 mod js_scope_upstream;
 mod js_objects_upstream;
 mod js_object_facts_upstream;
@@ -815,6 +858,8 @@ pub struct KernelResolver {
     vb: vbnet::VbMemo,
     pascal: pascal_scope::PasMemo,
     js_objects: js_objects_upstream::JsObjects,
+    /// enclosing_scope_start_line for each line of a file, by language and file.
+    scope_starts: Lru<Rc<Vec<i64>>>,
     dart_libraries: dart_libraries::DartLibraries,
     dart_locals: dart_local::DartLocals,
     dart_supers_memo: HashMap<String, Rc<Vec<String>>>,
@@ -992,6 +1037,7 @@ pub struct KernelResolver {
     /// overload instead of recursing (#2999).
     cpp_argument_choices_in_flight: HashSet<String>,
     rust_scope_memo: HashMap<String, Rc<rust_scope::RustScopeFacts>>,
+    rust_macro_scope_memo: HashMap<String, Option<Rc<rust_scope::RustScopeFacts>>>,
     /// factory_initializer memo: (file, binding line, root, binding node).
     factory_init_memo: HashMap<(String, i64, String, Option<String>), Rc<method_call::FactoryInit>>,
     /// C/C++ directive summaries and per-root macro timelines (#1838).
@@ -1193,6 +1239,7 @@ impl KernelResolver {
             vb: vbnet::VbMemo::default(),
             pascal: pascal_scope::PasMemo::default(),
             js_objects: Default::default(),
+            scope_starts: Lru::new(32),
             dart_libraries: Default::default(),
             dart_locals: Default::default(),
             dart_supers_memo: HashMap::new(),
@@ -1288,6 +1335,7 @@ impl KernelResolver {
             rust_ambiguous_module: false,
             cpp_argument_choices_in_flight: HashSet::new(),
             rust_scope_memo: HashMap::new(),
+            rust_macro_scope_memo: HashMap::new(),
             factory_init_memo: HashMap::new(),
             cpp_macros: cpp::MacroCache::default(),
             cpp_namespaces: cpp_namespace::NamespaceCache::default(),

@@ -1,3 +1,13 @@
+/// Compiles a scanner with `char` unsigned on every platform. Ruby's, Terraform's
+/// and Swift's keep a character or a count in a `char` and read it back: signed,
+/// as on x86 and Apple, `<<'é'` never closed, nor a Terraform heredoc named with
+/// over 127 characters or a Swift raw string of over 127 `#`, and the rest of the
+/// file was lost with it. The other scanners read alike either way (upstream #3645).
+fn unsigned_char(build: &mut cc::Build) {
+    let flag = if build.get_compiler().is_like_msvc() { "-J" } else { "-funsigned-char" };
+    build.flag(flag);
+}
+
 fn main() {
     #[cfg(feature = "addon")]
     napi_build::setup();
@@ -116,6 +126,9 @@ fn main() {
             b.std("c11"); // as its own build does
             b.flag_if_supported("-Wno-unused-value");
         }
+        if matches!(name, "ruby" | "terraform") {
+            unsigned_char(&mut b);
+        }
         b.flag_if_supported("-Wno-unused-parameter");
         b.flag_if_supported("-Wno-unused-but-set-variable");
         b.flag_if_supported("-Wno-trigraphs");
@@ -140,6 +153,7 @@ fn main() {
     // ~20 MB.
     let mut swift = cc::Build::new();
     swift.std("c11");
+    unsigned_char(&mut swift);
     swift.include("grammars/swift");
     swift.file("grammars/swift/parser.c");
     swift.file("grammars/swift/scanner.c");

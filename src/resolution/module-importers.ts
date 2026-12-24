@@ -408,6 +408,7 @@ const BARREL_LANGUAGES = new Set<Language>(['typescript', 'tsx', 'javascript', '
  */
 export function reopenReferencesThroughObjectMembers(
   queries: QueryBuilder,
+  reader: ImportReader,
   files: ReadonlyArray<{ path: string; language: Language }>,
   resolveNow: (ref: UnresolvedReference) => { targetNodeId: string } | null,
 ): number {
@@ -417,11 +418,23 @@ export function reopenReferencesThroughObjectMembers(
     for (const holder of queries.getNodesByFile(file.path)) {
       if (holder.kind !== 'constant' && holder.kind !== 'variable') continue;
       const names = new Map<string, Set<string>>();
+      const bind = (filePath: string, name: string): void => {
+        const set = names.get(filePath) ?? new Set<string>();
+        set.add(name);
+        names.set(filePath, set);
+      };
       for (const i of queries.getImportsInto(holder.id, holder.filePath)) {
         if (i.refName === null || !ESM_IMPORT_LANGUAGES.has(i.language)) continue;
-        const set = names.get(i.filePath) ?? new Set<string>();
-        set.add(i.refName);
-        names.set(i.filePath, set);
+        bind(i.filePath, i.refName);
+      }
+      // The object a module default-exports (#3393), `export default { … }`:
+      // a default import binds it, and its binding links the module's file.
+      if (holder.kind === 'constant' && holder.qualifiedName === 'default') {
+        for (const i of queries.getImportsInto(`file:${holder.filePath}`, holder.filePath)) {
+          if (i.refName === null || !ESM_IMPORT_LANGUAGES.has(i.language)) continue;
+          const name = i.refName;
+          if (reader.mappings(i.filePath, i.language).some((m) => m.isDefault && m.localName === name)) bind(i.filePath, name);
+        }
       }
       for (const [importer, bound] of names) {
         // A name means one thing in a file but where a local hides it, so what
