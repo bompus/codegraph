@@ -1172,16 +1172,12 @@ export class CodeGraph {
    * changed, or resolution read one the index had not recorded. `checked` is
    * what the sync compared with the index's, and so has acted on: it is stamped
    * as it was then, so that an edit made since is a change to the next sync.
-   * `scripts`: those this sync resolved without looking for the folder manifests
-   * the index doesn't know, as a scoped one does.
    */
-  private stampModuleConfigSnapshotIfMoved(checked: ModuleConfigSnapshot, scripts: readonly string[]): void {
+  private stampModuleConfigSnapshotIfMoved(checked: ModuleConfigSnapshot): void {
     try {
       const stored = this.queries.getMetadata(MODULE_CONFIG_METADATA_KEY);
       const known = { ...resolution().parseModuleConfigSnapshot(stored), ...checked };
-      let snapshot = { ...this.resolver.getModuleConfigSnapshot(JSON.stringify(known)), ...checked };
-      if (scripts.length > 0) snapshot = this.resolver.withPartlyFollowedManifests(snapshot, scripts);
-      const now = JSON.stringify(snapshot);
+      const now = JSON.stringify({ ...this.resolver.getModuleConfigSnapshot(JSON.stringify(known)), ...checked });
       if (now !== stored) this.queries.setMetadata(MODULE_CONFIG_METADATA_KEY, now);
     } catch { /* metadata is advisory */ }
   }
@@ -1875,11 +1871,19 @@ export class CodeGraph {
             if (changed.length > 0) {
               this.resolver.resetModuleConfig();
               let reopened = 0;
-              for (const language of resolution().moduleConfigLanguages(changed)) reopened += this.orchestrator.resurrectResolutionEdgesForLanguage(language);
+              const languages = resolution().moduleConfigLanguages(changed);
+              for (const language of languages) reopened += this.orchestrator.resurrectResolutionEdgesForLanguage(language);
               this.queries.setSynthesisPending(true);
               if (process.env.CODEGRAPH_SYNTH_TIMINGS) {
                 console.error(`[phase-timing] sync-module-config: ${Date.now() - tConfig}ms (${changed.join(', ')} changed, ${reopened} refs re-opened)`);
               }
+              // Every script is resolved again below, by every folder's manifest as it is now.
+              if (!fullReconcile && languages.has('typescript')) checkedConfigs = this.resolver.getModuleConfigSnapshot(JSON.stringify(snapshot), false, true);
+            } else if (!fullReconcile) {
+              // The manifests the synced scripts met, read here and not when the
+              // sync ends: one edited in between is a change to the next sync.
+              const scripts = (result.changedFilePaths ?? []).filter(resolution().isModuleScript);
+              if (scripts.length > 0) checkedConfigs = this.resolver.withPartlyFollowedManifests(snapshot, scripts);
             }
           } finally {
             this.resolver.closeKernel();
@@ -2141,7 +2145,7 @@ export class CodeGraph {
         if (fullReconcile && result.filesChecked > 0) this.pendingFullReconcile = false;
         // The config files this sync's resolution read join the snapshot, and
         // a changed one is recorded as it is now (#2977).
-        this.stampModuleConfigSnapshotIfMoved(checkedConfigs, fullReconcile ? [] : (result.changedFilePaths ?? []).filter(resolution().isModuleScript));
+        this.stampModuleConfigSnapshotIfMoved(checkedConfigs);
         result.durationMs = Date.now() - startedAt;
         return result;
       } finally {

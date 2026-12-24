@@ -298,6 +298,38 @@ describe('a sync follows a module-config change (#2977)', () => {
     expect(new Set(reached())).toEqual(new Set(['lib/index.js']));
   }, 120_000);
 
+  it('and one met by the importers a changed config re-opened, not by the file the sync was for', async () => {
+    const { root, graph } = await scopedOnly();
+    write(root, { ...MAIN_B, 'tsconfig.json': JSON.stringify({ compilerOptions: { baseUrl: '.', paths: { '@x/*': ['x/*'] } } }), 'note.js': 'function note () {}\n' });
+    await graph.sync({ paths: ['note.js'] });
+    expect(callTargets(graph, 'stay')).toEqual(['lib/b.js::b']);
+    write(root, { 'lib/package.json': JSON.stringify({ main: 'index.js' }), 'note.js': 'function note () { return 1 }\n' });
+    await graph.sync({ paths: ['note.js'] });
+    expect(callTargets(graph, 'go')).toEqual(['lib/index.js::a']);
+    expect(callTargets(graph, 'stay')).toEqual(['lib/index.js::a']);
+  }, 120_000);
+
+  it('and one edited while the sync that met it still runs', async () => {
+    const { root, graph, touch } = await scopedOnly();
+    write(root, MAIN_B);
+    const real = ReferenceResolver.prototype.getModuleConfigSnapshot;
+    let reads = 0;
+    const read = vi.spyOn(ReferenceResolver.prototype, 'getModuleConfigSnapshot').mockImplementation(function (this: ReferenceResolver, ...args) {
+      if (++reads === 2) write(root, { 'lib/package.json': JSON.stringify({ main: 'index.js' }) });
+      return real.apply(this, args);
+    });
+    try {
+      await touch(1);
+    } finally {
+      read.mockRestore();
+    }
+    expect(reads).toBe(2);
+    expect(callTargets(graph, 'go')).toEqual(['lib/b.js::b']);
+    write(root, { 'note.js': 'function note () {}\n' });
+    await graph.sync({ paths: ['note.js'] });
+    expect(callTargets(graph, 'go')).toEqual(['lib/index.js::a']);
+  }, 120_000);
+
   it('a full sync still re-opens the importers no scoped sync has read since', async () => {
     const { root, graph, touch } = await scopedOnly();
     write(root, MAIN_B);
