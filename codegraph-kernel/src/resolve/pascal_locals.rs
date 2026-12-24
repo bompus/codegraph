@@ -149,44 +149,13 @@ fn read_locals(code: &[String], from: i64, routine: bool) -> HashMap<String, Vec
 }
 
 impl KernelResolver {
-    /// The lines where a file's routines start and end, and whether each starts
-    /// one: not a nested routine's, which can stand at the margin like the
-    /// routine around it.
-    fn pascal_outer_headers(&mut self, file_path: &str) -> Res<Rc<Vec<(i64, bool)>>> {
-        if let Some(hit) = self.pascal.outer_headers.get(file_path) {
-            return Ok(hit.clone());
-        }
-        let mut nested = Vec::new();
-        for n in self.nodes_in_file(file_path)?.iter().filter(|n| pascal_is_routine(n)) {
-            if self.pascal_is_nested_routine(n)? {
-                nested.push((n.start_line, n.end_line));
-            }
-        }
-        nested.sort_unstable();
-        // (Nested ones may hold others: by start, the furthest end so far decides.)
-        let (mut next, mut until) = (0, 0);
-        let mut outer = Vec::new();
-        for h in self.pascal_header_classes(file_path)?.iter() {
-            while nested.get(next).is_some_and(|(start, _)| *start <= h.line) {
-                until = until.max(nested[next].1);
-                next += 1;
-            }
-            if h.line > until {
-                outer.push((h.line, h.routine));
-            }
-        }
-        let outer = Rc::new(outer);
-        self.pascal.outer_headers.insert(file_path.to_string(), outer.clone());
-        Ok(outer)
-    }
-
     /// The type, as written, of the parameter or local around the call
     /// that a name means at a reference: the nearest one above whose scope
     /// holds it. Empty for one written without a type.
     pub(super) fn pascal_local_type_text(&mut self, lower: &str, r: &ResolveRefIn) -> Res<Option<String>> {
-        let headers = self.pascal_outer_headers(&r.file_path)?;
-        let next = headers.partition_point(|(line, _)| *line <= r.line);
-        let Some((line, routine)) = next.checked_sub(1).map(|at| headers[at]) else { return Ok(None) };
+        let headers = self.pascal_header_classes(&r.file_path)?;
+        let next = headers.partition_point(|h| h.line <= r.line);
+        let Some((line, routine)) = next.checked_sub(1).map(|at| (headers[at].line, headers[at].routine)) else { return Ok(None) };
         // (After a routine's `end;`, the text from the next line on.)
         let from = line + i64::from(!routine);
         // (Calls come routine by routine, so the last one read is kept.)
@@ -194,7 +163,7 @@ impl KernelResolver {
             Some(locals) => locals,
             None => {
                 let Some(source) = self.read_file(&r.file_path) else { return Ok(None) };
-                let end = headers.get(next).map_or(source.len(), |(line, _)| *line as usize - 1);
+                let end = headers.get(next).map_or(source.len(), |h| h.line as usize - 1);
                 let mut by_name = read_locals(&code_lines(source.get(from as usize - 1..end).unwrap_or_default()), from, routine);
                 // What a nested routine declares ends with it.
                 for n in self.nodes_in_file(&r.file_path)?.iter().filter(|n| pascal_is_routine(n) && n.start_line > from && n.start_line <= end as i64) {

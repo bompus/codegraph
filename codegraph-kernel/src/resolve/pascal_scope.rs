@@ -102,10 +102,10 @@ struct PasHead {
 
 /// A routine header or scope boundary found while scanning a file once
 /// (headerClassAt's per-file table).
-struct PasHeader {
-    line: i64,
+pub(super) struct PasHeader {
+    pub(super) line: i64,
     class_qn: Option<String>,
-    routine: bool,
+    pub(super) routine: bool,
 }
 
 /// What scope lookups need of a file's nodes, read once: its classes, its
@@ -157,8 +157,6 @@ pub(super) struct PasMemo {
     with_outlines: HashMap<String, Rc<pascal_with::WithOutline>>,
     /// By file, `with` statement and subject.
     subject_types: HashMap<(String, usize, usize), Option<Arc<KNode>>>,
-    /// By file, `pascal_outer_headers`.
-    outer_headers: HashMap<String, Rc<Vec<(i64, bool)>>>,
 }
 
 impl KernelResolver {
@@ -879,8 +877,10 @@ impl KernelResolver {
         Ok(hit)
     }
 
-    /// The per-file table of routine headers and scope boundaries.
-    fn pascal_header_classes(
+    /// The per-file table of routine headers and scope boundaries, but for
+    /// those of a nested routine, which can stand at the margin like the
+    /// routine around it.
+    pub(super) fn pascal_header_classes(
         &mut self,
         file_path: &str,
     ) -> Res<Rc<Vec<PasHeader>>> {
@@ -890,7 +890,8 @@ impl KernelResolver {
         let mut headers = Vec::new();
         if let Some(source) = self.read_file(file_path) {
             let header = re!(
-                r"(?i)^(?:class\s+)?(?:procedure|function|constructor|destructor|operator)\s+([A-Za-z_][\w.<>, ]*?)\s*[(:;]"
+                // (Or a name alone, whose parameters or result follow on the next line.)
+                r"(?i)^(?:class\s+)?(?:procedure|function|constructor|destructor|operator)\s+(?:([A-Za-z_][\w.<>, ]*?)\s*[(:;]|([A-Za-z_][\w.]*(?:<[^>]*>[\w.]*)?)\s*(?:$|//|\{))"
             );
             for (i, text) in source.iter().enumerate() {
                 // Each starts its line with one of c, d, e, f, i, o, p
@@ -915,7 +916,8 @@ impl KernelResolver {
                 let Some(m) = header.captures(text) else {
                     continue;
                 };
-                let cleaned = re!(r"<[^>]*>").replace_all(&m[1], "");
+                let name = m.get(1).or(m.get(2)).map_or("", |name| name.as_str());
+                let cleaned = re!(r"<[^>]*>").replace_all(name, "");
                 let cleaned = re!(r"\s+").replace_all(&cleaned, "");
                 let parts: Vec<&str> = cleaned.split('.').collect();
                 let class_qn = if parts.len() > 1 {
@@ -930,6 +932,22 @@ impl KernelResolver {
                 });
             }
         }
+        let mut nested = Vec::new();
+        for n in self.nodes_in_file(file_path)?.iter() {
+            if self.pascal_is_nested_routine(n)? {
+                nested.push((n.start_line, n.end_line));
+            }
+        }
+        nested.sort_unstable();
+        // (One may hold others: by start, the furthest end so far decides.)
+        let (mut next, mut until) = (0, 0);
+        headers.retain(|h: &PasHeader| {
+            while nested.get(next).is_some_and(|(start, _)| *start <= h.line) {
+                until = until.max(nested[next].1);
+                next += 1;
+            }
+            h.line > until
+        });
         let rc = Rc::new(headers);
         self.pascal
             .header_classes
