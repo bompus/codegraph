@@ -9919,7 +9919,9 @@ export class ToolHandler {
       finalText = injectCompactSymbolTables(finalText, tables);
       const named = mode === 'map' ? namedSymbols(matchQuery, (name) => cg.getNodesByName(name)) : [];
       const compact = (text: string) => compactExploreText(text, mode, nodeServed, named);
-      if (asksOnlyForNamed(matchQuery, named)) {
+      // (A file that changed since it was indexed has other lines at the indexed
+      // places: the full map handles it.)
+      if (staleRendered.length + staleOmitted.length === 0 && asksOnlyForNamed(matchQuery, named)) {
         // Short bodies only when everything still fits with them.
         const [withBodies, without] = [true, false].map((bodies) => compact(sizeToNamed(finalText, named, pinnedSet, bodies)));
         finalText = withBodies!.includes('(compact response truncated;') ? without! : withBodies!;
