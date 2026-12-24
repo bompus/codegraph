@@ -323,6 +323,8 @@ export interface KernelResolverLike {
   /** C++ lookups for the template pass, behind `context.cppTemplates`. */
   cppClassWritten(written: string, place: CppPlace, declared: boolean): { nodeId: string; exact: boolean } | null;
   cppClassMethod(classId: string, name: string, ref: ResolveRefIn): string | null;
+  cppWrittenArguments(ref: ResolveRefIn): string[];
+  cppArgumentTypes(name: string, ref: ResolveRefIn): string[];
   cppNamespaceFrames(filePath: string): Array<{ start: number; end: number; path: string[] }>;
   resolvePythonModule(spec: string, from: string): string | null;
   pythonPackageRoots(): string;
