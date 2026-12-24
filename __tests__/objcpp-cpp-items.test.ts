@@ -272,6 +272,23 @@ const OVERLOADS: Record<string, string> = {
   'Greeter.mm': '#import <Foundation/Foundation.h>\n#include "Tracker.h"\n@interface Greeter : NSObject\n@end\n@implementation Greeter\n- (int)one:(app::Tracker *)tracker { return tracker->bump(1); }\n- (int)none:(app::Tracker *)tracker { return tracker->bump(); }\n@end\n',
 };
 
+/** The same in one file, the overloads defined in the class. */
+const OVERLOADS_HERE = `#import <Foundation/Foundation.h>
+namespace app {
+class Tracker {
+ public:
+  int bump() { return 1; }
+  int bump(int by) { return by; }
+};
+}
+@interface Greeter : NSObject
+@end
+@implementation Greeter
+- (int)one:(app::Tracker *)tracker { return tracker->bump(1); }
+- (int)none:(app::Tracker *)tracker { return tracker->bump(); }
+@end
+`;
+
 /** Namespaces opened or closed in the branches of an `#if`, and plain C after them. */
 const BRANCHES = `#import <Foundation/Foundation.h>
 #if NEW
@@ -322,6 +339,7 @@ describe('C++ in an Objective-C++ file', () => {
     await project('blocks', BLOCKS);
     await project('receivers', { 'Greeter.mm': RECEIVERS });
     await project('overloads', OVERLOADS);
+    await project('overloads.here', { 'Greeter.mm': OVERLOADS_HERE });
     await project('branches', { 'Branches.mm': BRANCHES });
     await project('conditional', { 'Conditional.mm': CONDITIONAL });
   }, 120_000);
@@ -516,10 +534,13 @@ describe('C++ in an Objective-C++ file', () => {
   });
 
   it('takes the C++ overload the arguments fit, in an Objective-C method too', () => {
-    const cg = graphs.get('overloads')!;
-    const lines = Object.fromEntries(cg.getNodesInFile('Greeter.mm').filter((n) => n.kind === 'method').map((n) =>
-      [n.name, cg.getOutgoingEdges(n.id).filter((e) => e.kind === 'calls').map((e) => cg.getNode(e.target)!).map((t) => `${t.filePath}:${t.startLine}`)]));
-    expect(lines).toEqual({ 'one:': ['Tracker.cpp:4'], 'none:': ['Tracker.cpp:3'] });
+    const called = (name: string) => {
+      const cg = graphs.get(name)!;
+      return Object.fromEntries(cg.getNodesInFile('Greeter.mm').filter((n) => n.kind === 'method' && n.language === 'objc').map((n) =>
+        [n.name, cg.getOutgoingEdges(n.id).filter((e) => e.kind === 'calls').map((e) => cg.getNode(e.target)!).map((t) => `${t.filePath}:${t.startLine}`)]));
+    };
+    expect(called('overloads')).toEqual({ 'one:': ['Tracker.cpp:4'], 'none:': ['Tracker.cpp:3'] });
+    expect(called('overloads.here')).toEqual({ 'one:': ['Greeter.mm:6'], 'none:': ['Greeter.mm:5'] });
   });
 
   describe('conditional compilation', () => {
