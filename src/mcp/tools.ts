@@ -60,6 +60,7 @@ import { clamp, validatePathWithinRoot, validateProjectPath, isConfigLeafNode, C
 import { guardLabel, guardsForFileSync, siteKey, supportsBranchGuards, warmBranchGuardGrammars } from '../graph/branch-guards';
 import { findDynamicBoundaries, type BoundarySite } from '../graph/dynamic-boundary-report';
 import { countImplementers } from '../graph/type-hierarchy';
+import { isLeftOutForSize } from '../extraction/grammars';
 import { testCodeReading } from '../graph/test-code';
 import { isNameGuess } from '../graph/edge-trust';
 import { isDocumentationNode } from '../graph/traversal';
@@ -10248,7 +10249,11 @@ export class ToolHandler {
     if (opts.symbolsOnly) {
       const out = [`**${filePath}**${testLabel} — ${nodes.length} symbol${nodes.length === 1 ? '' : 's'}, ${depSummary}`, ''];
       if (nodes.length) out.push(...symbolMap('**Symbols**'));
-      else out.push('_No indexed symbols in this file._');
+      // A file over the size limit is tracked but never parsed. Say that, so
+      // an empty map is not read as an empty file.
+      else if (isLeftOutForSize(resolved)) {
+        out.push(`_Not indexed: at ${(resolved.size / 1024 / 1024).toFixed(1)} MB this file is over the size limit for source files, so the graph holds none of its symbols and no caller of them._`);
+      } else out.push('_No indexed symbols in this file._');
       out.push('', '> Drop `symbolsOnly` (or pass `offset`/`limit`) to read the source, like Read.');
       return this.textResult(this.truncateOutput(out.join('\n')));
     }
@@ -10429,9 +10434,11 @@ export class ToolHandler {
     // A callee reads at its declaration, where following it leads. A caller
     // reads at the lines its calls sit on, every one a line to edit when this
     // symbol changes (#2909), and a symbol that calls itself is among its own
-    // callers, once.
+    // callers, once. Callers outside tests come first, so the cap never shows
+    // tests in their place.
     const callees = cg.getCallSites(node.id, 'callees').filter((row) => !row.recursive);
-    const callers = cg.getCallSites(node.id, 'callers');
+    const isTest = this.testCodeReading(cg);
+    const callers = nonTestFirst(cg.getCallSites(node.id, 'callers'), (row) => isTest(row.node));
     const dups = this.nearDuplicateNote(cg, node);
     if (callees.length === 0 && callers.length === 0 && !dups) return '';
     const callee = (row: CallSiteRow) => fmt(row, `${row.node.filePath}:${row.node.startLine}`);

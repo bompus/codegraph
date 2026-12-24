@@ -1,5 +1,6 @@
 //! What a Python name means at a call: the def that runs below
-//! `typing.overload` stubs, or a builtin.
+//! `typing.overload` stubs, a builtin, or a name the code around the call binds
+//! itself.
 
 use super::iteration::{descendant_for_position, named_children};
 use super::*;
@@ -77,9 +78,9 @@ impl KernelResolver {
     }
 
     /// Whether a builtin's name can only mean the builtin (#3232): written
-    /// bare, in a file that defines nothing of the name, imports nothing under
-    /// it and star-imports no module that might export it, where no local,
-    /// parameter or other binding has it either.
+    /// bare, in a file that binds nothing of the name at its own level and
+    /// star-imports no module that might export it, where neither the class
+    /// body nor a function, a lambda or a comprehension around it binds it.
     pub(super) fn python_unbound_builtin(&mut self, r: &ResolveRefIn) -> Res<bool> {
         if !PYTHON_BUILTIN_NAMES.contains(r.reference_name.as_str()) {
             return Ok(false);
@@ -99,9 +100,62 @@ impl KernelResolver {
             }
         }
         Ok(!star
-            && !self.nodes_in_file(&r.file_path)?.iter().any(|n| n.name == r.reference_name)
             && !self.import_mappings(&r.file_path)?.iter().any(|m| m.local_name == r.reference_name)
-            && innermost_binding(&self.bindings(&r.file_path)?, &r.reference_name, Some(r.line)).is_none()
-            && !self.python_expression_binds(&r.reference_name, r))
+            && !self.python_function_binding(&r.reference_name, r)?
+            && !self.python_expression_binds(&r.reference_name, r)
+            && !self.python_module_binds(&r.file_path, &r.reference_name)?)
+    }
+
+    /// Whether the function around `r`, or one enclosing it, binds `name` to
+    /// something other than `target`: a parameter, an assignment, a loop or
+    /// `with` target, or an import, which is never `target` when that is the
+    /// file's own. A class body in between binds nothing a method sees, and
+    /// the module's own binding is not this.
+    pub(super) fn python_bound_in_function(&mut self, name: &str, r: &ResolveRefIn, target: &KNode) -> Res<bool> {
+        let rows = self.bindings(&r.file_path)?;
+        let Some(binding) = rows
+            .iter()
+            .filter(|b| b.name == name && b.scope_start <= r.line && b.scope_end >= r.line && self.python_function_scope(b, &r.file_path))
+            .min_by_key(|b| b.scope_end - b.scope_start)
+        else {
+            return Ok(false);
+        };
+        // `global handler` in the calling function, or in one between it and
+        // the binding, makes the name the module's there.
+        let Some(source) = self.read_file(&r.file_path) else { return Ok(true) };
+        let file = source.python_file();
+        let mut function = file.scope.get((r.line - 1).max(0) as usize).copied().flatten();
+        while let Some(def) = function.filter(|def| *def as i64 + 1 >= binding.scope_start) {
+            let global = |s: &str| {
+                re!(r"^\s*global\s+(.+)$").captures(s).is_some_and(|m| m[1].split([',', ';']).any(|n| n.trim() == name))
+            };
+            if file.stmts.iter().any(|(i, s)| file.scope[*i] == Some(def) && global(s)) {
+                return Ok(false);
+            }
+            function = file.scope[def];
+        }
+        Ok(match binding.kind.as_str() {
+            "local" | "param" => true,
+            "import" => target.file_path == r.file_path,
+            _ => false,
+        })
+    }
+
+    /// Whether any function around `r` binds `name`, a function or a class
+    /// defined in it included.
+    fn python_function_binding(&mut self, name: &str, r: &ResolveRefIn) -> Res<bool> {
+        let rows = self.bindings(&r.file_path)?;
+        Ok(rows.iter().any(|b| b.name == name && b.scope_start <= r.line && b.scope_end >= r.line && self.python_function_scope(b, &r.file_path)))
+    }
+
+    /// Whether a binding's scope is a function's, not a class body's or the module's.
+    fn python_function_scope(&self, binding: &KBinding, file: &str) -> bool {
+        self.nodes_in_file(file).is_ok_and(|nodes| {
+            nodes
+                .iter()
+                .filter(|n| matches!(n.kind.as_str(), "function" | "method" | "class") && n.start_line <= binding.scope_start.max(1) && n.end_line >= binding.scope_end)
+                .min_by_key(|n| n.end_line - n.start_line)
+                .is_some_and(|n| n.kind != "class")
+        })
     }
 }
