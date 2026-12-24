@@ -26,6 +26,7 @@ import { CROSS_PROCESS_EDGE_SQL } from '../resolution/cross-process-links';
 import { splitIdentifierSegments } from '../search/identifier-segments';
 import { isModuleKey, referenceNameTail, MEMBER_TAIL_SQL, MODULE_PARKED_SQL } from './reference-tail';
 import { OBJECT_DATA_MEMBER_SQL } from '../resolution/object-members';
+import { findListedMembers, memberNameWords } from '../search/object-member-names';
 import { ParameterFlowQueries } from './parameter-flow-queries';
 import { NAME_SUBSTRING_KINDS, buildNameSubstringIndex, searchNameSubstring, type NameSubstringIndex } from './name-substring-index';
 
@@ -206,6 +207,9 @@ interface UnresolvedRefRow {
   name_tail: string;
   failure_reason: UnresolvedReference['failureReason'] | null;
 }
+
+/** The score of a listed member whose whole name the query is; two thirds of it for one that begins with it, a third for one that holds it. */
+const LISTED_WHOLE_NAME = 30;
 
 /**
  * Convert database row to Node object
@@ -1009,6 +1013,7 @@ export class QueryBuilder {
       const rows: unknown[][] = [];
       const segmentRows: unknown[][] = [];
       const literalRows: unknown[][] = [];
+      const memberRows: unknown[][] = [];
       for (const node of nodes) {
         if (!node.id || !node.kind || !node.name || !node.filePath || !node.language) {
           console.error('[CodeGraph] Skipping node with missing required fields:', {
@@ -1047,6 +1052,7 @@ export class QueryBuilder {
         ]);
         if (this.isSegmentableKind(node.kind)) this.collectNameSegmentRows(node.name, segmentRows);
         this.collectLiteralRows(node, literalRows);
+        if (node.objectMembers) memberRows.push([node.id, node.objectMembers.lines, node.objectMembers.names]);
       }
       this.runBatched(
         'insertNodes',
@@ -1067,6 +1073,8 @@ export class QueryBuilder {
         segmentRows
       );
       this.insertLiteralRows(literalRows);
+      // (Replacing a node deletes its row by the foreign key, so this only inserts.)
+      this.runBatched('insertObjectMembers', 'INSERT OR IGNORE INTO object_members (owner, lines, names) VALUES ', '(?,?,?)', memberRows);
     })();
   }
 
@@ -2123,11 +2131,18 @@ export class QueryBuilder {
       results = this.searchNodesLike(text, { kinds, languages, limit, offset }, hard);
     }
 
+    // The members object literals list by name. Beside nodes that matched, only
+    // those the query names whole; when nothing did, any it finds, before the
+    // guess below.
+    const listed = options.listedMembers && text && offset === 0 && (!kinds?.length || kinds.includes('field'))
+      ? this.findObjectMembers(text, limit, hard, languages).filter(({ score }) => results.length === 0 || score === LISTED_WHOLE_NAME)
+      : [];
+
     // Final fuzzy fallback: scan all known names and keep those within
     // a tight Levenshtein distance. Only fires when both FTS and LIKE
     // returned nothing AND there's a text portion long enough to be
     // worth fuzzing (1-char queries would match too much).
-    if (results.length === 0 && text.length >= 3 && !options.indexedTextOnly) {
+    if (results.length === 0 && listed.length === 0 && text.length >= 3 && !options.indexedTextOnly) {
       results = this.searchNodesFuzzy(text, { kinds, languages, limit }, hard);
     }
 
@@ -2215,7 +2230,38 @@ export class QueryBuilder {
 
     // path: and name: already narrowed every candidate query (appendHardFilters),
     // so the cut to `limit` cannot drop an in-scope match for an out-of-scope one.
-    return results.length > limit ? results.slice(0, limit) : results;
+    // Listed members fill the room the nodes leave, or a quarter of it all.
+    const members = listed.slice(0, Math.max(limit - results.length, Math.floor(limit / 4)));
+    return results.slice(0, limit - members.length).concat(members);
+  }
+
+  /**
+   * The members of object literals whose names hold `text`'s words, read from
+   * the lists their owners keep (search/object-member-names.ts), closest first.
+   * Each is a `field` node made from the list: no row of `nodes`, no edge. One
+   * that has a row is left to the search of nodes.
+   */
+  findObjectMembers(text: string, limit: number, hard: HardFilters = { paths: [], names: [] }, languages: Language[] = []): SearchResult[] {
+    const words = memberNameWords(text);
+    if (words.length === 0 || !this.hasSchema('object_members')) return [];
+    const params: (string | number)[] = [];
+    // A scan: every list of a 28,000-file project is under half a megabyte.
+    const holds = words.map((word) => { params.push(word); return 'AND instr(lower(m.names), ?) > 0'; }).join(' ');
+    const inLanguages = languages.length > 0 ? ` AND nodes.language IN (${languages.map((language) => { params.push(language); return '?'; }).join(',')})` : '';
+    const rows = this.shapeStmt(`SELECT nodes.*, m.names AS member_names, m.lines AS member_lines FROM object_members m JOIN nodes ON nodes.id = m.owner
+      WHERE 1=1 ${holds}${inLanguages}${appendHardFilters({ paths: hard.paths, names: [] }, params)} ORDER BY m.id`).iterate(...params) as Iterable<NodeRow & { member_names: string; member_lines: string }>;
+    const found: SearchResult[] = [];
+    for (const row of rows) {
+      for (const member of findListedMembers(row.member_names, row.member_lines, words, limit, (m) => !m.hasNode && passesNameFilters(m.name, hard))) {
+        const { id, qualifiedName, filePath, language, updatedAt } = rowToNode(row);
+        const path = [...member.path, member.name].join('::');
+        found.push({
+          node: { id: `${id}::${path}@${member.startLine}`, kind: 'field', name: member.name, qualifiedName: `${qualifiedName}::${path}`, filePath, language, startLine: member.startLine, endLine: member.endLine, startColumn: 0, endColumn: 0, updatedAt },
+          score: member.match * (LISTED_WHOLE_NAME / 3),
+        });
+      }
+    }
+    return found.sort((a, b) => b.score - a.score).slice(0, limit);
   }
 
   /**
