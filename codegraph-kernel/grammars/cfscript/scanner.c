@@ -916,7 +916,7 @@ static bool scan_parameter_separator(TSLexer *lexer) {
     // file writes — and `_operator_shaped_name` still covers those names in
     // every position the grammar reaches normally.
     {
-        char word[10];
+        char word[12];
         unsigned n = 0;
         while (n < sizeof(word) - 1 && (cf_isalnum(lexer->lookahead) || lexer->lookahead == '_')) {
             word[n++] = (char)cf_tolower(lexer->lookahead);
@@ -927,6 +927,8 @@ static bool scan_parameter_separator(TSLexer *lexer) {
             "and", "or", "not", "xor", "eq", "neq", "lt", "gt", "lte", "gte",
             "is", "isnot", "contains", "mod", "imp", "does", "greater",
             "less", "equal",
+            // Missing from v0.26.46: a default value continued with one of these was an error.
+            "ge", "le", "eqv", "ct", "nct", "in", "instanceof",
         };
         for (unsigned i = 0; i < sizeof(OPERATORS) / sizeof(OPERATORS[0]); i++) {
             if (strcmp(word, OPERATORS[i]) == 0) return false;
