@@ -1304,18 +1304,24 @@ impl KernelResolver {
             }
         }
 
-        // Two functions that each import a module of their own under one name
-        // (`const { x } = await import('./a')`) bind it apart: the innermost
-        // binding in scope is the ref's.
+        // An import a function or block holds (`const { x } = await import('./a')`)
+        // binds the name there alone: of the bindings around the ref the
+        // innermost is its own, and outside them all only the module's count.
         let head = r.reference_name.split('.').next().unwrap_or("");
-        let scoped = if is_esm_import_language(&r.language) && imports.iter().filter(|i| i.local_name == head).count() > 1 {
-            self.bindings(&r.file_path)?.iter()
-                .filter(|b| b.kind == "import" && b.name == head && b.scope_start <= r.line && r.line <= b.scope_end)
-                .min_by_key(|b| b.scope_end - b.scope_start)
-                .map(|b| (b.target_spec.clone().unwrap_or_default(), b.target_name.clone().unwrap_or_else(|| b.name.clone())))
-        } else {
-            None
-        };
+        let mut scoped = None;
+        if is_esm_import_language(&r.language) && imports.iter().any(|i| i.local_name == head) {
+            let rows = self.bindings(&r.file_path)?;
+            let own = || rows.iter().filter(|b| b.kind == "import" && b.name == head);
+            if own().any(|b| b.is_scoped_import()) {
+                let Some(b) = own()
+                    .filter(|b| !b.is_scoped_import() || b.scope_start <= r.line && r.line <= b.scope_end)
+                    .min_by_key(|b| (!b.is_scoped_import(), b.scope_end - b.scope_start))
+                else {
+                    return Ok(None);
+                };
+                scoped = Some((b.target_spec.clone().unwrap_or_default(), b.target_name.clone().unwrap_or_else(|| b.name.clone())));
+            }
+        }
         for imp in imports.iter() {
             let is_member = r
                 .reference_name

@@ -327,7 +327,7 @@ pub const EXPORT_PUBLIC: u8 = 6;
 ///   24  str  target spec (import / re-export specifier, NONE otherwise)
 ///   32  str  target name (imported / re-exported name; `default`, `*`)
 ///   40  str  exported as (NONE when not exported)
-///   48  str  storage (language visibility word, NONE for JS/TS)
+///   48  str  storage (language visibility word; for JS/TS, `scoped` on an import a function or block holds)
 ///   56  u32  line of the binding site
 ///   60  u32  pad
 pub struct BindingRow {

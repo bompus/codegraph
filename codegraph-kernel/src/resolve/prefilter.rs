@@ -479,14 +479,7 @@ impl KernelResolver {
             return Ok(false);
         }
         let rows = self.bindings(&r.file_path)?;
-        let Some(b) = innermost_binding(&rows, &r.reference_name, Some(r.line)).filter(|b| b.kind == "import") else { return Ok(false) };
-        // Something declared around it holds longer. (A component's script is
-        // never the whole file, so its lines don't tell.)
-        let around = |o: &KBinding| o.scope_start <= b.scope_start && o.scope_end >= b.scope_end
-            && (o.scope_start, o.scope_end) != (b.scope_start, b.scope_end);
-        if !rows.iter().any(around) {
-            return Ok(false);
-        }
+        let Some(b) = innermost_binding(&rows, &r.reference_name, Some(r.line)).filter(|b| b.is_scoped_import()) else { return Ok(false) };
         let Some(source) = b.target_spec.clone() else { return Ok(false) };
         let name = b.target_name.clone().unwrap_or_else(|| b.name.clone());
         let Some(module) = self.resolve_import_path(&source, &r.file_path, &r.language)?.filter(|f| self.known_file(f)) else { return Ok(false) };
@@ -495,16 +488,18 @@ impl KernelResolver {
 
     /// Whether a module's text can export `name` in a way the index holds no
     /// node for: `exports.Mailer = require('./mailer')`, an export clause or a
-    /// destructured `export const`, a star line, or a `module.exports` that is
-    /// no object literal.
+    /// destructured `export const`, a star line, a key of `module.exports = {`,
+    /// or a `module.exports` that is no object literal.
     fn js_module_may_export(&mut self, file: &str, name: &str) -> Res<bool> {
         let Some(source) = self.read_file(file) else { return Ok(true) };
         let text = super::awaited::strip_ts_comments(source.text());
-        let name = regex::escape(name);
+        let object = re!(r"\bmodule\.exports\s*=\s*\{");
+        let escaped = regex::escape(name);
         Ok(re!(r"(?m)^[ \t]*export\s*\*|\bmodule\.exports\s*=\s*[^={\s]").is_match(&text)
             || Self::cached_regex(&format!(
-                r#"\bexports\s*(?:\.\s*|\[\s*['"]){name}(?-u:\b)|(?m:^[ \t]*)export\s*(?:type\s*)?(?:const\s*|let\s*|var\s*)?[{{\[][^}}\]]*(?-u:\b){name}(?-u:\b)|\bmodule\.exports\s*=\s*\{{(?s:.*)(?-u:\b){name}(?-u:\b)"#
-            ))?.is_match(&text))
+                r#"\bexports\s*(?:\.\s*|\[\s*['"]){escaped}(?-u:\b)|(?m:^[ \t]*)export\s*(?:type\s*)?(?:const\s*|let\s*|var\s*)?[{{\[][^}}\]]*(?-u:\b){escaped}(?-u:\b)"#
+            ))?.is_match(&text)
+            || object.find_iter(&text).any(|m| js_object_may_have_key(&text[m.end()..], name)))
     }
 
     /// A parameter binds the bare name at the ref line. It has no node, so
@@ -638,6 +633,43 @@ fn member_call_at(at: &str, name: &str) -> Option<bool> {
         return Some(is_self);
     }
     None
+}
+
+/// Whether an object literal, its text from after the `{`, can have the key
+/// `name`: a key written so, a spread or a computed key, or a literal whose
+/// end isn't found.
+fn js_object_may_have_key(text: &str, name: &str) -> bool {
+    let (mut depth, mut quote, mut escaped) = (0u32, None, false);
+    // The entry's own text up to its `:` or `(`, which holds its key.
+    let (mut key, mut in_key) = (String::new(), true);
+    let is_key = |key: &str| {
+        let key = key.trim();
+        key.starts_with("...") || key.starts_with('[')
+            || key.split(|c: char| c.is_whitespace() || matches!(c, '*' | '\'' | '"')).any(|word| word == name)
+    };
+    for c in text.chars() {
+        if let Some(q) = quote {
+            if in_key { key.push(c); }
+            if escaped { escaped = false } else if c == '\\' { escaped = true } else if c == q { quote = None }
+            continue;
+        }
+        match c {
+            '\'' | '"' | '`' => quote = Some(c),
+            '}' | ',' if depth == 0 => {
+                if is_key(&key) { return true; }
+                if c == '}' { return false; }
+                key.clear();
+                in_key = true;
+                continue;
+            }
+            '}' | ')' | ']' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        if in_key && depth == 0 && matches!(c, ':' | '(') { in_key = false }
+        if in_key { key.push(c) }
+        if matches!(c, '{' | '(' | '[') { depth += 1 }
+    }
+    true
 }
 
 pub(super) fn innermost_binding<'a>(

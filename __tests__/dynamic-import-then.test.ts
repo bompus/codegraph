@@ -97,4 +97,55 @@ describe('a name taken from a dynamic import in then()', () => {
       'first -calls-> lib/a.ts:a', 'fourth -calls-> lib/a.ts:b', 'second -calls-> lib/a.ts:b', 'third -calls-> lib/a.ts:a',
     ]);
   }, 120_000);
+
+  it('binds the name in its callback or function alone', async () => {
+    const graph = await index({
+      'lib/a.ts': 'export function encode() { return 1; }\n',
+      'own.ts':
+        "export function load() { return import('./lib/a').then(({ encode }) => encode()); }\n" +
+        'export function run() { return encode(); }\nfunction encode() { return 2; }\n',
+      'unbound.ts':
+        "export async function load() {\n  const { encode } = await import('./lib/a');\n  return encode();\n}\n" +
+        'export function run() { return encode(); }\n',
+      'plain.ts': 'export function run() { return encode(); }\n',
+      // A `var` in a module's own block is the module's.
+      'hoisted.js': "try {\n  var a = require('./lib/a');\n} catch (e) {}\nfunction run() { return a.encode(); }\n",
+      // The module's import outside the function, the function's inside it.
+      'lib/b.ts': 'export function encode() { return 3; }\n',
+      'both.ts':
+        "import { encode } from './lib/b';\n" +
+        "export function load() { return import('./lib/a').then(({ encode }) => encode()); }\n" +
+        'export function run() { return encode(); }\n',
+    });
+    expect(linksFrom(graph, 'own.ts')).toEqual(['load -calls-> lib/a.ts:encode', 'run -calls-> own.ts:encode']);
+    // Outside the function the name is bound by nothing, as in a file with no import at all.
+    const run = (file: string) => linksFrom(graph, file).filter((l) => l.startsWith('run'));
+    expect(linksFrom(graph, 'unbound.ts')).toContain('load -calls-> lib/a.ts:encode');
+    expect(run('unbound.ts')).toEqual(run('plain.ts'));
+    expect(linksFrom(graph, 'hoisted.js')).toEqual(['run -calls-> lib/a.ts:encode']);
+    expect(linksFrom(graph, 'both.ts')).toEqual(['load -calls-> lib/a.ts:encode', 'run -calls-> lib/b.ts:encode']);
+  }, 120_000);
+
+  it('is nothing without the export, whatever else has the name', async () => {
+    const graph = await index({
+      'lib/a.ts': 'export function known() { return 1; }\n',
+      'lib/decoy.ts': 'export function other() { return 2; }\nexport function inner() { return 3; }\n',
+      // The name is in the module after the exported object, or inside a member of it.
+      'lib/object.js': 'module.exports = { known() { return inner("}"); } };\nfunction other() { return 2; }\n',
+      'lib/spread.js': "module.exports = { ...require('./rest'), one: 1 };\n",
+      'lib/rest.js': 'function spreadOut() { return 1; }\nmodule.exports = { spreadOut };\n',
+      // The file's own function is not the callback's name.
+      'own.ts': "export function other() {}\nexport function run() { return import('./lib/a').then(({ other }) => other()); }\n",
+      // Nothing else is declared in the file.
+      'alone.ts': "import('./lib/a').then(({ other }) => other());",
+      'object.ts':
+        "export function one() { return import('./lib/object').then(({ other }) => other()); }\n" +
+        "export function two() { return import('./lib/object').then(({ inner }) => inner()); }\n",
+      'spread.ts': "export function run() { return import('./lib/spread').then(({ spreadOut }) => spreadOut()); }\n",
+    });
+    expect(linksFrom(graph, 'own.ts')).toEqual([]);
+    expect(linksFrom(graph, 'alone.ts')).toEqual([]);
+    expect(linksFrom(graph, 'object.ts')).toEqual([]);
+    expect(linksFrom(graph, 'spread.ts')).toEqual(['run -calls-> lib/rest.js:spreadOut']);
+  }, 120_000);
 });
