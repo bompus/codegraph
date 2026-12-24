@@ -36,6 +36,8 @@ struct Rewrite<'t> {
     declared: HashSet<&'t str>,
     /// Where each rewritten macro's name ends.
     names: HashSet<usize>,
+    /// Where the length of a `vec![value; length]` starts, by its arguments' start.
+    lengths: HashMap<usize, usize>,
     /// The guards of `matches!`, whose names its blanked pattern may bind.
     guards: Vec<std::ops::Range<usize>>,
     /// The variant paths of `matches!` patterns, which are no expression: the owner's name and place.
@@ -67,7 +69,10 @@ impl<'t> Rewrite<'t> {
         let list = tokens(args);
         match text {
             "matches" => return self.matches_args(&list),
-            "vec" => list.iter().filter(|t| t.kind() == ";").for_each(|t| self.copy[t.start_byte()] = b','),
+            "vec" => list.iter().filter(|t| t.kind() == ";").for_each(|t| {
+                self.copy[t.start_byte()] = b',';
+                self.lengths.insert(args.start_byte(), t.start_byte());
+            }),
             _ => {}
         }
         self.group(&list, text == "json");
@@ -184,7 +189,7 @@ pub fn expression_tree(src: &str, tree: &Tree) -> Option<Tree> {
 fn copy_of<'t>(src: &'t str, tree: &'t Tree) -> Option<Copy<'t>> {
     let mut rewrite = Rewrite {
         src, copy: src.as_bytes().to_vec(), declared: declared_macros::names(src, tree),
-        names: HashSet::new(), guards: Vec::new(), variants: Vec::new(),
+        names: HashSet::new(), lengths: HashMap::new(), guards: Vec::new(), variants: Vec::new(),
     };
     let mut macros = Vec::new();
     let mut cursor = tree.walk();
@@ -246,8 +251,8 @@ pub fn refs(w: &Walker, tree: &Tree) -> Vec<MacroRef> {
                 if built { w.variant_owner(node) } else { w.static_member(node, parent) }.map(|(name, at)| (name, crate::buffers::EDGE_REFERENCES, at))
             };
             let values = if rewrite.passes_values(node, parent) { w.fn_ref_values(node) } else { Vec::new() };
-            let length = values.iter().position(|(_, at)| node.kind() == "arguments" && w.src[node.start_byte()..at.start_byte()].contains(';'));
-            let values = values.into_iter().take(length.unwrap_or(usize::MAX)).map(|(name, at)| (name, crate::buffers::FUNCTION_REF_CODE, at));
+            let end = rewrite.lengths.get(&node.start_byte()).filter(|_| node.kind() == "arguments").copied().unwrap_or(usize::MAX);
+            let values = values.into_iter().filter(|(_, at)| at.start_byte() < end).map(|(name, at)| (name, crate::buffers::FUNCTION_REF_CODE, at));
             for (name, kind, at) in found.into_iter().chain(values) {
                 if name.len() > room {
                     crate::stack::pass_arena_budget();

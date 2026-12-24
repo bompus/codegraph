@@ -556,6 +556,14 @@ macro_rules! check {
     ($e:expr) => { if $e == 0 { panic!() } };
 }
 
+macro_rules! text {
+    ($e:expr) => { stringify!($e) };
+}
+
+macro_rules! ignore {
+    ($e:expr) => {};
+}
+
 macro_rules! suite {
     ($($t:tt)*) => { mod inner { $($t)* } };
 }
@@ -568,6 +576,23 @@ fn listed(items: &[Far]) {
 fn declared() {
     let far = near();
     check!(far.poll());
+}
+
+fn bound_inside(items: &[Far]) {
+    assert!({ let far = near(); far.poll() == 1 });
+}
+
+fn after_a_length() -> usize {
+    dbg!(pass(vec![0u8; 3], count));
+    dbg!(vec!["a;b".into(), count]);
+    0
+}
+
+fn pass(_v: Vec<u8>, f: fn() -> usize) -> usize { f() }
+
+fn made_text() {
+    text!(double(1));
+    ignore!(double(2));
 }
 
 fn guard(v: Option<usize>) -> bool {
@@ -617,6 +642,15 @@ describe('Rust: names in a macro and in a closure mean what they are bound to', 
   it("types a receiver by its declaration, in a listed macro and in the file's own", () => {
     expect(outOf('listed')).toEqual(['calls Near::poll', 'calls near']);
     expect(outOf('declared')).toEqual(['calls Near::poll', 'calls near']);
+  });
+
+  it('types a receiver the macro binds itself', () => {
+    expect(outOf('bound_inside')).toEqual(['calls Near::poll', 'calls near']);
+  });
+
+  it('takes a value after a length or a string with a `;`, and nothing of what a macro drops or makes text of', () => {
+    expect(outOf('after_a_length')).toEqual(['calls pass', 'references count']);
+    expect(outOf('made_text')).toEqual([]);
   });
 
   it('takes no name for a function that a pattern binds', () => {

@@ -40,9 +40,8 @@ impl<'t> Walker<'t> {
         let mut values: Vec<Node> = Vec::new();
         match mode {
             Mode::Args | Mode::List => {
-                for c in named_kids(node) {
-                    values.push(c);
-                }
+                // (`[f; count]`: the length is no value of the list.)
+                values.extend(named_kids(node).filter(|c| Some(*c) != node.child_by_field_name("length")));
             }
             Mode::Rhs => {
                 if let Some(rhs) = node.child_by_field_name("right") {
