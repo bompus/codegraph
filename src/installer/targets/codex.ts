@@ -237,6 +237,11 @@ function isHandler(handler: unknown): boolean {
   }) && isString(handler.type) && (handler.type !== 'command' || isString(handler.command));
 }
 
+/** Whether a hooks file declares a hook: an event or a group with no handler in it is none. */
+function declaresHandler(json: Record<string, any>): boolean {
+  return Object.values(json.hooks ?? {}).some((groups) => (groups as any[]).some((group) => group.hooks?.length > 0));
+}
+
 /** A hook handler that runs `codegraph prompt-hook`, on either system's command. */
 function isPromptHookHandler(handler: unknown): boolean {
   return isPlainObject(handler)
@@ -325,7 +330,7 @@ export function writePromptHookEntry(loc: Location): { file?: WriteResult['files
   }
   const inToml = hooksDeclaredInToml(loc);
   if (inToml === 'ours') return {};
-  if (inToml === 'others' && !Object.values(json.hooks ?? {}).some((declared) => Array.isArray(declared) && declared.length > 0)) {
+  if (inToml === 'others' && !declaresHandler(json)) {
     return {
       note: `The prompt hook was not added: ${tomlConfigPath(loc)} declares this layer's hooks, and Codex warns when a hooks.json sits beside them. To add it there by hand, see ${PROMPT_HOOK_DOCS}`,
     };
