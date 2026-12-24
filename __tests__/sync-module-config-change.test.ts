@@ -186,6 +186,62 @@ describe('a sync follows a module-config change (#2977)', () => {
     expect(stateOf(root, graph)).toEqual(full);
   }, 120_000);
 
+  const FOLDER: Files = {
+    'lib/index.js': 'function a () { return 1 }\nmodule.exports = a\n',
+    'lib/b.js': 'function b () { return 2 }\nmodule.exports = b\n',
+    'app.js': "const lib = require('./lib')\nfunction go () { return lib() }\n",
+  };
+  const MAIN_B: Files = { 'lib/package.json': JSON.stringify({ main: 'b.js' }) };
+
+  it("a folder that gains a package.json, also when a sync of other files saw it first", async () => {
+    const { root, graph, full } = await syncEdit(FOLDER, MAIN_B);
+    expect(callTargets(graph, 'go')).toEqual(['lib/b.js::b']);
+    expect(stateOf(root, graph)).toEqual(full);
+
+    const other = tempRoot();
+    write(other, FOLDER);
+    (await index(other)).close();
+    write(other, { ...MAIN_B, 'lib/b.js': `${FOLDER['lib/b.js']}\n` });
+    const later = await CodeGraph.open(other);
+    try {
+      await later.sync({ paths: ['lib/b.js'] });
+      await later.sync();
+      expect(callTargets(later, 'go')).toEqual(['lib/b.js::b']);
+    } finally {
+      later.close();
+    }
+  }, 120_000);
+
+  it("an index from before a folder's main counted, on its first sync", async () => {
+    const root = tempRoot();
+    write(root, FOLDER);
+    const graph = await index(root);
+    const db = DatabaseConnection.open(getDatabasePath(root));
+    try {
+      const stored = db.getDb().prepare("SELECT value FROM project_metadata WHERE key = 'module_config_snapshot'").get() as { value: string };
+      const old = Object.fromEntries(Object.entries(JSON.parse(stored.value) as Record<string, string>).filter(([rel]) => !rel.endsWith('package.json')));
+      db.getDb().prepare("UPDATE project_metadata SET value = ? WHERE key = 'module_config_snapshot'").run(JSON.stringify(old));
+    } finally {
+      db.close();
+    }
+    write(root, MAIN_B);
+    await graph.sync();
+    expect(callTargets(graph, 'go')).toEqual(['lib/b.js::b']);
+  }, 120_000);
+
+  it('a package.json over the source size limit has no main, for resolution and for the snapshot', async () => {
+    const { root, graph, full } = await syncEdit(FOLDER, { 'lib/package.json': JSON.stringify({ main: 'b.js', pad: 'x'.repeat(1024 * 1024) }) });
+    expect(callTargets(graph, 'go')).toEqual(['lib/index.js::a']);
+    expect(stateOf(root, graph)).toEqual(full);
+    const db = DatabaseConnection.open(getDatabasePath(root));
+    try {
+      const stored = db.getDb().prepare("SELECT value FROM project_metadata WHERE key = 'module_config_snapshot'").get() as { value: string };
+      expect((JSON.parse(stored.value) as Record<string, string>)['lib/package.json']).toMatch(/^absent/);
+    } finally {
+      db.close();
+    }
+  }, 120_000);
+
   it('a mapping declared in the extends chain', async () => {
     const before: Files = {
       ...TS_BEFORE,

@@ -185,10 +185,10 @@ function moduleConfigDigest(abs: string, projectRoot: string): string {
   return createHash('sha256').update(read).digest('hex').slice(0, 16);
 }
 
-/** A file's text, '' for one that can't be read. */
+/** A config file's text, '' for one that can't be read or is over the source size limit. */
 function readText(abs: string): string {
   try {
-    return fs.readFileSync(abs, 'utf-8');
+    return readSourceText(abs) ?? '';
   } catch {
     return '';
   }
@@ -199,11 +199,8 @@ export function changedModuleConfigs(was: ModuleConfigSnapshot, now: ModuleConfi
   const digest = (entry: string): string => entry.split('@')[0]!;
   // A snapshot from before manifests and compile databases counted says nothing about them.
   const buildFilesKnown = 'Cargo.toml' in was;
-  // Nor does one from before a folder's package.json `main` counted.
-  const mainsKnown = 'package.json' in was;
   return Object.keys(now).filter((rel) =>
     (buildFilesKnown || !/(?:^|\/)(?:Cargo\.toml|compile_commands\.json)$/.test(rel)) &&
-    (mainsKnown || !/(?:^|\/)package\.json$/.test(rel)) &&
     digest(was[rel] ?? 'absent') !== digest(now[rel]!));
 }
 

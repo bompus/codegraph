@@ -49,7 +49,7 @@ import type {
   IndexResult,
   SyncResult,
 } from './extraction';
-import type { ReferenceResolver, ResolutionResult } from './resolution';
+import type { ModuleConfigSnapshot, ReferenceResolver, ResolutionResult } from './resolution';
 import { GraphTraverser, GraphQueryManager } from './graph';
 import type { CallSiteRow } from './graph';
 import { findNamedCopybooks, type NamedCopybook } from './graph/cobol-copybooks';
@@ -1152,11 +1152,18 @@ export class CodeGraph {
     } catch { /* metadata is advisory */ }
   }
 
-  /** The same, only when the snapshot differs from the stored one: a config changed, or resolution read one the index had not recorded. */
-  private stampModuleConfigSnapshotIfMoved(): void {
+  /**
+   * The same, only when the snapshot differs from the stored one: a config
+   * changed, or resolution read one the index had not recorded. A package.json
+   * first seen after the sync compared its configs with the index's (`checked`)
+   * is left out, so the next sync that looks re-opens what its `main` moves.
+   */
+  private stampModuleConfigSnapshotIfMoved(checked: ModuleConfigSnapshot): void {
     try {
       const stored = this.queries.getMetadata(MODULE_CONFIG_METADATA_KEY);
-      const now = JSON.stringify(this.resolver.getModuleConfigSnapshot(stored));
+      const known = { ...resolution().parseModuleConfigSnapshot(stored), ...checked };
+      const now = JSON.stringify(Object.fromEntries(Object.entries(this.resolver.getModuleConfigSnapshot(stored))
+        .filter(([rel]) => rel in known || path.basename(rel) !== 'package.json')));
       if (now !== stored) this.queries.setMetadata(MODULE_CONFIG_METADATA_KEY, now);
     } catch { /* metadata is advisory */ }
   }
@@ -1786,39 +1793,6 @@ export class CodeGraph {
           }
         }
 
-        // tsconfig / jsconfig `paths` and `baseUrl`, and go.mod's module path
-        // (#2977). The resolver reads them once and keeps the maps for its
-        // lifetime, and the watcher follows source files only, so an edit to
-        // one kept resolving imports by the old mapping: in this process, and
-        // in later ones too, since a sync re-resolves only the changed files.
-        // The index carries a digest of every config file resolution read
-        // (`extends` chains included) plus the root's candidates; when one
-        // differs, the maps are dropped and every import the file governs is
-        // re-opened for the sweep below, as a moved workspace map re-opens
-        // the ES-module imports. A handful of small files, read on every sync.
-        // An index stamped by an older engine has no snapshot: record one.
-        {
-          const tConfig = Date.now();
-          if (walValve) { walValve.stop(); await walValve.drain(); }
-          try {
-            const stored = this.queries.getMetadata(MODULE_CONFIG_METADATA_KEY);
-            const snapshot = this.resolver.getModuleConfigSnapshot(stored, result.filesAdded > 0 || result.filesRemoved > 0);
-            const changed = stored === null ? [] : resolution().changedModuleConfigs(resolution().parseModuleConfigSnapshot(stored), snapshot);
-            if (changed.length > 0) {
-              this.resolver.resetModuleConfig();
-              let reopened = 0;
-              for (const language of resolution().moduleConfigLanguages(changed)) reopened += this.orchestrator.resurrectResolutionEdgesForLanguage(language);
-              this.queries.setSynthesisPending(true);
-              if (process.env.CODEGRAPH_SYNTH_TIMINGS) {
-                console.error(`[phase-timing] sync-module-config: ${Date.now() - tConfig}ms (${changed.join(', ')} changed, ${reopened} refs re-opened)`);
-              }
-            }
-          } finally {
-            this.resolver.closeKernel();
-            walValve?.start();
-          }
-        }
-
         // Workspace packages and path dependencies (#2456, #2502). A
         // package.json edit — a member's name, its `main` or `exports`, a
         // `file:` dependency — moves what an import of the package resolves to
@@ -1852,6 +1826,43 @@ export class CodeGraph {
               }
             }
             if (before !== now) this.stampWorkspaceFingerprint(now);
+          } finally {
+            this.resolver.closeKernel();
+            walValve?.start();
+          }
+        }
+
+        // tsconfig / jsconfig `paths` and `baseUrl`, and go.mod's module path
+        // (#2977). The resolver reads them once and keeps the maps for its
+        // lifetime, and the watcher follows source files only, so an edit to
+        // one kept resolving imports by the old mapping: in this process, and
+        // in later ones too, since a sync re-resolves only the changed files.
+        // The index carries a digest of every config file resolution read
+        // (`extends` chains included) plus the root's candidates; when one
+        // differs, the maps are dropped and every import the file governs is
+        // re-opened for the sweep below, as a moved workspace map re-opens
+        // the ES-module imports. A handful of small files, read on every sync.
+        // An index stamped by an older engine has no snapshot: record one.
+        // After the workspace read above, whose walk finds the package.json a
+        // plain folder has gained.
+        let checkedConfigs: ModuleConfigSnapshot = {};
+        {
+          const tConfig = Date.now();
+          if (walValve) { walValve.stop(); await walValve.drain(); }
+          try {
+            const stored = this.queries.getMetadata(MODULE_CONFIG_METADATA_KEY);
+            const snapshot = this.resolver.getModuleConfigSnapshot(stored, result.filesAdded > 0 || result.filesRemoved > 0);
+            checkedConfigs = snapshot;
+            const changed = stored === null ? [] : resolution().changedModuleConfigs(resolution().parseModuleConfigSnapshot(stored), snapshot);
+            if (changed.length > 0) {
+              this.resolver.resetModuleConfig();
+              let reopened = 0;
+              for (const language of resolution().moduleConfigLanguages(changed)) reopened += this.orchestrator.resurrectResolutionEdgesForLanguage(language);
+              this.queries.setSynthesisPending(true);
+              if (process.env.CODEGRAPH_SYNTH_TIMINGS) {
+                console.error(`[phase-timing] sync-module-config: ${Date.now() - tConfig}ms (${changed.join(', ')} changed, ${reopened} refs re-opened)`);
+              }
+            }
           } finally {
             this.resolver.closeKernel();
             walValve?.start();
@@ -2073,7 +2084,7 @@ export class CodeGraph {
         if (fullReconcile && result.filesChecked > 0) this.pendingFullReconcile = false;
         // The config files this sync's resolution read join the snapshot, and
         // a changed one is recorded as it is now (#2977).
-        this.stampModuleConfigSnapshotIfMoved();
+        this.stampModuleConfigSnapshotIfMoved(checkedConfigs);
         result.durationMs = Date.now() - startedAt;
         return result;
       } finally {
