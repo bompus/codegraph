@@ -74,16 +74,18 @@ function row({ name, definitions }: NamedSymbol): string {
 
 /**
  * `body` cut to length by `cut`, with no named symbol lost: those the cut text
- * does not place get a row under its headline, which moves the cut up, so the
+ * does not place get a row under its headline, or above everything when
+ * another section comes before that. Rows move the cut up, so the
  * text is looked at again until none is missing. A body that places them all
  * is cut as it always was.
  */
 export function cutKeepingNamed(body: string, named: readonly NamedSymbol[], cut: (body: string) => string): string {
   const lost: NamedSymbol[] = [];
-  const headline = /^[^\n]*/.exec(body)![0].length;
+  const headline = /^(?:\*\*Exploration: [^\n]*)?/.exec(body)![0].length;
   for (;;) {
     const text = cut(lost.length === 0 ? body
-      : `${body.slice(0, headline)}\n\n**Named in the query**\n${named.filter((s) => lost.includes(s)).map(row).join('\n')}${body.slice(headline)}`);
+      : [body.slice(0, headline), `**Named in the query**\n${named.filter((s) => lost.includes(s)).map(row).join('\n')}`, body.slice(headline).trimStart()]
+        .filter(Boolean).join('\n\n'));
     const more = named.filter((s) => !lost.includes(s) && !places(text, s));
     if (more.length === 0) return text;
     lost.push(...more);

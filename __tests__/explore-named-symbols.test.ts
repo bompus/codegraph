@@ -60,6 +60,11 @@ describe('the cut', () => {
     ]);
   });
 
+  it('puts the rows above a section that comes before the headline, not inside it', () => {
+    const body = '**Dynamic boundaries**\n\n- a site\n\n**Exploration: q**\n\nFound 1 symbol';
+    expect(cutKeepingNamed(body, symbols('getNodeById'), (t) => t)).toBe(`**Named in the query**\n- \`getNodeById\` (function) src/db.ts:4\n\n${body}`);
+  });
+
   it('puts the rows after a body of one line', () => {
     expect(cutKeepingNamed('**Exploration: q**', symbols('getNodeById'), (t) => t)).toBe('**Exploration: q**\n\n**Named in the query**\n- `getNodeById` (function) src/db.ts:4');
   });
