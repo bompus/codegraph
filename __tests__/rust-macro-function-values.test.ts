@@ -610,6 +610,19 @@ fn in_a_tuple(items: &[(usize, usize)]) -> usize {
 suite! {
     fn hidden() { let far = near(); far.poll(); }
 }
+
+suite! {
+    impl Near { fn inside() { near(); } }
+    mod deeper { fn below() { near(); } }
+}
+
+fn item_inside() {
+    assert!({ fn local() -> usize { double(1) } local() == 2 });
+}
+
+fn pointer_type() {
+    assert!({ let f: fn() -> usize = count; f() == 0 });
+}
 `;
 
 describe('Rust: names in a macro and in a closure mean what they are bound to', () => {
@@ -660,6 +673,8 @@ describe('Rust: names in a macro and in a closure mean what they are bound to', 
   });
 
   it('reads nothing in a macro that is given whole functions', () => {
+    expect(outOf('item_inside')).toEqual([]);
+    expect(outOf('pointer_type')).toEqual(['calls count', 'references count']);
     const file = cg!.getNodesInFile('src/lib.rs').find((n) => n.kind === 'file')!;
     expect(cg!.getOutgoingEdges(file.id).filter((e) => e.kind === 'calls')).toEqual([]);
   });

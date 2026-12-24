@@ -59,8 +59,8 @@ impl<'t> Rewrite<'t> {
         let text = text.trim();
         let own = matches!(scope.trim(), "" | "crate" | "self") && self.declared.contains(text);
         let listed = EXPRESSION_MACROS.contains(&text);
-        // (`rt_test! { fn a() { … } }` is given items, which no call takes.)
-        if !listed && (!own || tokens(args).iter().any(|t| self.text(*t) == "fn")) {
+        // (`rt_test! { fn a() { … } }` is given whole functions, whose code is their own.)
+        if !(listed || own) || (self.text(args).contains("fn ") && self.declares_function(args)) {
             return false;
         }
         self.names.insert(name.end_byte());
@@ -77,6 +77,14 @@ impl<'t> Rewrite<'t> {
         }
         self.group(&list, text == "json");
         true
+    }
+
+    /// Whether an `fn` with a name is anywhere in the group; the type `fn()` has none.
+    fn declares_function(&self, group: Node<'t>) -> bool {
+        stack_guard!();
+        let list = tokens(group);
+        list.windows(2).any(|pair| self.text(pair[0]) == "fn" && pair[1].kind() == "identifier")
+            || list.iter().any(|t| t.kind() == "token_tree" && self.declares_function(*t))
     }
 
     /// The group's last byte is no bracket when the file breaks off inside it.
