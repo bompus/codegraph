@@ -490,6 +490,12 @@ export const EXPLORE_MODES: readonly ExploreMode[] = ['map', 'snippets', 'source
  * codegraph_node or mode: "source" only when it needs them.
  */
 export const DEFAULT_EXPLORE_MODE: ExploreMode = 'map';
+/** The nodes of a name, or the object-literal members listed under it when it has none. */
+function nodesOrMembersNamed(cg: CodeGraph, name: string): Node[] {
+  const nodes = cg.getNodesByName(name);
+  return nodes.length > 0 ? nodes : cg.getMembersNamed(name);
+}
+
 const EXPLORE_MAP_MAX_CHARS = 4000;
 const MAP_FOLLOW_UP_NODE = 'For one symbol\'s body, call codegraph_node with its name and `includeCode: true` (a container returns its member outline).';
 const MAP_FOLLOW_UP_SOURCE = 'For the full source, call codegraph_explore with mode: "source".';
@@ -5466,7 +5472,7 @@ export class ToolHandler {
    * answers, with its handling of changed files.
    */
   private oneNameMap(cg: CodeGraph, query: string, nodeServed: boolean): ToolResult | null {
-    const symbol = onlyNamed(query, (name) => cg.getNodesByName(name), goPackageReaderFor(cg));
+    const symbol = onlyNamed(query, (name) => nodesOrMembersNamed(cg, name), goPackageReaderFor(cg));
     if (!symbol) return null;
     const isTest = this.testCodeReading(cg);
     const heading = `**Exploration: ${query.replace(/\s+/g, ' ').trim().slice(0, 160)}**\n\n`;
@@ -6106,7 +6112,13 @@ export class ToolHandler {
             .sort((a, b) => a.name.length - b.name.length)
             .slice(0, 3);
         }
-        if (raw.length === 0 && cands.length === 0 && isIdentifierShapedToken(t)) unresolvedNamedTokens.push(t);
+        // A name only an object literal's member has: asked for as surely as a function.
+        const members = raw.length === 0 ? cg.getMembersNamed(t) : [];
+        for (const member of members) {
+          subgraph.nodes.set(member.id, member);
+          for (const ids of [namedSeedIds, tierSeedIds, preciseValueSeedIds]) ids.add(member.id);
+        }
+        if (raw.length === 0 && cands.length === 0 && isIdentifierShapedToken(t) && members.length === 0) unresolvedNamedTokens.push(t);
         // Bare lowercase words only seed defs their query-siblings corroborate
         // (see the NL-stopword guard above). Filtering CANDS (not picks) applies
         // the guard uniformly to both branches below, including the >3-def
@@ -9950,7 +9962,7 @@ export class ToolHandler {
         if (rows.length > 0) tables.set(fp, rows);
       }
       finalText = injectCompactSymbolTables(finalText, tables);
-      const named = mode === 'map' ? namedSymbols(matchQuery, (name) => cg.getNodesByName(name), goPackageReaderFor(cg)) : [];
+      const named = mode === 'map' ? namedSymbols(matchQuery, (name) => nodesOrMembersNamed(cg, name), goPackageReaderFor(cg)) : [];
       const compact = (text: string) => compactExploreText(text, mode, nodeServed, named);
       // (A file that changed since it was indexed has other lines at the indexed
       // places: the full map handles it.)
@@ -10395,7 +10407,7 @@ export class ToolHandler {
         outline = this.buildContainerOutline(cg, node);
       }
       if (!outline) {
-        code = await cg.getCode(node.id);
+        code = await cg.getCode(node);
       }
     }
     return this.formatNodeDetails(node, code, outline) + this.formatTrail(cg, node);
@@ -10928,6 +10940,8 @@ export class ToolHandler {
         const isGen = cg.generatedFilePredicate(exact.map((n) => n.filePath));
         return [...exact].sort((a, b) => (isGen(a.filePath) ? 1 : 0) - (isGen(b.filePath) ? 1 : 0));
       }
+      const members = cg.getMembersNamed(symbol);
+      if (members.length > 0) return members;
       // No exact match — use the single top fuzzy result (e.g. a file basename).
       const fuzzy = cg.searchNodes(symbol, { limit: 10 });
       return fuzzy[0] ? [fuzzy[0].node] : [];
@@ -10938,7 +10952,7 @@ export class ToolHandler {
     // exact-name index's — shared with explore's resolution. No match is no
     // match: a qualified lookup must not fall back to a fuzzy file hit (#173).
     const exactMatches = qualifiedSymbolMatches(cg, symbol, goPackageReaderFor(cg));
-    if (exactMatches.length === 0) return [];
+    if (exactMatches.length === 0) return cg.getMembersNamed(lastQualifierPart(symbol)).filter((n) => matchesSymbol(n, symbol));
 
     // Down-rank generated files (.pb.go, .pulsar.go, _grpc.pb.go, and anything
     // whose header declares it generated) so a flow query prefers the keeper

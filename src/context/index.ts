@@ -30,6 +30,7 @@ import {
   blankNonAsciiWords, splitAtCjkSwitches, meetsQueryWordFloor,
 } from '../search/query-utils';
 import { LOW_CONFIDENCE_MARKER } from './markers';
+import { listedMemberOwner } from '../search/object-member-names';
 import { findNamedCopybooks, isCopybookInclude } from '../graph/cobol-copybooks';
 import { describeSynthesizedHop } from '../graph/synthesized-hop';
 
@@ -214,6 +215,8 @@ const HIGH_VALUE_NODE_KINDS: NodeKind[] = [
 const MEMBER_NODE_KINDS: NodeKind[] = ['property', 'field', 'enum_member'];
 /** Members a member can be held by before its declaration: an object literal nests no deeper (extraction's own bound, and one more for the declaration). */
 const MEMBER_OWNER_MAX_LEVELS = 33;
+/** Words of a query looked for in the lists of object literals: a question's, not a pasted log's. */
+const MEMBER_TERMS = 16;
 
 /**
  * Default options for finding relevant context
@@ -1141,6 +1144,12 @@ export class ContextBuilder {
           else members.set(r.node.id, { ...r });
         }
       }
+      // The members object literals list by name, for the words a question has.
+      for (const term of extractSearchTerms(query).slice(0, MEMBER_TERMS)) {
+        for (const r of this.queries.findObjectMembers(term, opts.searchLimit)) {
+          if (!isTestFile(r.node.filePath) || isTestQuery) members.set(r.node.id, { node: r.node, score: r.score + (members.get(r.node.id)?.score ?? 0) });
+        }
+      }
       filteredResults = [...members.values()].sort((a, b) => b.score - a.score).slice(0, opts.searchLimit);
       memberEntryIds = new Set(filteredResults.map((r) => r.node.id));
     }
@@ -1241,6 +1250,12 @@ export class ContextBuilder {
         let id = result.node.id;
         for (let level = 0; level < MEMBER_OWNER_MAX_LEVELS && !placed.has(id); level++) {
           placed.add(id);
+          const listedOwner = listedMemberOwner(id);
+          if (listedOwner) {
+            const owner = this.queries.getNodeById(listedOwner);
+            if (owner) nodes.set(owner.id, owner);
+            break;
+          }
           const held = this.queries.getIncomingEdges(id, ['contains'])[0];
           const owner = held ? this.queries.getNodeById(held.source) : null;
           if (!held || !owner || owner.kind === 'file') break;
@@ -1509,8 +1524,8 @@ export class ContextBuilder {
    * @param nodeId - ID of the node
    * @returns Code string or null if not found
    */
-  async getCode(nodeId: string): Promise<string | null> {
-    const node = this.queries.getNodeById(nodeId);
+  async getCode(nodeOrId: string | Node): Promise<string | null> {
+    const node = typeof nodeOrId === 'string' ? this.queries.getNodeById(nodeOrId) : nodeOrId;
     if (!node) {
       return null;
     }

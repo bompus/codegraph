@@ -35,7 +35,8 @@ import {
 } from './types';
 import { DatabaseConnection, getDatabasePath, removeDatabaseFiles } from './db';
 import { WalCheckpointValve, resolveWalValveMb } from './db/wal-valve';
-import { withoutObjectDataMembers } from './resolution/object-members';
+import { isObjectDataMember, withoutObjectDataMembers } from './resolution/object-members';
+import { listedMemberOwner } from './search/object-member-names';
 import { QueryBuilder, type NodeSpan } from './db/queries';
 import { importPathKeys, moduleReferenceKeys } from './db/reference-tail';
 import {
@@ -3042,6 +3043,23 @@ export class CodeGraph {
       .map((r) => r.node);
   }
 
+  /** The members of object literals of exactly this name that have no node: each a `field` made from its owner's list. */
+  getMembersNamed(name: string): Node[] {
+    return this.queries.findObjectMembers(name, 20).map((r) => r.node).filter((n) => n.name === name);
+  }
+
+  /** The declaration that holds an object literal's member, listed or a node; null for any other node. */
+  getMemberHolder(node: Node): Node | null {
+    const listed = listedMemberOwner(node.id);
+    if (listed) return this.getNode(listed);
+    let holder: Node | null = null;
+    for (let held: Node | null = node; held && isObjectDataMember(held); held = holder) {
+      const above: Edge | undefined = this.getIncomingEdges(held.id, ['contains'])[0];
+      holder = above ? this.getNode(above.source) : null;
+    }
+    return holder;
+  }
+
   /**
    * Search nodes by text
    */
@@ -3663,8 +3681,8 @@ export class CodeGraph {
    * @param nodeId - ID of the node
    * @returns Code string or null if not found
    */
-  async getCode(nodeId: string): Promise<string | null> {
-    return this.contextBuilder.getCode(nodeId);
+  async getCode(node: string | Node): Promise<string | null> {
+    return this.contextBuilder.getCode(node);
   }
 
   /** Indexed source and include sites for copybooks named in the query. */

@@ -26,7 +26,7 @@ import { CROSS_PROCESS_EDGE_SQL } from '../resolution/cross-process-links';
 import { splitIdentifierSegments } from '../search/identifier-segments';
 import { isModuleKey, referenceNameTail, MEMBER_TAIL_SQL, MODULE_PARKED_SQL } from './reference-tail';
 import { OBJECT_DATA_MEMBER_SQL } from '../resolution/object-members';
-import { findListedMembers, memberNameWords } from '../search/object-member-names';
+import { findListedMembers, listedMemberId, memberNameWords } from '../search/object-member-names';
 import { ParameterFlowQueries } from './parameter-flow-queries';
 import { NAME_SUBSTRING_KINDS, buildNameSubstringIndex, searchNameSubstring, type NameSubstringIndex } from './name-substring-index';
 
@@ -2242,7 +2242,7 @@ export class QueryBuilder {
         const { id, qualifiedName, filePath, language, updatedAt } = rowToNode(row);
         const path = [...member.path, member.name].join('::');
         found.push({
-          node: { id: `${id}::${path}@${member.startLine}`, kind: 'field', name: member.name, qualifiedName: `${qualifiedName}::${path}`, filePath, language, startLine: member.startLine, endLine: member.endLine, startColumn: 0, endColumn: 0, updatedAt },
+          node: { id: listedMemberId(id, member), kind: 'field', name: member.name, qualifiedName: `${qualifiedName}::${path}`, filePath, language, startLine: member.startLine, endLine: member.endLine, startColumn: 0, endColumn: 0, updatedAt },
           score: member.match * (LISTED_WHOLE_NAME / 3),
         });
       }

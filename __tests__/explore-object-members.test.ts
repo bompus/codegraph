@@ -1,0 +1,68 @@
+/**
+ * `codegraph_explore` and `codegraph_node` answer for a member of an object
+ * literal that has no node, from the list its owner keeps (upstream #3408).
+ */
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { CodeGraph } from '../src';
+import { ToolHandler } from '../src/mcp/tools';
+
+// (A file of a few hundred lines is shown whole, whatever is asked of it.)
+const FILES = {
+  'settings.ts': `export const SETTINGS = {
+${Array.from({ length: 2000 }, (_, i) => `  padding${i}: ${i},`).join('\n')}
+  sessionIdleMinutes: 30,
+  billing: {
+    invoiceGraceDays: 14,
+  },
+};
+`,
+  'session.ts': `import { SETTINGS } from './settings';
+export function resetIdleTimer(now: number) { return now + SETTINGS.sessionIdleMinutes; }
+`,
+};
+
+describe('a member of an object literal with no node', () => {
+  let dir: string;
+  let cg: CodeGraph;
+  const call = async (tool: string, args: Record<string, unknown>) => (await new ToolHandler(cg).execute(tool, args)).content[0]!.text;
+  beforeAll(async () => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-explore-members-'));
+    for (const [file, text] of Object.entries(FILES)) fs.writeFileSync(path.join(dir, file), text);
+    cg = await CodeGraph.init(dir, { index: true });
+  });
+  afterAll(() => { cg.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+
+  it('is explore\'s answer to its name, with what uses the object that holds it', async () => {
+    const map = await call('codegraph_explore', { query: 'where is sessionIdleMinutes defined', mode: 'map' });
+    expect(map).toContain('- `sessionIdleMinutes` (field) :2002\n2002\t  sessionIdleMinutes: 30,');
+    expect(map).toContain('**`SETTINGS` (settings.ts:1), which holds it, is used by 1 symbol in 1 file**\n- `session.ts`: top level :1 (import)');
+  });
+
+  it('stands beside the other names of a query, and is not called unknown', async () => {
+    const map = await call('codegraph_explore', { query: 'invoiceGraceDays resetIdleTimer', mode: 'map' });
+    expect(map).toMatch(/`invoiceGraceDays` \(field\) :2004/);
+    expect(map).toContain('resetIdleTimer');
+    expect(map).not.toContain('Not in the index');
+    expect(await call('codegraph_explore', { query: 'invoiceGraceWeeks resetIdleTimer', mode: 'map' })).toContain('invoiceGraceWeeks');
+  });
+
+  it('is shown in its lines by source mode, not the whole object, and found by a word when nothing else is', async () => {
+    for (const query of ['sessionIdleMinutes', 'grace']) {
+      const source = await call('codegraph_explore', { query, mode: 'source' });
+      expect(source, query).toMatch(query === 'grace' ? /\n2004\t {4}invoiceGraceDays: 14,/ : /\n2002\t {2}sessionIdleMinutes: 30,/);
+      expect(source.match(/^\d+\t/gm)!.length, query).toBeLessThan(60);
+    }
+  });
+
+  it('is codegraph_node\'s answer, by its name or with its owner', async () => {
+    for (const symbol of ['invoiceGraceDays', 'SETTINGS.billing.invoiceGraceDays']) {
+      const text = await call('codegraph_node', { symbol, includeCode: true });
+      expect(text, symbol).toContain('settings.ts:2004');
+      expect(text, symbol).toContain('invoiceGraceDays: 14,');
+    }
+    expect(await call('codegraph_node', { symbol: 'Other.invoiceGraceDays' })).toContain('not found');
+  });
+});

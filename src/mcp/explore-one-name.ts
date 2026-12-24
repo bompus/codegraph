@@ -80,7 +80,9 @@ export function oneNameAnswer(ctx: OneNameContext, symbol: NamedSymbol): { text:
 
 function definitionParts(ctx: OneNameContext, node: Node, lines: readonly string[]) {
   const { cg } = ctx;
-  const incoming = cg.getIncomingEdgesTo([node.id], [...USES]);
+  // The graph records what uses the object, not which member of it.
+  const holder = cg.getMemberHolder(node);
+  const incoming = cg.getIncomingEdgesTo([(holder ?? node).id], [...USES]);
   const outgoing = CALLABLE.has(node.kind) ? cg.getOutgoingEdgesFrom([node.id], ['calls', 'instantiates']) : [];
   const nodes = cg.getNodesByIds([...new Set([...incoming.map((e) => e.source), ...outgoing.map((e) => e.target)])]);
   const users = new Map<string, User>();
@@ -120,7 +122,7 @@ function definitionParts(ctx: OneNameContext, node: Node, lines: readonly string
       out.push(`Calls: ${capped(callees.map((n) => `\`${n.name}\` ${n.filePath === node.filePath ? '' : n.filePath}:${n.startLine}`), Math.min(size.members, 20))}`);
     }
     const used = [...code.values()].flat();
-    if (used.length > 0) out.push('', `**Used by ${count(used.length, 'symbol')} in ${count(code.size, 'file')}**`, ...fileLines(ctx, code, size, node));
+    if (used.length > 0) out.push('', `**${holder ? `\`${holder.name}\` (${holder.filePath}:${holder.startLine}), which holds it, is used` : 'Used'} by ${count(used.length, 'symbol')} in ${count(code.size, 'file')}**`, ...fileLines(ctx, code, size, node));
     else out.push('', tests.size > 0 ? '**Used only by tests**' : loose.length > 0 ? '**No use is tied to it**' : '**Nothing in the index uses it**');
     if (loose.length > 0) {
       out.push(`${count(loose.length, 'symbol')} with a \`${node.name}\` not tied to any definition: ${capped(loose.map((n) => `\`${n.name}\` ${n.filePath}:${n.line}`), 5)}`);
