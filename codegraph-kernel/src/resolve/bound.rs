@@ -729,7 +729,7 @@ if site.language == "dart" && site.reference_kind == "calls" {
     /// assignment (tuple targets included), an import, a loop or `with`
     /// target, a nested class. Statements of its methods and nested classes
     /// don't count.
-    fn python_class_body_binds(&mut self, class: &KNode, name: &str) -> Res<bool> {
+    pub(super) fn python_class_body_binds(&mut self, class: &KNode, name: &str) -> Res<bool> {
         let Some(source) = self.read_file(&class.file_path) else {
             return Ok(true);
         };

@@ -964,6 +964,10 @@ if super::lang_scope::is_dart_member_read(r) {
     }
 
     fn resolve_ref_scoped(&mut self, r: &ResolveRefIn) -> Res<ResolveOutcome> {
+        if r.language == "rust" && r.reference_kind == "function_ref" && r.reference_name.contains("::") {
+            let call = self.resolve_ref_scoped(&r.clone().naming(&r.reference_name, "calls"))?;
+            return self.rust_path_value(r, call);
+        }
         // A Python call on an element of a collection is the project's one
         // method of the name in a module the file has in hand, or nothing: the
         // collection's name says nothing of the element's class, and no name
@@ -1331,7 +1335,7 @@ if super::lang_scope::is_dart_member_read(r) {
         //   builtin/external → CFML/jvm/razor/phpStatic arms all dead →
         //   prefilter → frameworks (TS) → boundReceiver (dead) → chain guard
         //   (dead) → viaImport → name-match → post-checks → first-max.
-        if self.is_built_in_or_external(r) {
+        if self.is_built_in_or_external(r) || (r.language == "python" && self.python_unbound_builtin(r)?) {
             return Ok(ResolveOutcome::unresolved());
         }
         // `function_ref` (#756) has a dedicated, strictly-gated TS path that
