@@ -12,6 +12,7 @@ import { UnresolvedRef,  ResolutionContext, ImportMapping } from './types';
 import { applyAliases, aliasAndBaseUrlCandidates, type AliasMap } from './path-aliases';
 import { resolveWorkspaceImport, workspaceImportTargets, type WorkspaceImportTargets } from './workspace-packages';
 import { readDirEntries } from '../directory';
+import { readRegularFileSync } from '../file-limits';
 
 /**
  * Extension resolution order by language
@@ -775,7 +776,7 @@ export function loadCppIncludeDirsFromCompileDB(projectRoot: string): string[] |
 /** The include directories the compilation database at `dbPath` names; null when it can't be read. */
 export function readCompileDbIncludeDirs(dbPath: string, projectRoot: string): string[] | null {
   try {
-    const content = fs.readFileSync(dbPath, 'utf-8');
+    const content = readRegularFileSync(dbPath, 'utf-8');
     const entries = JSON.parse(content) as Array<{
       directory: string;
       command?: string;
