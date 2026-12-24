@@ -68,6 +68,14 @@ fn is_bodiless_ctor(kind: &str) -> bool {
     matches!(kind, "constant_constructor_signature" | "redirecting_factory_constructor_signature")
 }
 
+/// The part of a primary constructor written among the class's members:
+/// `this : y = x + 1 { … }`.
+fn is_primary_ctor_body(node: Node) -> bool {
+    let mut cursor = node.walk();
+    let found = node.named_children(&mut cursor).any(|c| c.kind() == "primary_constructor_body_signature");
+    found
+}
+
 /// DART_LOWERCASE_TYPES (dart.ts) — Dart's lowercase built-in types, which a
 /// type argument can name: `<int>`, `<void>`.
 fn is_lowercase_type(name: &str) -> bool {
@@ -198,6 +206,9 @@ pub struct Walker<'t> {
     fs_values: HashMap<String, u32>,
     fs_value_counts: HashMap<String, u32>,
     value_scopes: Vec<ValueScope<'t>>,
+    /// The last named primary constructor, by its type's row: its body part
+    /// (`this { … }`) is written among that type's members.
+    primary_ctor: Option<(u32, u32, String)>,
 }
 
 pub fn extract(file_path: &str, source: &str) -> Result<EmitOut, String> {
@@ -220,6 +231,7 @@ pub fn extract(file_path: &str, source: &str) -> Result<EmitOut, String> {
         fs_values: HashMap::new(),
         fs_value_counts: HashMap::new(),
         value_scopes: Vec::new(),
+            primary_ctor: None,
     };
 
     // File node (tree-sitter.ts:508-521).
@@ -803,10 +815,18 @@ impl<'t> Walker<'t> {
             return;
         }
         let name = self.extract_name(node);
-        // isMisparsedFunction — the unnamed ctor: body-only walk.
+        // isMisparsedFunction — the unnamed ctor: body-only walk. The body part
+        // of a named primary constructor is that constructor's.
         if self.is_misparsed_function(node) {
-            if let Some(body) = self.resolve_body(node) {
-                self.visit_body(body);
+            let Some(body) = self.resolve_body(node) else { return };
+            let owner = self.top_row();
+            match self.primary_ctor.clone().filter(|(of, ..)| *of == owner && is_primary_ctor_body(node)) {
+                Some((_, row, name)) => {
+                    self.stack.push(Scope { row, kind: "method", name });
+                    self.visit_body(body);
+                    self.stack.pop();
+                }
+                None => self.visit_body(body),
             }
             return;
         }
@@ -866,7 +886,7 @@ impl<'t> Walker<'t> {
         self.primary_ctor_type_refs(node, row);
         self.extract_decorators_for(node, row);
         self.stack.push(Scope { row, kind: "class", name });
-        self.named_primary_ctor(node);
+        self.primary_ctor = self.named_primary_ctor(node, row);
         let body = resolved_body.unwrap_or(node);
         let mut cursor = body.walk();
         let children: Vec<Node<'t>> = body.named_children(&mut cursor).collect();
@@ -900,7 +920,7 @@ impl<'t> Walker<'t> {
         self.primary_ctor_type_refs(node, row);
         // No extractDecoratorsFor on the enum path.
         self.stack.push(Scope { row, kind: "enum", name });
-        self.named_primary_ctor(node);
+        self.primary_ctor = self.named_primary_ctor(node, row);
         let mut cursor = body.walk();
         let children: Vec<Node<'t>> = body.named_children(&mut cursor).collect();
         for child in children {
@@ -930,18 +950,16 @@ impl<'t> Walker<'t> {
     /// primary constructor, `class Point.origin(final int x)`, is the type's
     /// named constructor: a method named `origin` returning the type (on top
     /// of the stack), which a call `Point.origin(…)` links.
-    fn named_primary_ctor(&mut self, node: Node<'t>) {
-        let Some(ctor) = node.child_by_field_name("primary_constructor") else { return };
-        let Some(name) = ctor.child_by_field_name("name").filter(|n| n.kind() == "identifier") else {
-            return;
-        };
+    fn named_primary_ctor(&mut self, node: Node<'t>, owner: u32) -> Option<(u32, u32, String)> {
+        let ctor = node.child_by_field_name("primary_constructor")?;
+        let name = ctor.child_by_field_name("name").filter(|n| n.kind() == "identifier")?;
         let type_name = self.stack.last().map(|s| s.name.clone());
         let signature = ctor
             .child_by_field_name("parameters")
             .map(|p| self.text(p).trim().to_string())
             .filter(|s| !s.is_empty());
         let name = self.text(name).to_string();
-        self.create_node(
+        let row = self.create_node(
             "method",
             &name,
             ctor,
@@ -954,7 +972,8 @@ impl<'t> Walker<'t> {
                 return_type: type_name,
                 end_line_override: None,
             },
-        );
+        )?;
+        Some((owner, row, name))
     }
 
     /// extractEnumMembers (:1958) — one enum_member per constant, positioned
@@ -1463,8 +1482,7 @@ impl<'t> Walker<'t> {
         // The part of a Dart 3.13 primary constructor written in the class
         // body, `this : y = x + 1 { … }`, belongs to the constructor the
         // header declares: its body runs as the unnamed constructor's does.
-        let mut cursor = node.walk();
-        if node.named_children(&mut cursor).any(|c| c.kind() == "primary_constructor_body_signature") {
+        if is_primary_ctor_body(node) {
             return true;
         }
         match self.ctor_info(node) {

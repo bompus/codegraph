@@ -129,6 +129,29 @@ describe('Dart primary constructors: extraction (#3270)', () => {
     return result!;
   }
 
+  it.each(BACKENDS)('gives the body part of a named constructor its calls, and an unnamed one the class (%s)', (backend) => {
+    const result = extract(backend, 'lib/parts.dart', `class Point.origin(int x) {
+  final int y;
+  this : y = x { log(x); }
+  void other() { more(); }
+}
+class Plain(int x) {
+  this { plain(x); }
+}
+enum Tone.of(int x) {
+  a.of(1);
+  this { tone(x); }
+}
+`);
+    const names = new Map(result.nodes.map((n) => [n.id, n.qualifiedName]));
+    expect(result.unresolvedReferences.filter((r) => r.referenceKind === 'calls').map((r) => `${names.get(r.fromNodeId)} calls ${r.referenceName}`).sort()).toEqual([
+      'Plain calls plain',
+      'Point::origin calls log',
+      'Point::other calls more',
+      'Tone::of calls tone',
+    ]);
+  });
+
   it.each(BACKENDS)('names each class of the issue and keeps its members (%s)', (backend) => {
     const result = extract(backend, 'lib/forms.dart', ISSUE);
     expect(nodesOf(result)).toEqual([

@@ -904,6 +904,9 @@ export class TreeSitterExtractor {
   // each assigned target is a genuine possible callee. Same-body locality is
   // the precision guard (the #932 table-dispatch philosophy scoped to locals).
   private cppLocalFnPtrs = new Map<string, Map<string, Set<string>>>();
+  // The last named primary constructor of a Dart type (`owner`), whose body
+  // part (`this { … }`) is written among that type's members.
+  private dartPrimaryCtor: { owner: string; id: string } | null = null;
   private methodIndex: Map<string, string> | null = null; // lookup key → node ID for Pascal defProc lookup
   // Paren-less Pascal names (#2514): the names each routine or anonymous
   // method being walked declares itself (innermost last), the class the
@@ -2933,9 +2936,14 @@ export class TreeSitterExtractor {
     if (this.extractor.isMisparsedFunction?.(name, node)) {
       const body = this.extractor.resolveBody?.(node, this.extractor.bodyField)
         ?? getChildByField(node, this.extractor.bodyField);
+      const ctor = this.dartPrimaryCtor;
+      const ofCtor = ctor?.owner === this.nodeStack[this.nodeStack.length - 1] &&
+        node.namedChildren.some((c) => c.type === 'primary_constructor_body_signature');
+      if (ctor && ofCtor) this.nodeStack.push(ctor.id);
       if (body) {
         this.visitFunctionBody(body, '');
       }
+      if (ctor && ofCtor) this.nodeStack.pop();
       return;
     }
 
@@ -8831,13 +8839,14 @@ export class TreeSitterExtractor {
     if (!ctor || name?.type !== 'identifier') return;
     const parameters = getChildByField(ctor, 'parameters');
     const signature = parameters ? getNodeText(parameters, this.source).trim() : '';
-    this.createNode('method', getNodeText(name, this.source), ctor, {
+    const created = this.createNode('method', getNodeText(name, this.source), ctor, {
       signature: signature || undefined,
       visibility: 'public',
       isAsync: false,
       isStatic: false,
       returnType: typeName,
     });
+    this.dartPrimaryCtor = created && { owner: this.nodeStack[this.nodeStack.length - 1]!, id: created.id };
   }
 
   /**
