@@ -154,26 +154,8 @@ impl<'t> Walker<'t> {
         }
         // Scan 2: preceding siblings (TS class style — inert for scala where
         // annotations are children, ported for fidelity).
-        if let Some(parent) = decl.parent() {
-            let decl_start = decl.start_byte();
-            let mut decl_idx: Option<usize> = None;
-            for i in 0..parent.named_child_count() {
-                if let Some(sib) = parent.named_child(i) {
-                    if sib.start_byte() == decl_start {
-                        decl_idx = Some(i);
-                        break;
-                    }
-                }
-            }
-            if let Some(di) = decl_idx {
-                for j in (0..di).rev() {
-                    let Some(sib) = parent.named_child(j) else { continue };
-                    if !matches!(sib.kind(), "decorator" | "annotation" | "marker_annotation") {
-                        break;
-                    }
-                    self.consider_decorator(sib, decorated_row);
-                }
-            }
+        for sib in crate::walker::decorators_before(decl, &[]) {
+            self.consider_decorator(sib, decorated_row);
         }
     }
 

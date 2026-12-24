@@ -26,6 +26,7 @@ use crate::docstring::preceding_docstring;
 use crate::ids;
 use crate::textutil as util;
 use regex::Regex;
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 use tree_sitter::Node;
@@ -108,6 +109,8 @@ pub struct Walker<'t> {
     fs_values: HashMap<String, u32>,
     fs_value_counts: HashMap<String, u32>,
     value_scopes: Vec<ValueScope<'t>>,
+    /// By parent, the last method whose visibility was worked out: its start and the answer.
+    visibility_seen: RefCell<HashMap<usize, (usize, u8)>>,
 }
 
 pub fn extract(file_path: &str, source: &str) -> Result<EmitOut, String> {
@@ -130,6 +133,7 @@ pub fn extract(file_path: &str, source: &str) -> Result<EmitOut, String> {
         fs_values: HashMap::new(),
         fs_value_counts: HashMap::new(),
         value_scopes: Vec::new(),
+        visibility_seen: RefCell::new(HashMap::new()),
     };
 
     let line_count = w.cols.line_count();
@@ -233,22 +237,49 @@ impl<'t> Walker<'t> {
     /// Bug-for-bug: a BARE `private` line parses as identifier (invisible),
     /// and a matching call poisons every later sibling def regardless of
     /// ruby's actual arg-scoped semantics.
+    ///
+    /// The walk stops at the method it last answered for under the same parent
+    /// and takes that answer: nothing between the two changed it.
     fn visibility_of(&self, node: Node) -> u8 {
+        let parent = node.parent().map_or(0, |p| p.id());
+        let start = node.start_byte();
+        // Only a method further down than the remembered one may lean on it.
+        let seen = self
+            .visibility_seen
+            .borrow()
+            .get(&parent)
+            .copied()
+            .filter(|(at, _)| *at < start);
+        let mut visibility = 1; // public
         let mut sibling = node.prev_named_sibling();
         while let Some(s) = sibling {
+            if let Some((at, known)) = seen {
+                if s.start_byte() <= at {
+                    visibility = known;
+                    break;
+                }
+            }
             if s.kind() == "call" {
                 if let Some(method) = s.child_by_field_name("method") {
-                    match self.text(method) {
-                        "private" => return 2,
-                        "protected" => return 3,
-                        "public" => return 1,
-                        _ => {}
+                    let decided = match self.text(method) {
+                        "private" => Some(2),
+                        "protected" => Some(3),
+                        "public" => Some(1),
+                        _ => None,
+                    };
+                    if let Some(decided) = decided {
+                        visibility = decided;
+                        break;
                     }
                 }
             }
             sibling = s.prev_named_sibling();
         }
-        1 // public
+        let mut memo = self.visibility_seen.borrow_mut();
+        if memo.get(&parent).is_none_or(|(at, _)| *at < start) {
+            memo.insert(parent, (start, visibility));
+        }
+        visibility
     }
 
     // --- the visitNode hook (languages/ruby.ts:19-76) ---------------------------
