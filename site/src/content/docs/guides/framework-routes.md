@@ -28,7 +28,7 @@ CodeGraph detects web-framework routing files and emits `route` nodes linked by 
 | **Play** | `GET`/`POST`/… verb routes in `conf/routes` → `Controller.method` actions (Scala + Java), including projects kept in subdirectories |
 | **Gin / chi / gorilla / mux** | `r.GET(...)`, `router.HandleFunc(...)` |
 | **Axum / actix / Rocket** | `.route("/x", get(handler))` |
-| **ASP.NET** | `[HttpGet("/x")]` attributes on action methods and FastEndpoints `Configure()` verb calls |
+| **ASP.NET** | Controller attribute routes: `[Route]` on the class or its base class, `[HttpGet]` and the other verb attributes, `[AcceptVerbs]`, with `[controller]`, `[action]` and `[area]` filled in; FastEndpoints `Configure()` verb calls |
 | **Vapor** | `app.get("x", use: handler)` and route-owned closure body calls; `use: Controller.show` links to that type's `show` (nested types and extensions included), `use: self.index` to the collection's own |
 | **React Router / Remix** | JSX/data-router pages with nested children, constant paths, `Component` and lazy module exports; literal framework-mode arrays; default Remix and registered `flatRoutes()` file pages, linked to named default components (or an RSC route module's `ServerComponent`) |
 | **SvelteKit** | Route component nodes, named by URL: `(group)` folders dropped, `[id=matcher]` read as `:id` |

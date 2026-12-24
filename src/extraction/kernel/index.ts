@@ -16,7 +16,7 @@ import type { Binding, ExtractionResult, Language, Node } from '../../types';
 import { commonJsRequireRefs } from '../commonjs-requires';
 import { indexParseBudgetMs, noteParseTimeout, parseTimeoutResult, timedOutBudgetMs } from '../parse-timeout';
 import { EXTRACTORS } from '../languages';
-import { getKernel, kernelSupports } from './loader';
+import { getKernel, kernelSupports, type KernelModule } from './loader';
 import { decodeExtractBuffers } from './decode';
 import { captureLiterals } from '../literal-capture';
 import {
@@ -417,6 +417,15 @@ export function tryKernelBindings(filePath: string, source: string, language: La
       process.stderr.write(`[codegraph-kernel] ${language} bindings failed (${message}) — this file has no binding rows\n`);
     }
     return null;
+  }
+}
+
+/** What Rust expression macros' arguments use, for the generic extractor's path; empty when the kernel can't say. */
+export function tryKernelRustMacroRefs(source: string): ReturnType<NonNullable<KernelModule['rustMacroRefs']>> {
+  try {
+    return getKernel()?.rustMacroRefs?.(source, indexParseBudgetMs(source.length)) ?? [];
+  } catch {
+    return []; // too deep, or out of time: the file keeps what the extractor reads itself
   }
 }
 
