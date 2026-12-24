@@ -768,8 +768,9 @@ impl KernelResolver {
             let name = want.member_name.as_deref().unwrap_or(&want.exported_name);
             return self.python_module_symbol(file_path, name, depth, &mut HashSet::new());
         }
-        // A module's own export of the name answers before any module's member of
-        // an object, whichever `export *` line comes first (#3233).
+        // Among what `export *` lines hand on, a module's own export of the name
+        // answers before any module's member of an object, whichever line comes
+        // first (#3233). What a file exports by name beats every star line.
         let mut found = self.walk_exports(file_path, want, language, &mut visited.clone(), depth, false)?;
         if found.is_none() {
             found = self.walk_exports(file_path, want, language, visited, depth, true)?;
@@ -834,36 +835,39 @@ impl KernelResolver {
             if rex.kind == "named" && rex.exported_name.as_deref() == Some(target_name.as_str()) {
                 let next = self.resolve_import_path(&rex.source, file_path, language)?;
                 let Some(next) = next else { continue };
-                let chained = self.walk_exports(
-                    &next,
-                    &ExportWant {
-                        is_default: rex.original_name.as_deref() == Some("default"),
-                        is_namespace: false,
-                        exported_name: rex.original_name.clone().unwrap_or_default(),
-                        member_name: None,
-                    },
-                    language,
-                    visited,
-                    depth + 1,
-                    members,
-                )?;
-                if chained.is_some() {
+                let want = ExportWant {
+                    is_default: rex.original_name.as_deref() == Some("default"),
+                    is_namespace: false,
+                    exported_name: rex.original_name.clone().unwrap_or_default(),
+                    member_name: None,
+                };
+                // Named here, so what it reaches is the answer, a member too,
+                // before any star line's.
+                let mut chained = None;
+                if !members {
+                    chained = self.walk_exports(&next, &want, language, &mut visited.clone(), depth + 1, false)?;
+                }
+                if chained.is_none() {
+                    chained = self.walk_exports(&next, &want, language, visited, depth + 1, true)?;
+                }
+                if chained.is_some() || self.namespace_export_module(&next, &want.exported_name, language, &mut HashSet::new())?.is_some() {
                     return Ok(chained);
                 }
             }
         }
+        // A namespace this file exports by name is no node, and no star line's.
+        if !want.is_namespace && !want.is_default && self.named_namespace_source(file_path, &want.exported_name, language)?.is_some() {
+            return Ok(None);
+        }
         // Namespace exports consume one path segment without exposing their members flat.
         if want.is_namespace {
             if let Some((head, rest)) = want.member_name.as_deref().and_then(|m| m.split_once('.')) {
-                if let Some(rex) = reexports.iter().find(|r| r.kind == "namespace" && r.exported_name.as_deref() == Some(head)) {
-                    let result = if let Some(next) = self.resolve_import_path(&rex.source, file_path, language)? {
-                        self.walk_exports(&next, &ExportWant {
-                            is_default: false, is_namespace: true,
-                            exported_name: rest.split('.').next().unwrap_or("").to_string(),
-                            member_name: Some(rest.to_string()),
-                        }, language, visited, depth + 1, members)?
-                    } else { None };
-                    return Ok(result);
+                if let Some(next) = self.namespace_export_module(file_path, head, language, &mut HashSet::new())? {
+                    return self.walk_exports(&next, &ExportWant {
+                        is_default: false, is_namespace: true,
+                        exported_name: rest.split('.').next().unwrap_or("").to_string(),
+                        member_name: Some(rest.to_string()),
+                    }, language, visited, depth + 1, members);
                 }
             }
         }
@@ -890,26 +894,48 @@ impl KernelResolver {
         if seen.len() > 16 || !seen.insert(format!("{file}\0{name}")) || self.file_export_index(file)?.by_name.contains_key(name) {
             return Ok(None);
         }
+        if let Some(source) = self.named_namespace_source(file, name, language)? {
+            return Ok(Some(source));
+        }
+        // By name first: it beats every star line.
         let reexports = self.reexports(file)?;
-        if let Some(rex) = reexports.iter().find(|r| r.kind == "namespace" && r.exported_name.as_deref() == Some(name)) {
-            return self.resolve_import_path(&rex.source, file, language);
-        }
-        let local = self.bindings(file)?.iter().find(|b| b.kind == "import" && b.exported_as.as_deref() == Some(name)).map(|b| b.name.clone());
-        if let Some(local) = local {
-            let import = self.import_mappings(file)?.iter().find(|m| m.is_namespace && m.local_name == local).cloned();
-            if let Some(import) = import { return self.resolve_import_path(&import.source, file, language); }
-        }
-        for rex in reexports.iter() {
-            let wanted = match rex.kind {
-                "wildcard" => name.to_string(),
-                "named" if rex.exported_name.as_deref() == Some(name) => rex.original_name.clone().unwrap_or_default(),
-                _ => continue,
-            };
-            if let Some(next) = self.resolve_import_path(&rex.source, file, language)? {
-                if let Some(found) = self.namespace_export_module(&next, &wanted, language, seen)? { return Ok(Some(found)); }
+        for kind in ["named", "wildcard"] {
+            for rex in reexports.iter().filter(|r| r.kind == kind) {
+                let wanted = match kind {
+                    "wildcard" => name.to_string(),
+                    _ if rex.exported_name.as_deref() == Some(name) => rex.original_name.clone().unwrap_or_default(),
+                    _ => continue,
+                };
+                if let Some(next) = self.resolve_import_path(&rex.source, file, language)? {
+                    if let Some(found) = self.namespace_export_module(&next, &wanted, language, seen)? { return Ok(Some(found)); }
+                }
             }
         }
         Ok(None)
+    }
+
+    /// The module `file` itself exports as the namespace `name`, by an `export
+    /// * as` line or an import of one it exports.
+    fn named_namespace_source(&mut self, file: &str, name: &str, language: &str) -> Res<Option<String>> {
+        if let Some(rex) = self.reexports(file)?.iter().find(|r| r.kind == "namespace" && r.exported_name.as_deref() == Some(name)) {
+            return self.resolve_import_path(&rex.source, file, language);
+        }
+        let local = self.bindings(file)?.iter().find(|b| b.kind == "import" && b.exported_as.as_deref() == Some(name)).map(|b| b.name.clone());
+        let Some(local) = local else { return Ok(None) };
+        let import = self.import_mappings(file)?.iter().find(|m| m.is_namespace && m.local_name == local).cloned();
+        import.map_or(Ok(None), |import| self.resolve_import_path(&import.source, file, language))
+    }
+
+    /// Whether `root` is a module's namespace in `file`: `import * as root`, or
+    /// an import of a name another module exports as one.
+    pub(super) fn is_namespace_import(&mut self, file: &str, root: &str, language: &str) -> Res<bool> {
+        let Some(import) = self.import_mappings(file)?.iter().find(|m| m.local_name == root).cloned() else { return Ok(false) };
+        if import.is_namespace {
+            return Ok(true);
+        }
+        let Some(module) = self.resolve_import_path(&import.source, file, language)? else { return Ok(false) };
+        let name = if import.is_default { "default" } else { &import.exported_name };
+        Ok(self.namespace_export_module(&module, name, language, &mut HashSet::new())?.is_some())
     }
 
     pub(super) fn memo_symbol_opt(

@@ -135,6 +135,52 @@ describe("the fork's own cases", () => {
   });
 
   it.each([
+    ['named line first', "export { mark } from './deaf.js'\nexport * from './mark.js'\n"],
+    ['star line first', "export * from './mark.js'\nexport { mark } from './deaf.js'\n"],
+  ])('answers with what a barrel exports by name before what a star line hands on: %s', async (_, barrel) => {
+    await index({
+      'deaf.ts': 'export const DEAF = { mark() { return 1; } };\nexport const { mark } = DEAF;\n',
+      'mark.ts': 'export function mark() { return 2; }\n',
+      'index.ts': barrel,
+      'use.ts': "import { mark } from './index.js'\nexport function use() { return mark(); }\n",
+    });
+    expect(callsFrom('use')).toEqual(['function DEAF::mark (deaf.ts:1)']);
+  });
+
+  it('takes a namespace a barrel exports by name before an object of the name behind a star line', async () => {
+    await index({
+      'object.ts': 'export const z = { fn() { return 2; } };\n',
+      'module.ts': 'export function fn() { return 1; }\n',
+      'as.ts': "export * from './object.js'\nexport * as z from './module.js'\n",
+      'clause.ts': "import * as z from './module.js'\nexport * from './object.js'\nexport { z }\n",
+      'handed.ts': "export * from './object.js'\nexport { z } from './as.js'\n",
+      'use.ts':
+        "import { z as a } from './as.js'\nimport { z as b } from './clause.js'\nimport { z as c } from './handed.js'\n" +
+        'export function use() { a.fn(); b.fn(); c.fn(); }\n',
+    });
+    const fn = 'function fn (module.ts:1)';
+    expect(callsFrom('use')).toEqual([fn, fn, fn]);
+  });
+
+  it('goes through a namespace inside a namespace, however either is exported', async () => {
+    await index({
+      'impl.ts': 'export function fn() { return 1; }\n',
+      'decoy.ts': 'export class Decoy { fn() {} }\n',
+      'schemas.ts': "export * as sub from './impl.js'\n",
+      'index.ts': "import * as z from './schemas.js'\nexport { z }\n",
+      'default.ts': "export * as default from './schemas.js'\n",
+      'barrel.ts': "export { sub } from './schemas.js'\n",
+      'star.ts': "export * from './schemas.js'\n",
+      'use.ts':
+        "import { z } from './index.js'\nimport M from './default.js'\nimport * as NS from './barrel.js'\nimport * as ST from './star.js'\n" +
+        'export function named() { z.sub.fn(); }\nexport function asDefault() { M.sub.fn(); }\n' +
+        'export function barrel() { NS.sub.fn(); }\nexport function star() { ST.sub.fn(); }\nexport function missing() { z.sub.gone(); }\n',
+    });
+    for (const caller of ['named', 'asDefault', 'barrel', 'star']) expect(callsFrom(caller), caller).toEqual(['function fn (impl.ts:1)']);
+    expect(callsFrom('missing')).toEqual([]);
+  });
+
+  it.each([
     'module.exports = function cast (o) { return o }\n',
     'exports = module.exports = function cast (o) { return o }\n',
     'module.exports = function * cast (o) { yield o }\n',
