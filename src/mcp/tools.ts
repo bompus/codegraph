@@ -39,6 +39,7 @@ import {
 import type { PendingFile } from '../sync';
 import type { Node, Edge, SearchResult, Subgraph, NodeKind, GraphStats, Language } from '../types';
 import type { NodeSpan } from '../db/queries';
+import { oneNameAnswer, onlyNamed } from './explore-one-name';
 import { asksOnlyForNamed, cutKeepingNamed, namedSymbols, sizeToNamed, type NamedSymbol } from './explore-named';
 import { isDistinctiveIdentifier, isQueryNameToken, isTestFile, isTestPath, normalizeNameToken, splitAtCjkSwitches, STOP_WORDS } from '../search/query-utils';
 import { groupDefinitions, isQualifiedSymbol, lastQualifierPart, matchesSymbol, qualifiedSymbolMatches } from '../graph/symbol-lookup';
@@ -490,6 +491,8 @@ export const EXPLORE_MODES: readonly ExploreMode[] = ['map', 'snippets', 'source
  */
 export const DEFAULT_EXPLORE_MODE: ExploreMode = 'map';
 const EXPLORE_MAP_MAX_CHARS = 4000;
+const MAP_FOLLOW_UP_NODE = 'For one symbol\'s body, call codegraph_node with its name and `includeCode: true` (a container returns its member outline).';
+const MAP_FOLLOW_UP_SOURCE = 'For the full source, call codegraph_explore with mode: "source".';
 const EXPLORE_SNIPPETS_MAX_CHARS = 8000;
 const EXPLORE_SNIPPET_LINES = 12;
 
@@ -874,9 +877,7 @@ export function compactExploreText(
     return (at > 0 ? cut.slice(0, at) : cut)
       + '\n\n... (compact response truncated; narrow the query or name the symbols you need)';
   });
-  const followUp = nodeServed
-    ? 'For one symbol\'s body, call codegraph_node with its name and `includeCode: true` (a container returns its member outline).'
-    : 'For the full source, call codegraph_explore with mode: "source".';
+  const followUp = nodeServed ? MAP_FOLLOW_UP_NODE : MAP_FOLLOW_UP_SOURCE;
   const hint = mode === 'map'
     ? `> Source omitted in compact map mode. ${followUp}`
     : `> Only the first ${EXPLORE_SNIPPET_LINES} lines of each returned excerpt are shown. ${followUp}`;
@@ -5462,6 +5463,35 @@ export class ToolHandler {
     }
   }
 
+  /**
+   * The map for a query that is one symbol's name, or null when it is another
+   * kind of query or a file changed since it was indexed: the general map then
+   * answers, with its handling of changed files.
+   */
+  private oneNameMap(cg: CodeGraph, query: string, nodeServed: boolean): ToolResult | null {
+    const symbol = onlyNamed(query, (name) => cg.getNodesByName(name));
+    if (!symbol) return null;
+    const isTest = this.testCodeReading(cg);
+    const heading = `**Exploration: ${query}**\n\n`;
+    const answer = oneNameAnswer({
+      cg,
+      maxChars: EXPLORE_MAP_MAX_CHARS - heading.length,
+      readLines: (file) => {
+        const absolute = validatePathWithinRoot(cg.getProjectRoot(), file);
+        if (!absolute || this.isFileStaleOnDisk(cg, file)) return null;
+        try { return readFileSync(absolute, 'utf8').split(/\r?\n/); } catch { return null; }
+      },
+      isTest,
+      label: (edge) => this.synthEdgeNote(edge) ?? this.edgeLabel(edge),
+      indirectTests: (users) => this.indirectTestNote(cg, users.map((node) => ({ node, edge: null! })), (p) => p, isTest),
+    }, symbol);
+    if (!answer) return null;
+    const text = `${heading}${answer.text}\n\n> ${nodeServed ? MAP_FOLLOW_UP_NODE : MAP_FOLLOW_UP_SOURCE}\n`;
+    const result = this.answerResult(cg, text, answer.files);
+    result[EXPLORE_EMISSION_KEY] = { projectRoot: cg.getProjectRoot(), query, files: [], sourceBytes: 0, responseBytes: text.length };
+    return result;
+  }
+
   private async handleExplore(
     args: Record<string, unknown>,
     sessionMode?: unknown,
@@ -5580,6 +5610,10 @@ export class ToolHandler {
         if (pinnedFiles.length >= maxFiles) break;
         if (!pinnedFiles.includes(file.filePath)) pinnedFiles = [...pinnedFiles, file.filePath];
       }
+    }
+    if (mode === 'map' && !changes && pinnedFiles.length === 0 && matchQuery === query && namedCopybooks.length === 0) {
+      const answer = this.oneNameMap(cg, query, nodeServed);
+      if (answer) return answer;
     }
     // A same-named file the span did not pin is named in the summary line, so
     // an agent that did mean it sees where it went instead of a silent drop.
@@ -9919,7 +9953,7 @@ export class ToolHandler {
       finalText = injectCompactSymbolTables(finalText, tables);
       const named = mode === 'map' ? namedSymbols(matchQuery, (name) => cg.getNodesByName(name)) : [];
       const compact = (text: string) => compactExploreText(text, mode, nodeServed, named);
-      if (asksOnlyForNamed(matchQuery, named)) {
+      if (named.length > 1 && asksOnlyForNamed(matchQuery, named)) {
         // Short bodies only when everything still fits with them.
         const [withBodies, without] = [true, false].map((bodies) => compact(sizeToNamed(finalText, named, matchQuery, bodies)));
         finalText = withBodies!.includes('(compact response truncated;') ? without! : withBodies!;

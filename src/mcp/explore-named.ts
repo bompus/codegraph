@@ -122,18 +122,18 @@ function namesFile(query: string, file: string): boolean {
 }
 
 /** Words that may stand around names without asking for anything besides them. */
-const AROUND_NAMES = new Set('a an and are breaks call called caller callers callee callees calls changes does how if in is it of or the to usage usages use used uses vs what where who with'.split(' '));
+const AROUND_NAMES = new Set('a an and are breaks call called caller callers callee callees calls changes defined definition depends does find how if in is it list of on or references show the to usage usages use used uses vs what where which who with'.split(' '));
 
-/** Whether a query asks about two or more symbols and nothing else: only their names, files and words like `callers`. */
+/** Whether a query asks about the symbols it names and nothing else: only their names, files and words like `callers`. */
 export function asksOnlyForNamed(query: string, named: readonly NamedSymbol[]): boolean {
   const names = new Set(named.map((s) => s.name));
-  return names.size >= 2 && query.replace(PATHS, ' ').replace(CODE_TOKENS, (token) =>
+  return names.size > 0 && query.replace(PATHS, ' ').replace(CODE_TOKENS, (token) =>
     (token.split(/\.|::/).some((part) => names.has(part)) ? ' ' : token))
     .split(/[^\w$]+/).every((word) => word === '' || AROUND_NAMES.has(word.toLowerCase()));
 }
 
 /** The longest body shown whole under a named symbol's row, in lines. */
-const SHORT_BODY = 10;
+export const SHORT_BODY = 10;
 
 /**
  * An answer without what the query did not name: the callers and links of
