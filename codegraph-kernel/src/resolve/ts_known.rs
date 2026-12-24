@@ -257,31 +257,31 @@ impl KernelResolver {
     /// The class or interface a type alias `file` declares stands for:
     /// `export type BackendBridge = Bridge<BackendEvents, FrontendEvents>`,
     /// through an alias of an alias, each name read the way the alias's own
-    /// file reads it.
-    fn ts_aliased_type(&mut self, name: &str, file: &str, at: &ResolveRefIn, depth: usize) -> Res<Option<Arc<KNode>>> {
-        let key = (file.to_string(), name.to_string());
-        if let Some(hit) = self.ts_aliased_memo.get(&key) { return Ok(hit.clone()); }
-        let mut found = None;
-        let alias = self.nodes_in_file(file)?.iter().find(|n| n.name == name && n.kind == "type_alias").cloned();
-        let written = match &alias {
-            Some(alias) if depth < 4 => self.ts_alias_value_name(alias),
-            _ => None,
-        };
-        if let (Some(alias), Some(written)) = (&alias, written) {
+    /// file reads it. An alias names one thing, so this is a loop that follows
+    /// the chain to its end, however long, and every alias it passes gets that
+    /// one answer; a chain that comes back to itself has none.
+    fn ts_aliased_type(&mut self, name: &str, file: &str, at: &ResolveRefIn) -> Res<Option<Arc<KNode>>> {
+        let mut walked: HashSet<(String, String)> = HashSet::new();
+        let mut key = (file.to_string(), name.to_string());
+        let found = loop {
+            if let Some(hit) = self.ts_aliased_memo.get(&key) { break hit.clone(); }
+            if !walked.insert(key.clone()) { break None; }
+            let (file, name) = &key;
+            let Some(alias) = self.nodes_in_file(file)?.iter().find(|n| n.name == *name && n.kind == "type_alias").cloned() else { break None };
+            let Some(written) = self.ts_alias_value_name(&alias) else { break None };
             // `type Box<T> = T | null` holds whatever its argument is.
-            if !self.ts_class_type_parameter(alias, &written) {
-                match self.ts_named_type_in(&written, &alias.file_path, &alias.language, &alias.id, at)? {
-                    TsNamedType::Node(named) => found = Some(named),
-                    TsNamedType::Outside => {}
-                    TsNamedType::Missing => {
-                        let last = written.rsplit('.').next().unwrap_or(&written).to_string();
-                        let imported = self.ts_imported_type_file(&written, &at.clone().at(alias))?;
-                        found = self.ts_aliased_type(&last, imported.as_deref().unwrap_or(&alias.file_path), at, depth + 1)?;
-                    }
+            if self.ts_class_type_parameter(&alias, &written) { break None; }
+            match self.ts_named_type_in(&written, &alias.file_path, &alias.language, &alias.id, at)? {
+                TsNamedType::Node(named) => break Some(named),
+                TsNamedType::Outside => break None,
+                TsNamedType::Missing => {
+                    let last = written.rsplit('.').next().unwrap_or(&written).to_string();
+                    let imported = self.ts_imported_type_file(&written, &at.clone().at(&alias))?;
+                    key = (imported.unwrap_or_else(|| alias.file_path.clone()), last);
                 }
             }
-        }
-        self.ts_aliased_memo.insert(key, found.clone());
+        };
+        for key in walked { self.ts_aliased_memo.insert(key, found.clone()); }
         Ok(found)
     }
 
@@ -363,7 +363,7 @@ impl KernelResolver {
                 TsNamedType::Node(named) => named,
                 // A type alias stands for the one class or interface its value
                 // names: `type BackendBridge = Bridge<A, B>`.
-                TsNamedType::Missing => match self.ts_aliased_type(type_name, file, at, 0)? {
+                TsNamedType::Missing => match self.ts_aliased_type(type_name, file, at)? {
                     Some(named) => named,
                     None => return Ok(None),
                 },

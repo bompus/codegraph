@@ -39,6 +39,8 @@ type
     procedure Flush(log: TBar);
     procedure FlushLocal;
     procedure FlushField;
+    function Split: Integer;
+    procedure AfterSplit;
   end;
 procedure Free(log: TBar);
 implementation
@@ -123,6 +125,17 @@ end;
 begin
   log.Log();
 end;
+function TForm.Split
+  : Integer;
+var
+  log: TBar;
+begin
+  log.Log();
+end;
+procedure TForm.AfterSplit;
+begin
+  log.Log();
+end;
 end.
 `;
 
@@ -155,6 +168,9 @@ describe('the receiver of a Pascal call', () => {
     ['Flush', 'TBar'],
     ['FlushLocal', 'TBar'],
     ['FlushField', 'TFoo'],
+    // (A header that goes on on the next line.)
+    ['Split', 'TBar'],
+    ['AfterSplit', 'TFoo'],
   ])('in %s is a %s', (routine, owner) => {
     const from = cg!.getNodesInFile('Form.pas').find((n) => n.name === routine)!;
     const logs = cg!.getOutgoingEdges(from.id).filter((e) => e.kind === 'calls').map((e) => cg!.getNode(e.target)!.qualifiedName).filter((n) => n.endsWith('::Log'));

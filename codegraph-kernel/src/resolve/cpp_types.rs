@@ -204,7 +204,9 @@ impl KernelResolver {
             if parent.kind() == "template_declaration" {
                 if let Some(parameters) = parent.child_by_field_name("parameters") {
                     let text = &source.text()[parameters.start_byte()..parameters.end_byte()];
-                    if re!(r"\b(?:class|typename)\s*(?:\.\.\.\s*)?([A-Za-z_]\w*)").captures_iter(text).any(|m| &m[1] == root) { return Ok(true); }
+                    // (Not what a default or a value's type names: `class A = typename ns::B`, `typename ns::B* = nullptr`.)
+                    if re!(r"(=\s*)?\b(?:class|typename)\s*(?:\.\.\.\s*)?([A-Za-z_]\w*)(\s*::)?").captures_iter(text)
+                        .any(|m| &m[2] == root && m.get(1).is_none() && m.get(3).is_none()) { return Ok(true); }
                 }
             }
             node = parent;
@@ -353,7 +355,8 @@ impl KernelResolver {
         if let Some(name) = &renamed {
             scoped = self.cpp_declared_scoped(name, holder, &visible)?;
         }
-        if scoped.is_empty() {
+        let by_rename = !scoped.is_empty();
+        if !by_rename {
             scoped = self.cpp_declared_scoped(&written, holder, &visible)?;
         }
         let leaf = parts.last().map(String::as_str).unwrap_or(&path);
@@ -362,8 +365,10 @@ impl KernelResolver {
         };
         if language == "c" {
             // A type a source file defines, named through a header it includes.
-            if let Some(node) = self.cpp_defined_by_includer(leaf, &path, &scopes, holder, &included)? {
-                return Ok(ResolveOutcome::resolved(&node, 0.7, "exact-match", true, None));
+            if !by_rename {
+                if let Some(node) = self.cpp_defined_by_includer(leaf, &path, &scopes, holder, &included)? {
+                    return Ok(ResolveOutcome::resolved(&node, 0.7, "exact-match", true, None));
+                }
             }
             let defined = non_alias(&scoped);
             if defined.len() == 1 {
