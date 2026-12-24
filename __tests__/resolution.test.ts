@@ -104,6 +104,24 @@ describe('Resolution Module', () => {
       expect(result).toBe('src/components/utils.ts');
     });
 
+    it("follows a folder's main into a folder whose name starts with two dots, never out of the project", () => {
+      const read: string[] = [];
+      const context = (main: string): ResolutionContext => ({
+        getNodesInFile: () => [],
+        getNodesByName: () => [],
+        getNodesByQualifiedName: () => [],
+        getNodesByKind: () => [],
+        fileExists: (p) => ['..generated/entry.js', 'index.js', '../entry.js'].includes(p),
+        readFile: (p) => { read.push(p); return p === 'package.json' ? JSON.stringify({ main }) : null; },
+        getProjectRoot: () => '',
+        getAllFiles: () => ['..generated/entry.js', 'index.js'],
+      });
+      expect(resolveImportPath('..', 'src/app.js', 'javascript', context('..generated/entry.js'))).toBe('..generated/entry.js');
+      expect(resolveImportPath('..', 'src/app.js', 'javascript', context('../entry.js'))).toBe('index.js');
+      resolveImportPath('../../other', 'src/app.js', 'javascript', context('index.js'));
+      expect(read).toEqual(['package.json', 'package.json']);
+    });
+
     it('should resolve parent directory imports', () => {
       const context: ResolutionContext = {
         getNodesInFile: () => [],
@@ -4653,11 +4671,11 @@ void run() {
     });
 
     it('still extracts a method tree-sitter misparses as a constructor (@override + record return)', async () => {
-      // tree-sitter-dart misparses `@override (A, B) reduce()` — the annotation
-      // swallows the record return type, so `reduce()` looks like a single-
-      // identifier constructor_signature. It must NOT be skipped as an unnamed
-      // ctor (its name doesn't match the class); its body call must attribute to
-      // `reduce`, not the class.
+      // tree-sitter-dart before 0038280 misparsed `@override (A, B) reduce()` —
+      // the annotation swallowed the record return type, so `reduce()` looked
+      // like a single-identifier constructor_signature. It must NOT be skipped
+      // as an unnamed ctor (its name doesn't match the class); its body call
+      // must attribute to `reduce`, not the class.
       fs.writeFileSync(
         path.join(tempDir, 'main.dart'),
         `class Base {}

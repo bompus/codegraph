@@ -153,6 +153,12 @@ pub struct KernelGoModule {
 }
 
 #[cfg_attr(feature = "addon", napi(object))]
+pub struct KernelPhpWebRoot {
+    pub folder: String,
+    pub root: String,
+}
+
+#[cfg_attr(feature = "addon", napi(object))]
 pub struct KernelResolverConfig {
     pub db_path: String,
     pub project_root: String,
@@ -161,6 +167,12 @@ pub struct KernelResolverConfig {
     pub scoped_aliases: Option<Vec<KernelScopedAliasIn>>,
     pub workspaces: Option<KernelWorkspaceIn>,
     pub go_modules: Option<Vec<KernelGoModule>>,
+    /// The folder PHP's `$_SERVER['DOCUMENT_ROOT']` names, project-relative
+    /// ('' for the root): the project's `codegraph.json` `webRoot`.
+    pub php_web_root: Option<String>,
+    /// Without one: the root the project's includes agree on, for each folder
+    /// that holds such an include (php-web-root.ts).
+    pub php_web_roots: Option<Vec<KernelPhpWebRoot>>,
     /// Already-resolved compile_commands include dirs (may be empty →
     /// the kernel applies the same hardcoded fallback as the TS path).
     pub cpp_include_dirs: Option<Vec<String>>,
@@ -395,6 +407,18 @@ enum McShape {
 // Tiny LRU for file contents (queries.fileCache equivalent).
 // ---------------------------------------------------------------------------
 
+type TextRange = (usize, usize);
+/// A node of the tree of a file's whole text, the same in each parse of it: its
+/// kind, start and end. (A Rust macro's arguments have a tree of their own.)
+type NodeSpan = (u16, usize, usize);
+fn node_span(node: tree_sitter::Node<'_>) -> NodeSpan {
+    (node.kind_id(), node.start_byte(), node.end_byte())
+}
+
+/// The nodes hidden from a reference: class expressions' members, mocks.
+type NodeView = (bool, bool);
+type LineTypeKey = (String, i64, bool, NodeView);
+
 /// A cached source file: its lines (what the TS fileCache holds), plus
 /// whole-file derivations computed on first use instead of once per ref.
 pub(super) struct SourceFile {
@@ -412,6 +436,33 @@ pub(super) struct SourceFile {
     python_field_file: OnceCell<bound::PyFile>,
     cpp_field_tree: OnceCell<Option<Rc<tree_sitter::Tree>>>,
     dart_tokens: OnceCell<Vec<dart_libraries::DartToken>>,
+    /// On a script's long lines: the type `infer_local_receiver_type` finds, by
+    /// receiver, line and whether the name is kept as written, and what
+    /// `js_binding_says_nothing` says, by name, its binding's line and the call's.
+    /// Both also by which nodes the reference sees (`node_view`).
+    js_line_types: RefCell<HashMap<LineTypeKey, Option<String>>>,
+    /// By receiver and whether the name is kept as written: a run of the lines
+    /// that name it, as places in `lines_containing`, which say nothing of its type.
+    untyping_lines: RefCell<HashMap<(String, bool), (usize, usize)>>,
+    js_says_nothing: RefCell<HashMap<(String, i64, i64, NodeView), bool>>,
+    /// The name a function's only `return` hands back, by the function's lines.
+    js_returned: RefCell<HashMap<(i64, i64), method_call::ReturnedName>>,
+    /// The object literals read from this text, by their extent.
+    literals: RefCell<object_literal::LiteralReads>,
+    /// UTF-16 units before each line, its line breaks counted.
+    line_units: OnceCell<Vec<i64>>,
+    js_braces: OnceCell<object_literal::BraceScopes>,
+    /// The names a JS file hangs on the global object, `window.btoa = …`.
+    js_global_assignments: OnceCell<HashSet<String>>,
+    /// The `using`s of a C# scope.
+    csharp_directives: RefCell<HashMap<NodeSpan, Rc<language_type_scope::CsharpDirectives>>>,
+    /// By name and scope, `scala_closed_binder`'s answer, and by name and node, the
+    /// first text in it that binds the name.
+    scala_closed_binders: RefCell<HashMap<(String, NodeSpan), Option<i64>>>,
+    scala_binders: RefCell<HashMap<(String, NodeSpan), Option<TextRange>>>,
+    /// The `use`s written straight inside a Rust node, and where its `let`s start.
+    rust_node_uses: RefCell<HashMap<NodeSpan, Rc<rust_modules::rust_paths::NodeUses>>>,
+    rust_node_lets: RefCell<HashMap<NodeSpan, Rc<[usize]>>>,
     /// `lines_containing` memo, by needle.
     needle_lines: RefCell<HashMap<String, Rc<[u32]>>>,
 }
@@ -433,6 +484,19 @@ impl SourceFile {
             python_field_file: OnceCell::new(),
             cpp_field_tree: OnceCell::new(),
             dart_tokens: OnceCell::new(),
+            js_line_types: RefCell::new(HashMap::new()),
+            untyping_lines: RefCell::new(HashMap::new()),
+            js_says_nothing: RefCell::new(HashMap::new()),
+            js_returned: RefCell::new(HashMap::new()),
+            literals: RefCell::new(HashMap::new()),
+            line_units: OnceCell::new(),
+            js_braces: OnceCell::new(),
+            js_global_assignments: OnceCell::new(),
+            csharp_directives: RefCell::default(),
+            scala_closed_binders: RefCell::default(),
+            scala_binders: RefCell::default(),
+            rust_node_uses: RefCell::default(),
+            rust_node_lets: RefCell::default(),
             needle_lines: RefCell::new(HashMap::new()),
         }
     }
@@ -445,6 +509,18 @@ impl SourceFile {
     /// The 0-based line, or None past the file's end.
     pub(super) fn line(&self, i: usize) -> Option<&str> {
         self.lines.get(i).map(String::as_str)
+    }
+
+    /// The UTF-16 units before 0-based line `i`; the text's end past the last.
+    fn units_before_line(&self, i: usize) -> i64 {
+        let sums = self.line_units.get_or_init(|| {
+            let mut sums = vec![0i64];
+            for line in &self.lines {
+                sums.push(sums[sums.len() - 1] + utf16_len(line) as i64 + 1);
+            }
+            sums
+        });
+        sums.get(i).copied().unwrap_or(sums[sums.len() - 1])
     }
 
     fn dart_tokens(&self) -> &[dart_libraries::DartToken] {
@@ -533,6 +609,9 @@ impl std::ops::Deref for SourceFile {
 }
 
 /// A bounded map that evicts its oldest insertion first.
+/// A line longer than this is a minified script's, asked about by many calls.
+const LONG_LINE: usize = 4096;
+
 struct Lru<V> {
     map: HashMap<String, V>,
     order: VecDeque<String>,
@@ -624,6 +703,7 @@ mod names;
 mod name_scope;
 mod language_type_scope;
 mod resolver_upstream;
+mod js_modules;
 mod js_scope_upstream;
 mod js_objects_upstream;
 mod js_object_facts_upstream;
@@ -639,6 +719,7 @@ mod dart_local;
 mod dart_calls;
 mod lua_alias;
 mod member_scope;
+mod pascal_overloads;
 mod pascal_scope;
 mod ruby_paths;
 mod ruby_suites;
@@ -666,6 +747,7 @@ mod kotlin_receiver;
 mod this_member;
 mod member_fn_ref;
 mod python_globals;
+mod python_import_paths;
 mod python_expression_scope;
 mod python_calls;
 mod object_literal;
@@ -718,6 +800,8 @@ pub struct KernelResolver {
     scoped_aliases: Vec<KernelScopedAliasIn>,
     workspaces: Option<WorkspaceK>,
     go_modules: Vec<KernelGoModule>,
+    php_web_root: Option<String>,
+    php_web_roots: HashMap<String, String>,
     cpp_include_dirs: Vec<String>,
     node_builtins: HashSet<String>,
     frameworks_active: bool,
@@ -753,7 +837,7 @@ pub struct KernelResolver {
     class_expr_only: OnceCell<Rc<HashSet<String>>>,
     /// A file's bindings rows. Lookups cluster by file, so 128 files keep
     /// nearly every hit: unbounded, n8n's workers held 86-140 MB each.
-    bindings_cache: Lru<Rc<Vec<KBinding>>>,
+    bindings_cache: Lru<Rc<Bindings>>,
     import_map_cache: HashMap<String, Rc<Vec<KImport>>>,
     reexport_cache: HashMap<String, Rc<Vec<KReExport>>>,
     lua_declaration_memo: HashMap<String, Arc<Vec<Arc<KNode>>>>,
@@ -761,6 +845,8 @@ pub struct KernelResolver {
     export_index: HashMap<String, Rc<FileExportIndexK>>,
     import_path_memo: HashMap<String, Option<String>>,
     exported_symbol_memo: HashMap<String, Option<Arc<KNode>>>,
+    /// namespace_export_module, by file, name and language.
+    namespace_export_memo: HashMap<String, Option<String>>,
     sealed_memo: HashMap<String, bool>,
     esm_exports_memo: HashMap<String, (bool, HashSet<String>)>,
     /// `file\0name` -> the JS file uses the name only as a receiver (#2907).
@@ -807,7 +893,12 @@ pub struct KernelResolver {
     /// dartSupertypesOf, by type name.
     vb: vbnet::VbMemo,
     pascal: pascal_scope::PasMemo,
+    /// By file (receivers.rs).
+    pascal_routines: HashMap<String, Rc<receivers::PascalRoutineLines>>,
+    pascal_names: HashMap<(String, String), Rc<receivers::PascalName>>,
     js_objects: js_objects_upstream::JsObjects,
+    /// enclosing_scope_start_line for each line of a file, by language and file.
+    scope_starts: Lru<Rc<Vec<i64>>>,
     dart_libraries: dart_libraries::DartLibraries,
     dart_locals: dart_local::DartLocals,
     dart_supers_memo: HashMap<String, Rc<Vec<String>>>,
@@ -823,6 +914,10 @@ pub struct KernelResolver {
     /// variable, by `owner\0name`. `None` = untyped (left to the other
     /// strategies); `Some(None)` = typed to a class the project lacks.
     ruby_ivar_memo: HashMap<String, Option<Option<Arc<KNode>>>>,
+    /// How many Kotlin aliases (`val a = b`) are being followed.
+    kotlin_alias_depth: u32,
+    /// Set while a Python local's class is read for another local's method call.
+    python_via_local: bool,
     /// kotlinFileScope, by file.
     declared_member_memo: HashMap<(String, String), Option<String>>,
     declared_member_lines: HashMap<String, Rc<Vec<(String, usize)>>>,
@@ -937,6 +1032,7 @@ pub struct KernelResolver {
     /// The value keeps the target identifier's byte range so a caller that
     /// needs the node itself can re-derive it from the tree.
     go_local_decl_memo: HashMap<(String, String, usize), go_asserted::GoDeclHit>,
+    go_blocks: HashMap<String, go_asserted::GoBlocks>,
     /// go_asserted_local_type, by (file, name, line, column) — the asserted
     /// receiver check runs again inside go_named_local_written.
     go_asserted_type_memo: HashMap<(String, String, i64, i64), Option<String>>,
@@ -990,8 +1086,9 @@ pub struct KernelResolver {
     /// overload instead of recursing (#2999).
     cpp_argument_choices_in_flight: HashSet<String>,
     rust_scope_memo: HashMap<String, Rc<rust_scope::RustScopeFacts>>,
+    rust_macro_scope_memo: HashMap<String, Option<Rc<rust_scope::RustScopeFacts>>>,
     /// factory_initializer memo: (file, binding line, root, binding node).
-    factory_init_memo: HashMap<(String, i64, String, Option<String>), Rc<method_call::FactoryInit>>,
+    factory_init_memo: HashMap<(String, i64, String, Option<String>), method_call::FirstFactory>,
     /// C/C++ directive summaries and per-root macro timelines (#1838).
     cpp_macros: cpp::MacroCache,
     cpp_namespaces: cpp_namespace::NamespaceCache,
@@ -1005,6 +1102,12 @@ pub struct KernelResolver {
     python_hierarchies: HashMap<String, Rc<Vec<Arc<KNode>>>>,
     /// Whether a Python class rebinds a name as an attribute, by (class id, name).
     python_rebinds: HashMap<(String, String), bool>,
+    /// The last Python name looked up by `python_bound_in_function`: file, line, name.
+    python_local: Option<python_calls::PythonLocalLookup>,
+    /// And by `python_expression_binds`: file, line, column, name.
+    python_expression: Option<((String, i64, i64, String), bool)>,
+    /// What each Python class binds to its attributes, by class id.
+    python_attributes: HashMap<String, Rc<HashMap<String, Vec<python_calls::PythonAttributeValue>>>>,
     file_cache: FileCache,
     /// Trees the iteration and guard inference walk, by language and file.
     tree_cache: TreeCache,
@@ -1146,6 +1249,8 @@ impl KernelResolver {
             scoped_aliases: config.scoped_aliases.unwrap_or_default(),
             workspaces,
             go_modules: config.go_modules.unwrap_or_default(),
+            php_web_root: config.php_web_root,
+            php_web_roots: config.php_web_roots.unwrap_or_default().into_iter().map(|w| (w.folder, w.root)).collect(),
             cpp_include_dirs,
             node_builtins: config.node_builtin_specifiers.into_iter().collect(),
             frameworks_active: config.frameworks_active,
@@ -1160,6 +1265,7 @@ impl KernelResolver {
             export_index: HashMap::new(),
             import_path_memo: HashMap::new(),
             exported_symbol_memo: HashMap::new(),
+            namespace_export_memo: HashMap::new(),
             sealed_memo: HashMap::new(),
             esm_exports_memo: HashMap::new(),
             js_host_receiver_only: HashMap::new(),
@@ -1182,7 +1288,10 @@ impl KernelResolver {
             php_anonymous_memo: HashMap::new(),
             vb: vbnet::VbMemo::default(),
             pascal: pascal_scope::PasMemo::default(),
+            pascal_routines: HashMap::new(),
+            pascal_names: HashMap::new(),
             js_objects: Default::default(),
+            scope_starts: Lru::new(32),
             dart_libraries: Default::default(),
             dart_locals: Default::default(),
             dart_supers_memo: HashMap::new(),
@@ -1212,6 +1321,8 @@ impl KernelResolver {
             kotlin_scope_memo: HashMap::new(),
             kotlin_supers_memo: HashMap::new(),
             ruby_ivar_memo: HashMap::new(),
+            kotlin_alias_depth: 0,
+            python_via_local: false,
             py_descendants_memo: HashMap::new(),
             py_bases_memo: HashMap::new(),
             cpp_visible_memo: None,
@@ -1245,6 +1356,7 @@ impl KernelResolver {
             gen_path_memo: HashMap::new(),
             local_decl_scope_memo: HashMap::new(),
             go_local_decl_memo: HashMap::new(),
+            go_blocks: HashMap::new(),
             go_asserted_type_memo: HashMap::new(),
             language_type_scope_memo: HashMap::new(),
             scala_package_object_membership_memo: HashMap::new(),
@@ -1280,6 +1392,7 @@ impl KernelResolver {
             rust_ambiguous_module: false,
             cpp_argument_choices_in_flight: HashSet::new(),
             rust_scope_memo: HashMap::new(),
+            rust_macro_scope_memo: HashMap::new(),
             factory_init_memo: HashMap::new(),
             cpp_macros: cpp::MacroCache::default(),
             cpp_namespaces: cpp_namespace::NamespaceCache::default(),
@@ -1289,6 +1402,9 @@ impl KernelResolver {
             inherited_class_methods: HashMap::new(),
             python_hierarchies: HashMap::new(),
             python_rebinds: HashMap::new(),
+            python_local: None,
+            python_expression: None,
+            python_attributes: HashMap::new(),
             file_cache: FileCache::new(1024),
             ref_line: None,
             tree_cache: TreeCache::new(32),
@@ -1313,6 +1429,9 @@ impl KernelResolver {
         self.ref_line = None;
         self.bindings_cache.clear();
         self.js_objects.clear();
+        self.python_local = None;
+        self.python_expression = None;
+        self.python_attributes.clear();
         self.vb = Default::default();
     }
 
@@ -1460,6 +1579,14 @@ impl KernelResolver {
         let b = crate::textutil::is_generated_file(path);
         self.gen_path_memo.insert(path.to_string(), b);
         b
+    }
+
+    /// How many of `nodes` are in generated files. A file's nodes follow each other.
+    fn generated_count(&mut self, nodes: &[Arc<KNode>]) -> usize {
+        nodes.chunk_by(|a, b| a.file_path == b.file_path)
+            .filter(|run| self.is_gen_path(&run[0].file_path))
+            .map(<[_]>::len)
+            .sum()
     }
 
     /// `SELECT generated FROM files WHERE path = ?` — the join's fallback
@@ -1837,7 +1964,7 @@ mod tests {
              start_line INTEGER NOT NULL, end_line INTEGER NOT NULL, start_column INTEGER NOT NULL, \
              end_column INTEGER NOT NULL, signature TEXT, visibility TEXT, \
              is_exported INTEGER NOT NULL DEFAULT 0, return_type TEXT, type_parameters TEXT, decorators TEXT, \
-             is_async INTEGER NOT NULL DEFAULT 0, is_static INTEGER NOT NULL DEFAULT 0); \
+             is_async INTEGER NOT NULL DEFAULT 0, is_static INTEGER NOT NULL DEFAULT 0, is_abstract INTEGER NOT NULL DEFAULT 0); \
              CREATE INDEX idx_nodes_name ON nodes(name); \
              CREATE INDEX idx_nodes_qualified_name ON nodes(qualified_name); \
              CREATE INDEX idx_nodes_file_path ON nodes(file_path); \
@@ -1903,6 +2030,8 @@ mod tests {
 
     const RECEIVERS: [&str; 7] = ["user", "x", "my_var", "über", "Foo", "this", "req"];
     const LINES: &[&str] = &[
+        "foreach (string user in names)",
+        "- (void)run:(const app::Tracker &)user;  app::Tracker user;",
         "let user = try! Foo.Bar<Baz>(path: p); var x = await Loader()",
         "const user = new UserStore();",
         "const user = inject<Foo.Bar>(TOKEN); x = this.svc.createInstance(Baz, 1); req = inject(Loader)",
@@ -1995,6 +2124,7 @@ mod tests {
             ("csharp", &[
                 r"(?-u:\b)R(?-u:\b)\s*=\s*new\s+([A-Za-z_][A-Za-z0-9_.]*)",
                 r"(?-u:\b)([A-Z][A-Za-z0-9_.]*)(?:\s*<[^;=(){}<>]*(?:<[^;=(){}<>]*>[^;=(){}<>]*)*>)?(?:\s*\[[\s,]*\])*\??\s+R(?-u:\b)\s*(?:[=;,)]|in\b)",
+                r"(?-u:\b)((?:bool|byte|sbyte|char|decimal|double|float|int|uint|long|ulong|short|ushort|string))\??\s+R(?-u:\b)\s*(?:[=;,)]|in\b)",
             ]),
             ("swift", &[
                 r"(?-u:\b)R(?-u:\b)\s*=\s*(_*[A-Z][A-Za-z0-9_.]*)\s*(?:<[^;=(){}<>]*(?:<[^;=(){}<>]*>[^;=(){}<>]*)*>)?\s*(?:\[[\s,]*\]\s*)*\(",
@@ -2004,8 +2134,10 @@ mod tests {
             ]),
             ("ruby", &[r"(?-u:\b)R(?-u:\b)\s*=\s*([A-Z][A-Za-z0-9_:]*)\.new(?-u:\b)"]),
             ("objc", &[
-                r"(?-u:\b)([A-Z][A-Za-z0-9_]*)\s*(?:<[^<>;]*>\s*)?\*\s*(?:(?:_Nullable|_Nonnull|__strong|__weak|__unsafe_unretained|const)\s+)*R(?-u:\b)",
-                r"\(\s*(?:(?:nullable|nonnull|__kindof)\s+)*([A-Z][A-Za-z0-9_]*)\s*(?:<[^<>)]*>\s*)?\*[^)]*\)\s*R(?-u:\b)",
+                r"(?-u:\b)([A-Z][A-Za-z0-9_]*)\s*(?:<[^<>;]*>\s*|[A-Z][A-Z0-9_]*\s*\([^;{}]*?\)\s*)?\*\s*(?:(?:_Nullable|_Nonnull|__strong|__weak|__unsafe_unretained|const)\s+)*R(?-u:\b)",
+                r"\(\s*(?:(?:nullable|nonnull|__kindof)\s+)*([A-Z][A-Za-z0-9_]*)\s*(?:<[^<>)]*>\s*|[A-Z][A-Z0-9_]*\s*\([^;{}]*?\)\s*)?\*[^)]*\)\s*R(?-u:\b)",
+                r"\(\s*(?:const\s+)?(?:[a-z_]\w*::)+([A-Z][A-Za-z0-9_]*)\s*(?:<[^<>)]*>\s*)?[*&][^)]*\)\s*R(?-u:\b)",
+                r"(?-u:\b)(?:[a-z_]\w*::)+([A-Z][A-Za-z0-9_]*)(?:\s*<[^<>;]*>)?(?:\s*&\s*|\s+)R(?-u:\b)",
             ]),
             ("scala", &[
                 r"(?-u:\b)R(?-u:\b)\s*=\s*(?:new\s+)?([A-Z][A-Za-z0-9_.]*)",

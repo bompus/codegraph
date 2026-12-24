@@ -118,7 +118,7 @@ export class DatabaseConnection {
    */
   readonly fts5Available: boolean;
 
-  private constructor(db: SqliteDatabase, dbPath: string, backend: SqliteBackend, fts5Available: boolean, readonly readOnly = false) {
+  private constructor(db: SqliteDatabase, dbPath: string, backend: SqliteBackend, fts5Available: boolean, readonly readOnly = false, readonly compactConnection = false) {
     this.db = db;
     this.dbPath = dbPath;
     this.backend = backend;
@@ -228,7 +228,7 @@ export class DatabaseConnection {
     }
 
     // Check and run migrations if needed
-    const conn = new DatabaseConnection(db, dbPath, backend, fts5Available, options.readOnly);
+    const conn = new DatabaseConnection(db, dbPath, backend, fts5Available, options.readOnly, options.compactConnection);
     // A concurrent reader must leave migrations, bulk-load repair, and WAL
     // maintenance to the writer, including when versions differ (#1963).
     if (options.readOnly) return conn;

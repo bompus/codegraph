@@ -1,20 +1,30 @@
+/// Compiles a scanner with `char` unsigned on every platform. Ruby's, Terraform's
+/// and Swift's keep a character or a count in a `char` and read it back: signed,
+/// as on x86 and Apple, `<<'é'` never closed, nor a Terraform heredoc named with
+/// over 127 characters or a Swift raw string of over 127 `#`, and the rest of the
+/// file was lost with it. The other scanners read alike either way (upstream #3645).
+fn unsigned_char(build: &mut cc::Build) {
+    let flag = if build.get_compiler().is_like_msvc() { "-J" } else { "-funsigned-char" };
+    build.flag(flag);
+}
+
 fn main() {
     #[cfg(feature = "addon")]
     napi_build::setup();
 
-    // Kotlin grammar — vendored C, compiled here instead of a crate dep: the
-    // crates.io tree-sitter-kotlin 0.3.8 pins `tree-sitter >= 0.21, < 0.23`
-    // (the kernel links 0.25) and tree-sitter-kotlin-ng is a DIFFERENT
-    // grammar (8 fields vs 0, renamed kinds — extractor-breaking). Sources
-    // are the fwcd 0.3.8 tag's checked-in generated artifacts, sha-matched
-    // against the crates.io tarball (kotlin checklist §Grammar prep):
-    //   parser.c  54104a7ef1555c265b746c790e0f8bb953cc17806e9df0c3af82f7f62c06a70a
-    //   scanner.c 27f73337ec357fc341fa57538f34c14277b0346980c3405dc30beab6202ec6d0
-    // scanner.c carries docs/grammars/tree-sitter-kotlin.patch (same-line
-    // `e`-word semicolon fix):
-    //   scanner.c 2ca842dd04b60b0a6df59a03e9ad01209d8c5641f079a79a84d65708669b6cb6 (patched)
-    // Flags crib the tarball's own bindings/rust/build.rs.
+    // Kotlin grammar — vendored C, compiled here instead of a crate dep: no
+    // crates.io release carries this revision (tree-sitter-kotlin 0.3.8 also
+    // pins `tree-sitter >= 0.21, < 0.23`; the kernel links 0.25), and
+    // tree-sitter-kotlin-ng is a DIFFERENT grammar (renamed kinds —
+    // extractor-breaking). Sources are fwcd/tree-sitter-kotlin commit
+    // d6af96d2e23ef0a8ff5ab512864378cf08fba311's checked-in generated
+    // artifacts, unpatched (docs/grammars/tree-sitter-kotlin.md):
+    //   parser.c  d489e0ee02b320ffc1a67c55245b0e150317dfd80321678370c2a2145a0111f3
+    //   scanner.c a3c22a33953365af2b6a9408fd7c3828d4c1e83fb95a4ce29a854410ee16e99b
+    // Flags crib the commit's own bindings/rust/build.rs (c11: the scanner
+    // has a _Static_assert, which MSVC accepts only from /std:c11).
     let mut c = cc::Build::new();
+    c.std("c11");
     c.include("grammars/kotlin");
     c.file("grammars/kotlin/parser.c");
     c.file("grammars/kotlin/scanner.c");
@@ -64,18 +74,14 @@ fn main() {
     scala.compile("tree-sitter-scala");
     println!("cargo:rerun-if-changed=grammars/scala");
 
-    // Dart grammar — vendored C (fourth vendored-grammar-C language): the
-    // production wasm is the tree-sitter-wasms 0.1.13 artifact, whose dart
-    // dependency is an UNPINNED github:UserNobody14/tree-sitter-dart — the
-    // vendored wasm byte-copy (src/extraction/wasm/) plus these same-commit
-    // sources kill that hazard. crates.io tree-sitter-dart is the nielsenko
-    // FORK (different lineage) — rejected. Sources are
-    // UserNobody14/tree-sitter-dart master@d4d8f3e337d8 (dart checklist
-    // §Grammar prep):
-    //   parser.c  5a42b47abb4d494f125dbdee9138979248041689b1aa36355550fa3e28dcb8b8
+    // Dart grammar — vendored C. Sources are UserNobody14/tree-sitter-dart
+    // master@0038280b774b (2026-10-18; Dart 3.13 primary constructors),
+    // byte-identical to the commit's src/ (docs/grammars/tree-sitter-dart.md):
+    //   parser.c  9570f47f9912a4b169f5d959f6db06859087eb95c3f1203e312a33c12da66309
     //   scanner.c 07a7b7818b175e9460523e705dd88d20f7b5141bac95c593d4426e6d52284996
-    // scanner.c is load-bearing: string-template char classes and /** */ doc
-    // comments are external tokens.
+    // crates.io tree-sitter-dart is a different-lineage fork. scanner.c is
+    // load-bearing: string-template char classes and /** */ doc comments are
+    // external tokens.
     let mut dart = cc::Build::new();
     dart.include("grammars/dart");
     dart.file("grammars/dart/parser.c");
@@ -105,6 +111,8 @@ fn main() {
         // git revisions the wasm files were built from instead.
         ("objc", vec!["parser.c"]),
         ("solidity", vec!["parser.c"]),
+        // Taken from its crate until 0.23.1 needed a scanner fix no release has.
+        ("ruby", vec!["parser.c", "scanner.c"]),
     ] {
         let dir = format!("grammars/{name}");
         let mut b = cc::Build::new();
@@ -113,6 +121,13 @@ fn main() {
         b.include("grammars/arkts-common");
         for f in files {
             b.file(format!("{dir}/{f}"));
+        }
+        if name == "ruby" {
+            b.std("c11"); // as its own build does
+            b.flag_if_supported("-Wno-unused-value");
+        }
+        if matches!(name, "ruby" | "terraform") {
+            unsigned_char(&mut b);
         }
         b.flag_if_supported("-Wno-unused-parameter");
         b.flag_if_supported("-Wno-unused-but-set-variable");
@@ -128,15 +143,17 @@ fn main() {
     // Swift grammar — vendored C (fifth vendored-grammar-C language): the
     // crates.io tree-sitter-swift 0.7.4 tarball's src/ (#3212, swift checklist
     // §Grammar prep), with docs/grammars/tree-sitter-swift.patch applied to
-    // scanner.c, which drops its exit(1) on out of memory. (0.7.4 also carries the `1ULL <<
+    // scanner.c, which drops its exit(1) on out of memory and stops a directive
+    // word at its end. (0.7.4 also carries the `1ULL <<
     // FAKE_TRY_BANG` fix the previous patch added for MSVC's `try!`.)
     //   parser.c  1d332e60ec28e6b398db36e06bf05414061dfbbd3e981b33ff1edfd5159e3e08
     //   scanner.c b0abca0bb8d9e34da210ef0fac14f67c4fb40cb2625c4e51bd42ea80ac59d1b1
-    //   scanner.c 2b78cad2a49da126388acfa67fdac585226f89cd2feaf4326e98289bc253bf87 (patched)
+    //   scanner.c c4f30429af024fbb1f5641bf98c1dfcf1857f390a9699634e4d4baba80c222c5 (patched)
     // Flags crib the tarball's own bindings/rust/build.rs (c11). parser.c is
     // ~20 MB.
     let mut swift = cc::Build::new();
     swift.std("c11");
+    unsigned_char(&mut swift);
     swift.include("grammars/swift");
     swift.file("grammars/swift/parser.c");
     swift.file("grammars/swift/scanner.c");

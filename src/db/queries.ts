@@ -16,6 +16,7 @@ import { Binding,
   GraphStats,
   SearchOptions,
   SearchResult,
+  NODE_KINDS,
 } from '../types';
 import { safeJsonParse } from '../utils';
 import { getStemVariants, isTestFile, kindBonus, nameMatchBonus, scorePathRelevance } from '../search/query-utils';
@@ -24,6 +25,8 @@ import { isGeneratedFile } from '../extraction/generated-detection';
 import { CROSS_PROCESS_EDGE_SQL } from '../resolution/cross-process-links';
 import { splitIdentifierSegments } from '../search/identifier-segments';
 import { isModuleKey, referenceNameTail, MEMBER_TAIL_SQL, MODULE_PARKED_SQL } from './reference-tail';
+import { OBJECT_DATA_MEMBER_SQL } from '../resolution/object-members';
+import { findListedMembers, listedMemberId, memberNameWords } from '../search/object-member-names';
 import { ParameterFlowQueries } from './parameter-flow-queries';
 import { NAME_SUBSTRING_KINDS, buildNameSubstringIndex, searchNameSubstring, type NameSubstringIndex } from './name-substring-index';
 
@@ -49,6 +52,11 @@ function isLowValueFile(filePath: string, generated?: ReadonlySet<string>): bool
 const SQLITE_PARAM_CHUNK_SIZE = 500;
 /** project_metadata key naming the build that wrote the synth_skips rows. */
 const SYNTH_SKIPS_VERSION_KEY = 'synth_skips_version';
+
+/** The outgoing edges past which a walk reads only those to the kinds it keeps (getOutgoingEdgesToKinds). */
+const WIDE_NODE_EDGES = 256;
+/** Sorts after every id: the last character there is, twice. */
+const LAST_ID = '\u{10FFFF}\u{10FFFF}';
 
 /**
  * How an import names a folder only through where it is written: `.`, or a
@@ -199,6 +207,9 @@ interface UnresolvedRefRow {
   name_tail: string;
   failure_reason: UnresolvedReference['failureReason'] | null;
 }
+
+/** The score of a listed member whose whole name the query is; two thirds of it for one that begins with it, a third for one that holds it. */
+const LISTED_WHOLE_NAME = 30;
 
 /**
  * Convert database row to Node object
@@ -517,6 +528,7 @@ export class QueryBuilder {
     deleteEdgesBySource?: SqliteStatement;
     deleteEdgesByTarget?: SqliteStatement;
     getEdgesBySource?: SqliteStatement;
+    hasEdgesPastBound?: SqliteStatement;
     getEdgesByTarget?: SqliteStatement;
     getDependentEdgesByTarget?: SqliteStatement;
     getUnresolvedFromNode?: SqliteStatement;
@@ -536,6 +548,7 @@ export class QueryBuilder {
     existingNodeIdsFull?: SqliteStatement;
     getNodeIdentitiesByFile?: SqliteStatement;
     getFileNodesByNamePrefix?: SqliteStatement;
+    getPhpDocumentRootIncludes?: SqliteStatement;
     getNodesByQualifiedNameExact?: NodeStatement;
     getNodesByLowerName?: NodeStatement;
     hasFilesOfLanguage?: SqliteStatement;
@@ -1000,6 +1013,7 @@ export class QueryBuilder {
       const rows: unknown[][] = [];
       const segmentRows: unknown[][] = [];
       const literalRows: unknown[][] = [];
+      const memberRows: unknown[][] = [];
       for (const node of nodes) {
         if (!node.id || !node.kind || !node.name || !node.filePath || !node.language) {
           console.error('[CodeGraph] Skipping node with missing required fields:', {
@@ -1038,6 +1052,7 @@ export class QueryBuilder {
         ]);
         if (this.isSegmentableKind(node.kind)) this.collectNameSegmentRows(node.name, segmentRows);
         this.collectLiteralRows(node, literalRows);
+        if (node.objectMembers) memberRows.push([node.id, node.objectMembers.lines, node.objectMembers.names]);
       }
       this.runBatched(
         'insertNodes',
@@ -1058,6 +1073,8 @@ export class QueryBuilder {
         segmentRows
       );
       this.insertLiteralRows(literalRows);
+      // (Replacing a node deletes its row by the foreign key, so this only inserts.)
+      this.runBatched('insertObjectMembers', 'INSERT OR IGNORE INTO object_members (owner, lines, names) VALUES ', '(?,?,?)', memberRows);
     })();
   }
 
@@ -1418,10 +1435,13 @@ export class QueryBuilder {
    *
    * Cache-aware: ids already in the LRU cache are served from memory and
    * the SQL query only touches the misses.
+   *
+   * With `kinds`, only the nodes of those kinds: the rest are never read.
    */
-  getNodesByIds(ids: readonly string[]): Map<string, Node> {
+  getNodesByIds(ids: readonly string[], kinds?: readonly NodeKind[]): Map<string, Node> {
     const out = new Map<string, Node>();
     if (ids.length === 0) return out;
+    const only = kinds && kinds.length > 0 ? kinds : undefined;
 
     // Serve cache hits first; build the miss list for SQL.
     const misses: string[] = [];
@@ -1431,7 +1451,7 @@ export class QueryBuilder {
         // LRU touch
         this.nodeCache.delete(id);
         this.nodeCache.set(id, cached);
-        out.set(id, cached);
+        if (!only || only.includes(cached.kind)) out.set(id, cached);
       } else {
         misses.push(id);
       }
@@ -1444,8 +1464,8 @@ export class QueryBuilder {
     for (let i = 0; i < misses.length; i += SQLITE_PARAM_CHUNK_SIZE) {
       const chunk = misses.slice(i, i + SQLITE_PARAM_CHUNK_SIZE);
       const placeholders = chunk.map(() => '?').join(',');
-      const rows = this.shapeStmt(`SELECT * FROM nodes WHERE id IN (${placeholders})`)
-        .all(...chunk) as NodeRow[];
+      const rows = this.shapeStmt(`SELECT * FROM nodes WHERE id IN (${placeholders})${only ? ` AND kind IN (${only.map(() => '?').join(',')})` : ''}`)
+        .all(...chunk, ...(only ?? [])) as NodeRow[];
       for (const row of rows) {
         const node = rowToNode(row);
         out.set(node.id, node);
@@ -1953,6 +1973,20 @@ export class QueryBuilder {
     return rows.map(rowToNode);
   }
 
+  /**
+   * The PHP includes built from `$_SERVER['DOCUMENT_ROOT']` (#3298): the import
+   * nodes the extractors name `prefix` + the path appended to the web root,
+   * each with its file. By index range scan, ordered for a stable reading.
+   */
+  getPhpDocumentRootIncludes(prefix: string): Array<{ filePath: string; name: string }> {
+    if (!this.stmts.getPhpDocumentRootIncludes) {
+      this.stmts.getPhpDocumentRootIncludes = this.db.prepare(
+        "SELECT file_path AS filePath, name FROM nodes WHERE name >= ? AND name < ? AND kind = 'import' AND language = 'php' ORDER BY name, file_path"
+      );
+    }
+    return this.stmts.getPhpDocumentRootIncludes.all(prefix, prefix + '￿') as Array<{ filePath: string; name: string }>;
+  }
+
   /** File nodes whose basename starts with `prefix`, without a result cap. */
   getFileNodesByNamePrefix(prefix: string): Node[] {
     if (!this.stmts.getFileNodesByNamePrefix) {
@@ -2093,15 +2127,22 @@ export class QueryBuilder {
       : this.searchAllByFilters({ kinds, languages, limit: limit * 5, offset }, hard);
 
     // If no FTS results, try LIKE-based substring search
-    if (results.length === 0 && text.length >= 2) {
+    if (results.length === 0 && text.length >= 2 && !options.indexedTextOnly) {
       results = this.searchNodesLike(text, { kinds, languages, limit, offset }, hard);
     }
+
+    // The members object literals list by name. Beside nodes that matched, only
+    // those the query names whole; when nothing did, any it finds, before the
+    // guess below.
+    const listed = options.listedMembers && text && offset === 0 && (!kinds?.length || kinds.includes('field'))
+      ? this.findObjectMembers(text, limit, { hard, languages }).filter(({ score }) => results.length === 0 || score === LISTED_WHOLE_NAME)
+      : [];
 
     // Final fuzzy fallback: scan all known names and keep those within
     // a tight Levenshtein distance. Only fires when both FTS and LIKE
     // returned nothing AND there's a text portion long enough to be
     // worth fuzzing (1-char queries would match too much).
-    if (results.length === 0 && text.length >= 3) {
+    if (results.length === 0 && listed.length === 0 && text.length >= 3 && !options.indexedTextOnly) {
       results = this.searchNodesFuzzy(text, { kinds, languages, limit }, hard);
     }
 
@@ -2189,7 +2230,43 @@ export class QueryBuilder {
 
     // path: and name: already narrowed every candidate query (appendHardFilters),
     // so the cut to `limit` cannot drop an in-scope match for an out-of-scope one.
-    return results.length > limit ? results.slice(0, limit) : results;
+    // Listed members fill the room the nodes leave, or a quarter of it all.
+    const members = listed.slice(0, Math.max(limit - results.length, Math.floor(limit / 4)));
+    return results.slice(0, limit - members.length).concat(members);
+  }
+
+  /**
+   * The members of object literals whose names hold `text`'s words, read from
+   * the lists their owners keep (search/object-member-names.ts), closest first.
+   * Each is a `field` node made from the list: no row of `nodes`, no edge. One
+   * that has a row is left to the search of nodes.
+   */
+  findObjectMembers(
+    text: string,
+    limit: number,
+    // `wanted` sees a member and its file before anything is cut to the limit.
+    { hard = { paths: [], names: [] }, languages = [], wanted = () => true }: { hard?: HardFilters; languages?: Language[]; wanted?: (name: string, file: string) => boolean } = {},
+  ): SearchResult[] {
+    const words = memberNameWords(text);
+    if (words.length === 0 || !this.hasSchema('object_members')) return [];
+    const params: (string | number)[] = [];
+    // A scan: every list of a 28,000-file project is under half a megabyte.
+    const holds = words.map((word) => { params.push(word); return 'AND instr(lower(m.names), ?) > 0'; }).join(' ');
+    const inLanguages = languages.length > 0 ? ` AND nodes.language IN (${languages.map((language) => { params.push(language); return '?'; }).join(',')})` : '';
+    const rows = this.shapeStmt(`SELECT nodes.*, m.names AS member_names, m.lines AS member_lines FROM object_members m JOIN nodes ON nodes.id = m.owner
+      WHERE 1=1 ${holds}${inLanguages}${appendHardFilters({ paths: hard.paths, names: [] }, params)} ORDER BY m.id`).iterate(...params) as Iterable<NodeRow & { member_names: string; member_lines: string }>;
+    const found: SearchResult[] = [];
+    for (const row of rows) {
+      for (const member of findListedMembers(row.member_names, row.member_lines, words, limit, (m) => !m.hasNode && passesNameFilters(m.name, hard) && wanted(m.name, row.file_path))) {
+        const { id, qualifiedName, filePath, language, updatedAt } = rowToNode(row);
+        const path = [...member.path, member.name].join('::');
+        found.push({
+          node: { id: listedMemberId(id, member), kind: 'field', name: member.name, qualifiedName: `${qualifiedName}::${path}`, filePath, language, startLine: member.startLine, endLine: member.endLine, startColumn: 0, endColumn: 0, updatedAt },
+          score: member.match * (LISTED_WHOLE_NAME / 3),
+        });
+      }
+    }
+    return found.sort((a, b) => b.score - a.score).slice(0, limit);
   }
 
   /**
@@ -2808,6 +2885,53 @@ export class QueryBuilder {
   }
 
   /**
+   * {@link getOutgoingEdges} for a walk that keeps only neighbours of
+   * `nodeKinds`. When the node has more than {@link WIDE_NODE_EDGES} edges,
+   * those to a node of another kind are left unread: an id that begins with a
+   * kind's name is a node of that kind (generateNodeId), and
+   * idx_edges_identity holds the edges of one source by target, so the kinds
+   * not asked for are a few stretches of it.
+   *
+   * Everything else is read, whatever its id begins with. A bridge makes ids
+   * of its own (`expo-module:…`, `fabric-prop:…`), which say nothing of the
+   * kind; the caller learns that when it reads the node. Below the bound,
+   * where nearly every node is, the plain query is quicker.
+   */
+  getOutgoingEdgesToKinds(sourceId: string, kinds: EdgeKind[] | undefined, nodeKinds: readonly NodeKind[]): Edge[] {
+    if (nodeKinds.length === 0) return this.getOutgoingEdges(sourceId, kinds);
+    const wide = this.stmts.hasEdgesPastBound ??= this.db.prepare(`SELECT 1 AS wide FROM edges WHERE source = ? LIMIT 1 OFFSET ${WIDE_NODE_EDGES}`);
+    if (wide.get(sourceId) === undefined) return this.getOutgoingEdges(sourceId, kinds);
+
+    let sql = 'SELECT * FROM edges WHERE source = ?';
+    const params: string[] = [sourceId];
+    if (kinds && kinds.length > 0) {
+      sql += ` AND kind IN (${kinds.map(() => '?').join(',')})`;
+      params.push(...kinds);
+    }
+    // `;` is the character after `:`, so `kind:` to `kind;` is one kind's ids;
+    // what is read is what lies before, between and after the skipped ones.
+    // A CFML component's methods have ids that say `function:` (cfml-extractor.ts).
+    const kept = nodeKinds.includes('method') ? [...nodeKinds, 'function'] : nodeKinds;
+    const skipped = NODE_KINDS.filter((kind) => !kept.includes(kind)).map((kind) => `${kind}:`).sort();
+    if (skipped.length === 0) return this.getOutgoingEdges(sourceId, kinds);
+    // Each stretch has both its ends: with one left open SQLite reads every
+    // edge of the source and tests it, instead of seeking.
+    const read: string[] = [];
+    let from = '';
+    for (const stretch of skipped) {
+      read.push('(target >= ? AND target < ?)');
+      params.push(from, stretch);
+      from = `${stretch.slice(0, -1)};`;
+    }
+    read.push('(target >= ? AND target < ?)');
+    params.push(from, LAST_ID);
+    sql += ` AND (${read.join(' OR ')})`;
+    sql += ' ORDER BY kind, id';
+    const rows = this.shapeStmt(sql).all(...params) as EdgeRow[];
+    return rows.map(rowToEdge);
+  }
+
+  /**
    * Get outgoing edges from a node. Preserve the source/kind index order
    * (calls before imports/references), then break ties deterministically.
    */
@@ -3131,6 +3255,12 @@ export class QueryBuilder {
       }
     }
     return found;
+  }
+
+  /** Where a reference that ends in `name` (`name`, `store.name`) found no definition: its symbol and line, in file order. */
+  getUnresolvedSites(name: string): Array<{ id: string; line: number }> {
+    return this.db.prepare(`SELECT from_node_id AS id, MIN(line) AS line FROM unresolved_refs
+      WHERE status = 'failed' AND name_tail = ? GROUP BY from_node_id ORDER BY file_path, line`).all(name) as Array<{ id: string; line: number }>;
   }
 
   /**
@@ -5816,6 +5946,17 @@ export class QueryBuilder {
     return [...names];
   }
 
+  /** What each of `filePaths` imports: every specifier it writes, and every file an import of it reaches. */
+  getImportsOfFiles(filePaths: readonly string[]): Array<{ file: string; specifier: string | null; target: string | null }> {
+    const imports: Array<{ file: string; specifier: string | null; target: string | null }> = [];
+    const read = this.db.prepare(`
+      SELECT file_path AS file, name AS specifier, NULL AS target FROM nodes WHERE file_path = ?1 AND kind = 'import'
+      UNION SELECT file_path, target_spec, NULL FROM bindings WHERE file_path = ?1 AND target_spec IS NOT NULL
+      UNION SELECT s.file_path, NULL, t.file_path FROM nodes s JOIN edges e ON e.source = s.id AND e.kind = 'imports' JOIN nodes t ON t.id = e.target WHERE s.file_path = ?1`);
+    for (const file of filePaths) imports.push(...(read.all(file) as typeof imports));
+    return imports;
+  }
+
   /**
    * Distinct `file\0name` pairs defined by the given files — the shape sync's
    * definition delta needs (CG-33).
@@ -5827,6 +5968,7 @@ export class QueryBuilder {
    * definition genuinely appeared or vanished and every reference to that name
    * repo-wide may now bind elsewhere. Keying by file makes each definition its
    * own fact, so the move is seen as one removal plus one addition.
+   * An object literal's data members are left out: no reference binds to one.
    */
   getNodeNamePairsByFiles(filePaths: string[]): Set<string> {
     const pairs = new Set<string>();
@@ -5840,7 +5982,7 @@ export class QueryBuilder {
                            (SELECT COUNT(*) FROM unresolved_refs u WHERE u.from_node_id = nodes.id AND u.reference_kind = 'decorates')
                            + (SELECT COUNT(*) FROM edges e WHERE e.source = nodes.id AND e.kind = 'decorates')
                          ELSE 0 END) AS decorators
-                    FROM nodes WHERE file_path IN (${placeholders}) GROUP BY file_path, name`)
+                    FROM nodes WHERE file_path IN (${placeholders}) AND NOT ${OBJECT_DATA_MEMBER_SQL} GROUP BY file_path, name`)
         .all(...chunk) as Array<{ file_path: string; name: string; python_defs: number; decorators: number }>;
       // NUL-joined: a path or a symbol name can contain a space, never a NUL.
       // A Python name a file defines more than once (typing.overload stubs and

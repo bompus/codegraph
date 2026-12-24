@@ -41,6 +41,11 @@
 
 use super::*;
 use tables::{PASCAL_SYSTEM_NAMES, RTL_PROCEDURAL_TYPES};
+#[path = "pascal_locals.rs"]
+mod pascal_locals;
+#[path = "pascal_types.rs"]
+mod pascal_types;
+pub(super) use pascal_types::closing;
 
 const PARENLESS: &str =
     r"^\{(call|read|ref|recv|args)(?:=([^@}]+))?(?:@([^}]+))?\}\.(.+)$";
@@ -146,6 +151,9 @@ pub(super) struct PasMemo {
     routine_qns: HashMap<String, bool>,
     supers: HashMap<String, Rc<Vec<String>>>,
     pointees: HashMap<String, Option<String>>,
+    locals: Option<Rc<pascal_locals::PascalLocals>>,
+    /// By file, `pascal_outer_headers`.
+    outer_headers: HashMap<String, Rc<Vec<(i64, bool)>>>,
 }
 
 impl KernelResolver {
@@ -389,7 +397,7 @@ impl KernelResolver {
     /// routine-holding field or variable the project declares by that name.
     pub(super) fn gate_pascal_call(
         &mut self,
-        out: ResolveOutcome,
+        mut out: ResolveOutcome,
         r: &ResolveRefIn,
     ) -> Res<ResolveOutcome> {
         let Some(tid) = &out.target_node_id else {
@@ -402,9 +410,9 @@ impl KernelResolver {
             return self.gate_pascal_data_call(&target, out, r);
         }
         if self.pascal_is_nested_routine(&target)? {
-            return self.gate_pascal_nested_target(out, r);
+            out = self.gate_pascal_nested_target(out, r)?;
         }
-        Ok(out)
+        self.fit_pascal_overload(out, r)
     }
 
     /// See gate_pascal_call: a call resolved to data.
@@ -747,7 +755,7 @@ impl KernelResolver {
     /// called name itself, as a parameter, a local or a nested routine
     /// (`function Hash(Item: Pointer; Hasher: THasher)` calling
     /// `Hasher(0, Item, 4)`): from the routine's header down to the call.
-    fn pascal_declared_in_routine(
+    pub(super) fn pascal_declared_in_routine(
         &mut self,
         lower: &str,
         r: &ResolveRefIn,
@@ -812,7 +820,7 @@ impl KernelResolver {
     /// (`procedure TFoo.Bar;`), which holds where the tree had errors and
     /// gave the code to the file, or to a routine that swallowed the ones
     /// after it; else the reference's method's class.
-    fn pascal_class_of_call(
+    pub(super) fn pascal_class_of_call(
         &mut self,
         r: &ResolveRefIn,
     ) -> Res<Option<Arc<KNode>>> {
@@ -1204,7 +1212,7 @@ impl KernelResolver {
     // ------------------------------------------------------------------
 
     /// The Pascal nodes a name names, whatever their case.
-    fn pascal_named(&mut self, lower: &str) -> Res<Vec<Arc<KNode>>> {
+    pub(super) fn pascal_named(&mut self, lower: &str) -> Res<Vec<Arc<KNode>>> {
         Ok(self
             .nodes_by_lower_name(lower)?
             .iter()
@@ -1310,7 +1318,7 @@ impl KernelResolver {
 
     /// ancestorsOf — a class and its ancestors the project declares,
     /// nearest first.
-    fn pascal_ancestors(&mut self, cls: &KNode) -> Res<Vec<Arc<KNode>>> {
+    pub(super) fn pascal_ancestors(&mut self, cls: &KNode) -> Res<Vec<Arc<KNode>>> {
         if let Some(hit) = self.pascal.ancestors.get(&cls.id) {
             return Ok(hit.as_ref().clone());
         }
@@ -1525,7 +1533,7 @@ impl KernelResolver {
     /// files it pulls in, so code in `mormot.core.os.pas` sees a variable
     /// `mormot.core.os.posix.inc` declares, and that file's code sees the
     /// unit's (see pascal_unit_files_of).
-    fn pascal_own_unit_files(&mut self, file_path: &str) -> Res<Rc<Vec<String>>> {
+    pub(super) fn pascal_own_unit_files(&mut self, file_path: &str) -> Res<Rc<Vec<String>>> {
         if let Some(hit) = self.pascal.own_files.get(file_path) {
             return Ok(hit.clone());
         }
@@ -1706,7 +1714,7 @@ impl KernelResolver {
 
     /// unitFileNamed — the file of the unit a name names, nearest to
     /// `from_file` when several units share it.
-    fn pascal_unit_file_named(
+    pub(super) fn pascal_unit_file_named(
         &mut self,
         lower: &str,
         from_file: &str,
@@ -1797,7 +1805,7 @@ impl KernelResolver {
     /// classNamed — a class (or record or interface) a type name names,
     /// seen from `from_file`; a type alias names the class it stands for
     /// (`TVTAncestor = TVTAncestorVcl;`).
-    fn pascal_class_named(
+    pub(super) fn pascal_class_named(
         &mut self,
         type_name: &str,
         from_file: &str,
@@ -1937,16 +1945,35 @@ impl KernelResolver {
         Ok(ty)
     }
 
+    /// The text of a declaration from its first line to the line that ends it,
+    /// up to six, without comments: a type can be written lines below the name.
+    pub(super) fn pascal_declaration_text(&mut self, node: &KNode) -> String {
+        let Some(source) = self.read_file(&node.file_path) else { return String::new() };
+        let strip = re!(r"//.*$|\{[^}]*\}|\(\*.*?\*\)");
+        let mut text = String::new();
+        let start = (node.start_line - 1).max(0) as usize;
+        for line in source.get(start..(start + 6).min(source.len())).unwrap_or_default() {
+            text.push(' ');
+            text.push_str(&strip.replace_all(line, " "));
+            let mut depth = 0i32;
+            let ended = text.chars().any(|c| {
+                depth += i32::from(matches!(c, '[' | '(')) - i32::from(matches!(c, ']' | ')'));
+                c == ';' && depth <= 0
+            });
+            if ended {
+                break;
+            }
+        }
+        text
+    }
+
     /// declaredTypeText — the text of the type a field, variable,
     /// constant or property declares, from its declaration on: `TFoo;
     /// // the foo` for `FFoo: TFoo; // the foo`. A name in a comma list
     /// (`FOnLoad,` above `FOnSave: TSaveEvent;`) takes the type the list
     /// ends with, a few lines down. Empty when none is written, as for a
     /// published `property OnClick;`.
-    fn pascal_declared_type_text(&mut self, node: &KNode) -> Res<String> {
-        let Some(source) = self.read_file(&node.file_path) else {
-            return Ok(String::new());
-        };
+    pub(super) fn pascal_declared_type_text(&mut self, node: &KNode) -> Res<String> {
         let name = regex::escape(&node.name);
         // `:` that does not start `:=` — Rust regex has no lookahead, so
         // the colon is found first and the next byte checked by hand.
@@ -1959,21 +1986,11 @@ impl KernelResolver {
                 r"(?i)\b{name}\b(?:\s*,\s*[A-Za-z_]\w*)*\s*,?\s*:"
             ))?
         };
-        let strip = re!(r"//.*$|\{[^}]*\}|\(\*.*?\*\)");
-        let mut text = String::new();
-        let start = (node.start_line - 1).max(0) as usize;
-        for i in start..(start + 6).min(source.len()) {
-            text.push(' ');
-            text.push_str(&strip.replace_all(&source[i], " "));
-            if let Some(m) = rx.find(&text) {
-                let after = &text[m.end()..];
-                if !after.starts_with('=') {
-                    return Ok(after.trim().to_string());
-                }
-            }
-            // A list goes on only after a comma.
-            if node.kind == "property" || !re!(r",\s*$").is_match(&text) {
-                break;
+        let text = self.pascal_declaration_text(node);
+        for m in rx.find_iter(&text) {
+            let after = &text[m.end()..];
+            if !after.starts_with('=') {
+                return Ok(after.trim().to_string());
             }
         }
         Ok(String::new())
@@ -2227,7 +2244,7 @@ fn pascal_owner_of(node: &KNode) -> String {
 /// The class declaration among same-named nodes, not a forward
 /// declaration (`TFoo = class;`, which names no members or ancestors):
 /// the longest one.
-fn pascal_declaration_of(classes: Vec<Arc<KNode>>) -> Option<Arc<KNode>> {
+pub(super) fn pascal_declaration_of(classes: Vec<Arc<KNode>>) -> Option<Arc<KNode>> {
     classes
         .into_iter()
         .max_by_key(|c| c.end_line - c.start_line)

@@ -4,6 +4,9 @@
  * Coordinates all reference resolution strategies.
  */
 
+import { loadWebRoot, PROJECT_CONFIG_FILENAME } from '../project-config';
+import { inferPhpWebRoots, phpWebRootSnapshot } from './php-web-root';
+import { PHP_DOCUMENT_ROOT } from '../extraction/languages/php';
 import * as fs from 'fs';
 import * as path from 'path';
 import { createHash } from 'node:crypto';
@@ -25,7 +28,7 @@ import {
   CPP_DEFINE_SIGNATURE,
 } from './types';
 import { isBindingReceiverCall,  crossesKnownFamily, crossesCodeBoundary, resolveAmbiguousNameCeiling, sameLanguageFamily} from './gates';
-import { isExternalImport, resolveImportPath, importMappingsFromBindings, CPP_COMPILE_DB_FILES, loadCppIncludeDirsFromCompileDB, loadCppIncludeDirsHeuristic, readCompileDbIncludeDirs, isBoundToOutOfRepoImport, importBindingTail, clearImportResolverMemos, ESM_IMPORT_LANGUAGES, jsModuleFile } from './import-resolver';
+import { isExternalImport, resolveImportPath, packageJsonMain, importMappingsFromBindings, CPP_COMPILE_DB_FILES, loadCppIncludeDirsFromCompileDB, loadCppIncludeDirsHeuristic, readCompileDbIncludeDirs, isBoundToOutOfRepoImport, importBindingTail, clearImportResolverMemos, ESM_IMPORT_LANGUAGES, jsModuleFile } from './import-resolver';
 import { gateSwiftTypeTarget, clearSwiftTypeVisibility } from './swift-type-visibility';
 import { gateTypeParameter, clearTypeParameterMemos } from './type-parameters';
 import { gateRustScope, clearRustScopeMemos } from './rust-scope';
@@ -41,16 +44,17 @@ import { clearDeclaredDependencies } from './frameworks/package-deps';
 import { collectSynthesisInputs, synthesizeCallbackEdges } from './callback-synthesizer';
 import { createYielder, type MaybeYield } from './cooperative-yield';
 import { FlowChange, planParameterFlows } from './parameter-flow';
-import { MAX_SOURCE_FILE_SIZE_BYTES, readSourceText } from '../file-limits';
+import { MAX_SOURCE_FILE_SIZE_BYTES, readRegularFileSync, readSourceText, withoutLongRuns } from '../file-limits';
 import { aliasConfigFields, loadProjectAliases, loadScopedAliases, scopedAliasesForFile, type AliasMap, type AliasScope } from './path-aliases';
 import { findGoModuleForImport, goModulePackageDir, loadGoModule, type GoModule } from './go-module';
 import { loadWorkspacePackagesAndManifests, workspaceFingerprint, workspacePackageDirOf, type ManifestDiscovery, type WorkspacePackages } from './workspace-packages';
 import { logDebug } from '../errors';
-import { lexicalPathWithinRoot, safeJsonParse } from '../utils';
+import { escapesRoot, lexicalPathWithinRoot, safeJsonParse } from '../utils';
 import { builtinModules } from 'module';
 import { parse as parseJsonc } from 'jsonc-parser';
 const NODE_BUILTINS = new Set(builtinModules);
 import { getKernel, type KernelResolverLike, type ResolveRefIn, type ResolveOutcome } from '../extraction/kernel/loader';
+import { iterateWithoutObjectDataMembers, withoutObjectDataMembers } from './object-members';
 import { LRUCache } from './lru-cache';
 import { SynthSkips, SYNTH_SKIPS_VERSION } from './synth-skips';
 import { readDirEntries } from '../directory';
@@ -111,16 +115,28 @@ export * from './types';
 export { hasSynthesisPattern, isJsxChildCandidate, mayFeedSynthesis } from './callback-synthesizer';
 export { aliasMayName } from './const-alias-synthesizer';
 
-/** The module-config files at the project root a resolver reads, present or not (#2977). */
-const MODULE_CONFIG_ROOT_FILES = ['tsconfig.json', 'jsconfig.json', 'tsconfig.base.json', 'go.mod', 'Cargo.toml', ...CPP_COMPILE_DB_FILES] as const;
+/**
+ * The module-config files at the project root a resolver reads, present or not
+ * (#2977): `codegraph.json` for its PHP `webRoot` (#3298).
+ */
+const MODULE_CONFIG_ROOT_FILES = ['tsconfig.json', 'jsconfig.json', 'tsconfig.base.json', 'go.mod', 'Cargo.toml', 'package.json', ...CPP_COMPILE_DB_FILES, PROJECT_CONFIG_FILENAME] as const;
 
 /**
  * Project-relative config path → `<digest>@<stamp>`: a digest of what
  * resolution reads from it (see `moduleConfigDigest`) and the stamp of the file
  * it was read from (see `moduleConfigEntry`), 'absent' for one not there. An
- * older engine wrote the digest alone.
+ * older engine wrote the digest alone. A leading PARTLY_FOLLOWED marks a
+ * folder's package.json that only some of the folder's importers were resolved by.
  */
 export type ModuleConfigSnapshot = Record<string, string>;
+
+/**
+ * Before the digest of a package.json a scoped sync met first. The files that
+ * sync read follow its `main`, and an edit to it re-opens them. The folder's
+ * other importers were resolved without it, so a full sync, which looks for
+ * every manifest, takes it for one it had not seen and re-opens those too.
+ */
+const PARTLY_FOLLOWED = '?';
 
 /** A stored snapshot's files (see `getModuleConfigSnapshot`); an index without one, or one an older engine wrote, has none. */
 export function parseModuleConfigSnapshot(stored: string | null): ModuleConfigSnapshot {
@@ -132,6 +148,11 @@ export function parseModuleConfigSnapshot(stored: string | null): ModuleConfigSn
   } catch {
     return {};
   }
+}
+
+/** Whether a file's imports can load a folder by its package.json's `main`. */
+export function isModuleScript(file: string): boolean {
+  return /\.(?:[cm]?[jt]sx?|vue|svelte|astro)$/i.test(file);
 }
 
 /** Each of `files` (absolute) as the project sees it now, keyed by its project-relative path. */
@@ -166,24 +187,36 @@ function moduleConfigEntry(abs: string, previous: string | undefined, projectRoo
  * A digest of what resolution reads from one config file, 'absent' for one not
  * there: a go.mod's module path, a tsconfig / jsconfig's `extends`, `baseUrl`
  * and `paths`, what a Cargo manifest declares (see cargoManifestFields), the
- * include directories a compile database names. Not of its bytes: a dependency
+ * include directories a compile database names, a package.json's `main`, which
+ * an import of its folder loads. Not of its bytes: a dependency
  * bump, a `strict` flag or a build that writes its database again moves no
  * import, and would re-open every one.
  */
 function moduleConfigDigest(abs: string, projectRoot: string): string {
   if (!fs.existsSync(abs)) return 'absent';
   const file = path.basename(abs);
-  const read = file === 'go.mod'
+  // A codegraph.json counts for its `webRoot` alone. One that sets none reads
+  // as no file, so writing one to `exclude` a folder, or a snapshot from before
+  // it counted, re-opens nothing.
+  if (file === PROJECT_CONFIG_FILENAME) {
+    const webRoot = loadWebRoot(path.dirname(abs));
+    return webRoot === null ? 'absent' : createHash('sha256').update(`webRoot=${webRoot}`).digest('hex').slice(0, 16);
+  }
+  // A manifest without a `main` says no more than one that is not there.
+  const main = file === 'package.json' ? packageJsonMain(readText(abs)) : null;
+  if (file === 'package.json' && !main) return 'absent';
+  const read = main ?? (file === 'go.mod'
     ? loadGoModule(path.dirname(abs))?.modulePath ?? ''
-    : file === 'Cargo.toml' ? cargoManifestDigestText(abs)
+    : file === 'Cargo.toml' ? cargoManifestFields(readText(abs))
     : file === 'compile_commands.json' ? (readCompileDbIncludeDirs(abs, projectRoot) ?? []).join('\n')
-    : aliasConfigFields(abs) ?? '';
+    : aliasConfigFields(abs) ?? '');
   return createHash('sha256').update(read).digest('hex').slice(0, 16);
 }
 
-function cargoManifestDigestText(abs: string): string {
+/** A config file's text, '' for one that can't be read or is over the source size limit. */
+function readText(abs: string): string {
   try {
-    return cargoManifestFields(fs.readFileSync(abs, 'utf-8'));
+    return readSourceText(abs) ?? '';
   } catch {
     return '';
   }
@@ -201,13 +234,14 @@ export function changedModuleConfigs(was: ModuleConfigSnapshot, now: ModuleConfi
 
 /**
  * The languages whose imports a changed config file governs: the ES-module
- * family for a tsconfig / jsconfig, Go for a go.mod, Rust for a Cargo manifest,
+ * family for a tsconfig / jsconfig or a package.json, Go for a go.mod, Rust for a Cargo manifest,
  * C and C++ for a compile database.
  */
 export function moduleConfigLanguages(changed: readonly string[]): Set<Language> {
   const languages = new Set<Language>();
   for (const rel of changed) {
     if (/(?:^|\/)go\.mod$/.test(rel)) languages.add('go');
+    else if (rel === PROJECT_CONFIG_FILENAME) languages.add('php');
     else if (/(?:^|\/)Cargo\.toml$/.test(rel)) languages.add('rust');
     else if (/(?:^|\/)compile_commands\.json$/.test(rel)) for (const language of ['c', 'cpp'] as const) languages.add(language);
     else for (const language of ESM_IMPORT_LANGUAGES) languages.add(language);
@@ -306,6 +340,12 @@ export class ReferenceResolver {
   // go.mod module path. Same lazy/immutable convention as projectAliases.
   private goModuleByDir = new Map<string, GoModule | null>();
   private goModules: GoModule[] | null = null;
+  /**
+   * Per folder holding a `$_SERVER['DOCUMENT_ROOT']` include: the PHP web root the
+   * project's includes agree on, or null. Read from the graph, so it lives for
+   * one pass: clearCaches drops it.
+   */
+  private phpWebRoots: Map<string, string | null> | null = null;
   private goPackageDirs = new Map<string, string | null>();
   // Monorepo workspace member packages. Same lazy/immutable convention.
   private workspacePackages: WorkspacePackages | null | undefined = undefined;
@@ -586,6 +626,7 @@ export class ReferenceResolver {
    * Clear internal caches
    */
   clearCaches(): void {
+    this.phpWebRoots = null;
     this.kernelResolver?.clearPythonModuleCaches();
     this.nodeCache.clear();
     this.fileCache.clear();
@@ -668,7 +709,9 @@ export class ReferenceResolver {
       // Import resolvers may follow package metadata to an archive (`file:*.har`,
       // for example). Reject anything extraction would not accept before UTF-8
       // decoding can multiply a large binary blob into gigabytes of V8 heap.
-      const content = readSourceText(fullPath);
+      // Read for names, never for a megabyte of hex (see withoutLongRuns).
+      const source = readSourceText(fullPath);
+      const content = source === null ? null : withoutLongRuns(source);
       this.fileCache.set(filePath, content);
       return content;
     } catch (error) {
@@ -822,7 +865,7 @@ export class ReferenceResolver {
       isIndexedFile: (filePath) => this.isIndexedFile(filePath),
       getNodesInFile: (filePath: string) => {
         if (!this.nodeCache.has(filePath)) {
-          this.nodeCache.set(filePath, this.queries.getNodesByFile(filePath));
+          this.nodeCache.set(filePath, withoutObjectDataMembers(this.queries.getNodesByFile(filePath)));
         }
         return this.nodeCache.get(filePath)!;
       },
@@ -830,7 +873,7 @@ export class ReferenceResolver {
       getNodesByName: (name: string) => {
         const cached = this.nameCache.get(name);
         if (cached !== undefined) return cached;
-        const result = this.queries.getNodesByName(name);
+        const result = withoutObjectDataMembers(this.queries.getNodesByName(name));
         this.nameCache.set(name, result);
         return result;
       },
@@ -838,7 +881,7 @@ export class ReferenceResolver {
       getNodesByQualifiedName: (qualifiedName: string) => {
         const cached = this.qualifiedNameCache.get(qualifiedName);
         if (cached !== undefined) return cached;
-        const result = this.queries.getNodesByQualifiedNameExact(qualifiedName);
+        const result = withoutObjectDataMembers(this.queries.getNodesByQualifiedNameExact(qualifiedName));
         this.qualifiedNameCache.set(qualifiedName, result);
         return result;
       },
@@ -853,7 +896,7 @@ export class ReferenceResolver {
         if (cached !== undefined) return cached;
         let candidates = this.nameCache.get(methodName);
         if (candidates === undefined) {
-          candidates = this.queries.getNodesByName(methodName);
+          candidates = withoutObjectDataMembers(this.queries.getNodesByName(methodName));
           this.nameCache.set(methodName, candidates);
         }
         const want = `${typeName}::${methodName}`;
@@ -911,7 +954,7 @@ export class ReferenceResolver {
       getNodesByLowerName: (lowerName: string) => {
         const cached = this.lowerNameCache.get(lowerName);
         if (cached !== undefined) return cached;
-        const result = this.queries.getNodesByLowerName(lowerName);
+        const result = withoutObjectDataMembers(this.queries.getNodesByLowerName(lowerName));
         this.lowerNameCache.set(lowerName, result);
         return result;
       },
@@ -943,7 +986,7 @@ export class ReferenceResolver {
       getNodesByKind: (kind: Node['kind']) => {
         const cached = this.nodesByKindCache.get(kind);
         if (cached !== undefined) return cached;
-        const result = this.queries.getNodesByKind(kind);
+        const result = withoutObjectDataMembers(this.queries.getNodesByKind(kind));
         this.nodesByKindCache.set(kind, result);
         return result;
       },
@@ -952,7 +995,8 @@ export class ReferenceResolver {
       // both the materialized array AND the per-kind cache retention are
       // O(nodes) memory (#1212). Per-ref resolvers keep the cached array
       // variant above.
-      iterateNodesByKind: (kind: Node['kind']) => this.queries.iterateNodesByKind(kind),
+      iterateNodesByKind: (kind: Node['kind']) =>
+        kind === 'field' ? iterateWithoutObjectDataMembers(this.queries.iterateNodesByKind(kind)) : this.queries.iterateNodesByKind(kind),
 
       fileExists: (filePath: string) => {
         // Check pre-built known files set first (O(1))
@@ -1210,6 +1254,30 @@ export class ReferenceResolver {
     });
   }
 
+  /** Every folder holding a `$_SERVER['DOCUMENT_ROOT']` include → the web root inferred for it (php-web-root.ts), read once a pass. */
+  private inferredPhpWebRoots(): Map<string, string | null> {
+    if (this.phpWebRoots === null) {
+      const prefix = `${PHP_DOCUMENT_ROOT}/`;
+      const includes = this.queries.getPhpDocumentRootIncludes(prefix)
+        .map((row) => ({ filePath: row.filePath, written: row.name.slice(prefix.length) }));
+      this.phpWebRoots = includes.length === 0
+        ? new Map()
+        : inferPhpWebRoots(includes, (relPath) => this.context.fileExists(relPath));
+    }
+    return this.phpWebRoots;
+  }
+
+  /**
+   * The web roots PHP's `$_SERVER['DOCUMENT_ROOT']` includes go under now,
+   * for a sync to compare with the index's (#3298; see phpWebRootSnapshot).
+   * Read again: `indexFiles` can have stored files since the last reading.
+   */
+  getPhpWebRootSnapshot(): string {
+    this.phpWebRoots = null;
+    this.fileExistsMemo.clear();
+    return phpWebRootSnapshot(loadWebRoot(this.projectRoot), this.inferredPhpWebRoots());
+  }
+
   /**
    * The module-config files the index was resolved by, with a digest of each
    * (see `moduleConfigSnapshot`): every tsconfig / jsconfig this resolver read
@@ -1221,8 +1289,10 @@ export class ReferenceResolver {
    * file the snapshot holds, and a new top folder of headers can be an include
    * directory, so what is read from the tree's layout is read again. A
    * snapshot from before manifests counted has its members to learn too.
+   * `folderManifests` adds each package.json beside or above an indexed script,
+   * for a caller that acts on one it had not seen, or only partly followed.
    */
-  getModuleConfigSnapshot(previous: string | null, treeMoved = false): ModuleConfigSnapshot {
+  getModuleConfigSnapshot(previous: string | null, treeMoved = false, folderManifests = false): ModuleConfigSnapshot {
     const was = parseModuleConfigSnapshot(previous);
     if (treeMoved || !('Cargo.toml' in was)) {
       this.cargoCrates = undefined;
@@ -1231,8 +1301,39 @@ export class ReferenceResolver {
     }
     const files = new Set<string>(this.moduleConfigFiles);
     for (const name of MODULE_CONFIG_ROOT_FILES) files.add(path.join(this.projectRoot, name));
+    if (folderManifests) for (const manifest of this.sourceFolderManifests()) files.add(manifest);
     for (const rel of Object.keys(was)) files.add(path.join(this.projectRoot, rel));
-    return moduleConfigSnapshot(this.projectRoot, files, was);
+    const now = moduleConfigSnapshot(this.projectRoot, files, was);
+    if (folderManifests) for (const [rel, entry] of Object.entries(now)) if (entry.startsWith(PARTLY_FOLLOWED)) now[rel] = entry.slice(1);
+    return now;
+  }
+
+  /**
+   * `snapshot` with the manifests it doesn't have of the folders `scripts`, the
+   * files a scoped sync read, import from. One with a `main` is marked as only
+   * partly followed; without one it says to every importer what no manifest does.
+   */
+  withPartlyFollowedManifests(snapshot: ModuleConfigSnapshot, scripts: readonly string[]): ModuleConfigSnapshot {
+    const folders = new Set<string>();
+    for (const { file, specifier, target } of this.queries.getImportsOfFiles(scripts)) {
+      if (specifier?.startsWith('.')) folders.add(path.posix.normalize(path.posix.join(path.posix.dirname(file), specifier)));
+      // `await import('./lib')` binds no name, and is known by the file it reaches, which can be below the folder.
+      if (target) for (let dir = path.posix.dirname(target); dir !== '.' && !folders.has(dir); dir = path.posix.dirname(dir)) folders.add(dir);
+    }
+    const added = [...folders].map((dir) => path.posix.join(dir, 'package.json')).filter((rel) => !escapesRoot(rel) && !(rel in snapshot));
+    const met = moduleConfigSnapshot(this.projectRoot, added.map((rel) => path.join(this.projectRoot, rel)), {});
+    const found = Object.entries(met).filter(([, entry]) => entry !== 'absent');
+    return { ...snapshot, ...Object.fromEntries(found.map(([rel, entry]) => [rel, entry.startsWith('absent') ? entry : PARTLY_FOLLOWED + entry])) };
+  }
+
+  /** Every package.json in a folder at or above an indexed script, which an import of the folder can load by its `main`. */
+  private sourceFolderManifests(): string[] {
+    const folders = new Set<string>();
+    for (const file of this.queries.getAllFilePaths()) {
+      if (!isModuleScript(file)) continue;
+      for (let dir = path.posix.dirname(file); dir !== '.' && !folders.has(dir); dir = path.posix.dirname(dir)) folders.add(dir);
+    }
+    return [...folders].map((dir) => path.join(this.projectRoot, dir, 'package.json')).filter((manifest) => fs.existsSync(manifest));
   }
 
   /** The Cargo workspace's crates, read from disk the first time; every member's manifest joins the snapshot. */
@@ -1249,7 +1350,7 @@ export class ReferenceResolver {
     const root = this.projectRoot;
     return {
       readFile: (rel: string) => {
-        try { return fs.readFileSync(path.join(root, rel), 'utf-8'); } catch { return null; }
+        try { return readRegularFileSync(path.join(root, rel), 'utf-8'); } catch { return null; }
       },
       listDirectories: (rel: string) => {
         try {
@@ -1687,6 +1788,8 @@ export class ReferenceResolver {
           }
         : undefined,
       goModules: this.getGoModules().map(m => ({ modulePath: m.modulePath, dir: path.relative(this.projectRoot, m.rootDir).split(path.sep).join('/') })),
+      phpWebRoot: loadWebRoot(this.projectRoot) ?? undefined,
+      phpWebRoots: [...this.inferredPhpWebRoots()].flatMap(([folder, root]) => (root === null ? [] : [{ folder, root }])),
       cppIncludeDirs: this.context.getCppIncludeDirs?.() ?? [],
       nodeBuiltinSpecifiers: [...builtinModules],
       frameworksActive: this.frameworks.length > 0,

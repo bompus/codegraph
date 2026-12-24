@@ -97,6 +97,12 @@ impl MemberSite {
     }
 }
 
+/// The names a `using static` gives a type: its last name, and all of it.
+fn static_using_names(written: &str, names: &mut HashSet<String>) {
+    names.insert(written.rsplit('.').next().unwrap_or("").to_string());
+    names.insert(written.to_string());
+}
+
 impl KernelResolver {
     pub(super) fn member_site(&mut self, r: &ResolveRefIn) -> MemberSite {
         let word = re!(r"^[A-Za-z0-9_]+$").is_match(&r.reference_name);
@@ -255,6 +261,18 @@ impl KernelResolver {
         if !self.has_no_receiver_on_line(r) {
             return Ok(None);
         }
+        let around = self.csharp_types_around(&owner, r)?;
+        if around != Some(true) && self.csharp_static_usings(&r.file_path)?.contains(&owner) {
+            return Ok(Some(true));
+        }
+        Ok(around)
+    }
+
+    /// Whether the C# type named `owner` is one written around `r` (outer
+    /// types included) or a base of theirs: the types whose members a bare
+    /// name, or one after `this.` / `base.`, reaches. None when no type
+    /// around the reference was recovered.
+    pub(super) fn csharp_types_around(&mut self, owner: &str, r: &ResolveRefIn) -> Res<Option<bool>> {
         let mut queue: VecDeque<String> = self
             .nodes_in_file(&r.file_path)?
             .iter()
@@ -274,15 +292,12 @@ impl KernelResolver {
             }
             queue.extend(self.csharp_supertypes_of(&name)?.iter().cloned());
         }
-        if self.csharp_static_usings(&r.file_path)?.contains(&owner) {
-            return Ok(Some(true));
-        }
         Ok(enclosed.then_some(false))
     }
 
     /// csharpSupertypesOf: the simple names a C# type's declarations (every
     /// `partial` one) derive from, read from `class X : Base, IFoo` heads.
-    fn csharp_supertypes_of(&mut self, type_name: &str) -> Res<Rc<Vec<String>>> {
+    pub(super) fn csharp_supertypes_of(&mut self, type_name: &str) -> Res<Rc<Vec<String>>> {
         if let Some(hit) = self.csharp_supers_memo.get(type_name) {
             return Ok(hit.clone());
         }
@@ -292,42 +307,51 @@ impl KernelResolver {
             .filter(|d| d.language == "csharp" && is_csharp_type_kind(&d.kind))
             .cloned()
             .collect();
-        let bases = Self::cached_regex(&format!(r"(?-u:\b){}\s*:\s*(.*?)(?:(?-u:\b)where(?-u:\b)|;|$)", regex::escape(type_name)))?;
         let mut names = Vec::new();
         for decl in decls {
-            let Some(lines) = self.read_file(&decl.file_path) else { continue };
-            let from = ((decl.start_line - 1).max(0) as usize).min(lines.len());
-            let to = ((decl.start_line + 8).max(0) as usize).min(lines.len());
-            let joined = lines[from..to.max(from)].join(" ");
-            let head = joined.split('{').next().unwrap_or("");
-            // Blank nested `<…>` and `(…)` (type arguments, primary constructors).
-            let mut depth = 0usize;
-            let mut flat = String::new();
-            for ch in head.chars() {
-                match ch {
-                    '<' | '(' => depth += 1,
-                    '>' | ')' => depth = depth.saturating_sub(1),
-                    _ if depth == 0 => flat.push(ch),
-                    _ => {}
-                }
-            }
-            if let Some(m) = bases.captures(&flat) {
-                for t in re!(r"[A-Za-z_][A-Za-z0-9_.]*").find_iter(&m[1]) {
-                    names.push(t.as_str().rsplit('.').next().unwrap_or("").to_string());
-                }
-            }
+            names.extend(self.csharp_written_bases(&decl)?.iter().map(|base| base.rsplit('.').next().unwrap_or("").to_string()));
         }
         let names = Rc::new(names);
         self.csharp_supers_memo.insert(type_name.to_string(), names.clone());
         Ok(names)
     }
 
+    /// The types one declaration derives from, as its head writes them.
+    pub(super) fn csharp_written_bases(&mut self, decl: &KNode) -> Res<Vec<String>> {
+        let Some(lines) = self.read_file(&decl.file_path) else { return Ok(Vec::new()) };
+        let from = ((decl.start_line - 1).max(0) as usize).min(lines.len());
+        let to = (decl.end_line.max(0) as usize).min(lines.len()).max(from);
+        // (A primary constructor's parameters can fill many lines.)
+        let body = lines[from..to].iter().position(|line| line.contains('{')).map_or(to, |k| from + k + 1);
+        let mut head = lines[from..body.max(to.min(from + 9))].to_vec();
+        if let Some(first) = head.first_mut() {
+            *first = super::names::js_slice(first, decl.start_column.max(0) as usize).to_string();
+        }
+        let joined = head.join(" ");
+        let bases = Self::cached_regex(&format!(r"(?-u:\b){}\s*:\s*(.*?)(?:(?-u:\b)where(?-u:\b)|;|$)", regex::escape(&decl.name)))?;
+        let head = joined.split('{').next().unwrap_or("").replace("global::", "");
+        // Blank nested `<…>` and `(…)` (type arguments, primary constructors).
+        let mut depth = 0usize;
+        let mut flat = String::new();
+        for ch in head.chars() {
+            match ch {
+                '<' | '(' => depth += 1,
+                '>' | ')' => depth = depth.saturating_sub(1),
+                _ if depth == 0 => flat.push(ch),
+                _ => {}
+            }
+        }
+        let Some(m) = bases.captures(&flat) else { return Ok(Vec::new()) };
+        Ok(re!(r"[A-Za-z_][A-Za-z0-9_.]*").find_iter(&m[1]).map(|t| t.as_str().to_string()).collect())
+    }
+
     /// csharpStaticUsings: the types a C# file sees through static usings:
     /// its own `using static A.B.Type;`, a `global using static` in any file of
     /// the same project (the nearest `.csproj` directory above each file), and
     /// `<Using Include="A.B.Type" Static="true"/>` in the `.csproj` /
-    /// `Directory.Build.props` files above it.
-    fn csharp_static_usings(&mut self, file: &str) -> Res<Rc<HashSet<String>>> {
+    /// `Directory.Build.props` files above it. Each is there as written and by
+    /// its last name.
+    pub(super) fn csharp_static_usings(&mut self, file: &str) -> Res<Rc<HashSet<String>>> {
         if let Some(hit) = self.csharp_static_usings_memo.get(file) {
             return Ok(hit.clone());
         }
@@ -339,7 +363,7 @@ impl KernelResolver {
         }
         if let Some(src) = self.read_file(file) {
             for m in re!(r"(?m)^\s*(?:global\s+)?using\s+static\s+([A-Za-z0-9_.]+)\s*;").captures_iter(src.text()) {
-                owners.insert(m[1].rsplit('.').next().unwrap_or("").to_string());
+                static_using_names(&m[1], &mut owners);
             }
         }
         let owners = Rc::new(owners);
@@ -371,9 +395,8 @@ impl KernelResolver {
         let mut by_project: HashMap<Option<String>, HashSet<String>> = HashMap::new();
         for (file, signature) in rows {
             let Some(m) = re!(r"^\s*global\s+using\s+static\s+([A-Za-z0-9_.]+)\s*;").captures(&signature) else { continue };
-            let owner = m[1].rsplit('.').next().unwrap_or("").to_string();
             let project = self.csharp_project_of(pos_dirname(&file));
-            by_project.entry(project).or_default().insert(owner);
+            static_using_names(&m[1], by_project.entry(project).or_default());
         }
         let by_project = Rc::new(by_project);
         self.csharp_global_statics = Some(by_project.clone());
@@ -512,7 +535,7 @@ impl KernelResolver {
             let rel = if dir.is_empty() { entry } else { format!("{dir}/{entry}") };
             let Some(text) = self.read_file(&rel) else { continue };
             for m in re!(r#"(?i)<Using\s+Include\s*=\s*"([A-Za-z0-9_.]+)"[^>]*(?-u:\b)Static\s*=\s*"true""#).captures_iter(text.text()) {
-                owners.insert(m[1].rsplit('.').next().unwrap_or("").to_string());
+                static_using_names(&m[1], &mut owners);
             }
         }
         let owners = Rc::new(owners);
@@ -759,8 +782,8 @@ struct ObjcMembers {
 
 fn objc_file_members(text: &str) -> HashMap<String, ObjcMembers> {
     let mut tables: HashMap<String, ObjcMembers> = HashMap::new();
-    let ivar = re!(r"^\s*(?:(?:__strong|__weak|__unsafe_unretained|__block|const|volatile|IBOutlet|IBInspectable)\s+)*([A-Z]\w*)\s*(?:<[^;{}]*?>\s*|[A-Z][A-Z0-9_]*\s*\([^;{}]*?\)\s*)?\*\s*((?:(?:_Nullable|_Nonnull|const)\s+)*\w+(?:\s*,\s*\*\s*(?:(?:_Nullable|_Nonnull|const)\s+)*\w+)*)\s*;");
-    let property_re = re!(r"^\s*@property\b\s*(?:[A-Z][A-Z0-9_]+\s*)*(?:\([^)]*\)\s*)?(?:(?:nullable|nonnull|null_unspecified|__kindof)\s+)*(?:(?:__strong|__weak|__unsafe_unretained|__block|const|volatile|IBOutlet|IBInspectable)\s+)*([A-Z]\w*)\s*(?:<[^;{}]*?>\s*|[A-Z][A-Z0-9_]*\s*\([^;{}]*?\)\s*)?\*\s*(?:(?:_Nullable|_Nonnull|const)\s+)*(\w+)");
+    let ivar = re!(r"^\s*(?:(?:__strong|__weak|__unsafe_unretained|__block|const|volatile|IBOutlet|IBInspectable)\s+)*(?:[a-z_]\w*::)*([A-Z]\w*)\s*(?:<[^;{}]*?>\s*|[A-Z][A-Z0-9_]*\s*\([^;{}]*?\)\s*)?\*\s*((?:(?:_Nullable|_Nonnull|const)\s+)*\w+(?:\s*,\s*\*\s*(?:(?:_Nullable|_Nonnull|const)\s+)*\w+)*)\s*;");
+    let property_re = re!(r"^\s*@property\b\s*(?:[A-Z][A-Z0-9_]+\s*)*(?:\([^)]*\)\s*)?(?:(?:nullable|nonnull|null_unspecified|__kindof)\s+)*(?:(?:__strong|__weak|__unsafe_unretained|__block|const|volatile|IBOutlet|IBInspectable)\s+)*(?:[a-z_]\w*::)*([A-Z]\w*)\s*(?:<[^;{}]*?>\s*|[A-Z][A-Z0-9_]*\s*\([^;{}]*?\)\s*)?\*\s*(?:(?:_Nullable|_Nonnull|const)\s+)*(\w+)");
     let mut cls = None;
     let mut interface = false;
     let mut category = None;

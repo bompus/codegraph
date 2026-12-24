@@ -23,7 +23,7 @@ extern "C" {
 extern "C" {
     fn tree_sitter_scala() -> *const ();
 }
-// Vendored dart grammar (build.rs-compiled C — UserNobody14 d4d8f3e; the
+// Vendored dart grammar (build.rs-compiled C — UserNobody14 0038280; the
 // crates.io crate is a different-lineage fork; see grammars/dart).
 extern "C" {
     fn tree_sitter_dart() -> *const ();
@@ -32,6 +32,10 @@ extern "C" {
 // scanner patch; see grammars/swift and docs/grammars/tree-sitter-swift.md).
 extern "C" {
     fn tree_sitter_swift() -> *const ();
+}
+// Vendored ruby grammar: 0.23.1 with a scanner fix (docs/grammars/tree-sitter-ruby.patch).
+extern "C" {
+    fn tree_sitter_ruby() -> *const ();
 }
 
 // Phase 4b: parse-only vendored grammars (build.rs-compiled C, no walker).
@@ -74,7 +78,7 @@ pub fn grammar_for(language: &str) -> Option<Language> {
         "csharp" => Some(tree_sitter_c_sharp::LANGUAGE.into()),
         // R7b: v0.23.1, sha-matched with the vendored wasm (grammars.ts).
         // Content bump only — the tag's parser.c is still ABI 14.
-        "ruby" => Some(tree_sitter_ruby::LANGUAGE.into()),
+        "ruby" => Some(unsafe { tree_sitter_language::LanguageFn::from_raw(tree_sitter_ruby) }.into()),
         // R7b: v0.24.2, the full HTML-interleaving variant — LANGUAGE_PHP,
         // NEVER LANGUAGE_PHP_ONLY (which errors on leading HTML).
         "php" => Some(tree_sitter_php::LANGUAGE_PHP.into()),
@@ -82,7 +86,7 @@ pub fn grammar_for(language: &str) -> Option<Language> {
         "swift" => {
             Some(unsafe { tree_sitter_language::LanguageFn::from_raw(tree_sitter_swift) }.into())
         }
-        // R7b: fwcd 0.3.8, vendored C compiled in build.rs (crate unusable).
+        // fwcd main@d6af96d (#3410), vendored C compiled in build.rs (no crate carries it).
         "kotlin" => {
             Some(unsafe { tree_sitter_language::LanguageFn::from_raw(tree_sitter_kotlin) }.into())
         }
@@ -102,8 +106,7 @@ pub fn grammar_for(language: &str) -> Option<Language> {
         "scala" => {
             Some(unsafe { tree_sitter_language::LanguageFn::from_raw(tree_sitter_scala) }.into())
         }
-        // R7b batch 4: UserNobody14 d4d8f3e vendored C compiled in build.rs
-        // (same commit as the byte-copied tree-sitter-wasms 0.1.13 artifact).
+        // UserNobody14 0038280 vendored C compiled in build.rs.
         "dart" => {
             Some(unsafe { tree_sitter_language::LanguageFn::from_raw(tree_sitter_dart) }.into())
         }
@@ -127,7 +130,28 @@ pub fn grammar_for(language: &str) -> Option<Language> {
 }
 
 /// Parses `source` with `language`'s grammar — every walker's first step.
+///
+/// The JavaScript grammar reserves its keywords as JSX names, so
+/// `<div class="x">`, `<label for="y">` and `<this.props.as />` are errors that
+/// take the statement around them along (#3498). The TSX grammar reads those,
+/// and one walker reads both trees, so a JavaScript file with an error and an
+/// element in it keeps the TSX tree when that one has no error.
 pub fn parse(language: &str, source: &str) -> Result<Tree, String> {
+    let tree = parse_with_grammar(language, source)?;
+    if matches!(language, "javascript" | "jsx")
+        && tree.root_node().has_error()
+        && (source.contains("/>") || source.contains("</"))
+    {
+        if let Ok(tsx) = parse_with_grammar("tsx", source) {
+            if !tsx.root_node().has_error() {
+                return Ok(tsx);
+            }
+        }
+    }
+    Ok(tree)
+}
+
+fn parse_with_grammar(language: &str, source: &str) -> Result<Tree, String> {
     let grammar = grammar_for(language).ok_or_else(|| format!("no grammar for language: {language}"))?;
     let mut parser = Parser::new();
     parser

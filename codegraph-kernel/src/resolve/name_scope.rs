@@ -573,7 +573,15 @@ impl KernelResolver {
                 if n.kind == "method" {
                     return Ok(false);
                 }
-                Ok(n.file_path == r.file_path || !self.is_python_name_imported_from_outside(r)?)
+                if n.file_path != r.file_path && self.is_python_name_imported_from_outside(r)? {
+                    return Ok(false);
+                }
+                // A name the code around the call binds is that value, never a
+                // namesake elsewhere, in the file or nested in another function
+                // (#3037, #3230, #3231). A fixture is what a test's parameter of
+                // its name receives.
+                Ok(self.python_fixture_reachable(n, &r.file_path)
+                    || !(self.python_expression_binds(&r.reference_name, r) || self.python_bound_in_function(&r.reference_name, r, n)?))
             }
             PythonCallShape::Chained(owner) => {
                 if n.kind == "method" {

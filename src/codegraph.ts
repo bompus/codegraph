@@ -35,6 +35,10 @@ import {
 } from './types';
 import { DatabaseConnection, getDatabasePath, removeDatabaseFiles } from './db';
 import { WalCheckpointValve, resolveWalValveMb } from './db/wal-valve';
+import { isObjectDataMember, withoutObjectDataMembers } from './resolution/object-members';
+import { isQualifiedSymbol, lastQualifierPart, matchesSymbol } from './graph/symbol-lookup';
+import { listedMemberOwner } from './search/object-member-names';
+import { isTestFile } from './search/query-utils';
 import { QueryBuilder, type NodeSpan } from './db/queries';
 import { importPathKeys, moduleReferenceKeys } from './db/reference-tail';
 import {
@@ -49,17 +53,18 @@ import type {
   IndexResult,
   SyncResult,
 } from './extraction';
-import type { ReferenceResolver, ResolutionResult } from './resolution';
+import type { ModuleConfigSnapshot, ReferenceResolver, ResolutionResult } from './resolution';
 import { GraphTraverser, GraphQueryManager } from './graph';
 import type { CallSiteRow } from './graph';
 import { findNamedCopybooks, type NamedCopybook } from './graph/cobol-copybooks';
 import { ContextBuilder, createContextBuilder } from './context';
 import { Mutex, FileLock, escapesRoot } from './utils';
+import { LockUnavailableError } from './sync/lock-unavailable';
 import { logWarn } from './errors';
 import type { FileWatcher, WatchOptions, PendingFile } from './sync';
 import { EXTRACTION_VERSION } from './extraction/extraction-version';
 import { isGeneratedFile } from './extraction/generated-detection';
-import { hasGrammarLoadFailure, isFileLevelOnlyLanguage, yieldsSymbols } from './extraction/grammars';
+import { hasGrammarLoadFailure, isFileLevelOnlyLanguage, isLeftOutForSize, yieldsSymbols } from './extraction/grammars';
 import { refreshNearDuplicates, type NearDupSigner } from './graph/near-duplicates';
 import { getCodeGraphDir } from './directory';
 import { deriveProjectNameTokens } from './search/query-utils';
@@ -70,7 +75,8 @@ import { CodeGraphPackageVersion } from './mcp/version';
 import { extractSegmentSearchWords, segmentLookupVariants, splitIdentifierSegments } from './search/identifier-segments';
 import { seedLiteralsInQuery, seedRouteNamesInQuery } from './extraction/literal-capture';
 import { createYielder } from './resolution/cooperative-yield';
-import { createImportReader, reopenNameMatchedImports, reopenReferencesThroughAddedFiles, reopenReferencesThroughBarrels, reopenReferencesThroughChangedDefaults, reopenReferencesThroughDeclaredPackages, reopenReferencesThroughRetargetedModules } from './resolution/module-importers';
+import { phpWebRootsMoved } from './resolution/php-web-root';
+import { createImportReader, reopenNameMatchedImports, reopenReferencesThroughAddedFiles, reopenReferencesThroughBarrels, reopenReferencesThroughChangedDefaults, reopenReferencesThroughDeclaredPackages, reopenReferencesThroughObjectMembers, reopenReferencesThroughRetargetedModules } from './resolution/module-importers';
 import { ESM_IMPORT_LANGUAGES } from './resolution/import-resolver';
 import { manifestStamp, parseManifestStamp, trustedManifestList, type ManifestEvidence } from './resolution/workspace-packages';
 import { minRefsForBulkLoad } from './resolution/resolver-pool';
@@ -154,6 +160,8 @@ export interface IndexOptions {
  */
 /** project_metadata key for the Python package-root digest (see sync). */
 const PYTHON_ROOTS_METADATA_KEY = 'python_root_fingerprint';
+/** project_metadata key for the PHP web roots the index placed `$_SERVER['DOCUMENT_ROOT']` includes under (#3298, see sync). */
+const PHP_WEB_ROOTS_METADATA_KEY = 'php_web_roots';
 const WORKSPACE_METADATA_KEY = 'js_workspace_fingerprint';
 /** Metadata key: where the walk that read those packages found their manifests (see ManifestStamp); '' for none. */
 const WORKSPACE_MANIFESTS_METADATA_KEY = 'js_workspace_manifests';
@@ -240,6 +248,8 @@ export class CodeGraph {
 
   // File lock for preventing concurrent writes across processes (CLI, MCP, git hooks)
   private fileLock: FileLock;
+  // Only recreate() hands us an acquired lock, for the first write that follows.
+  private hasRebuildLock: boolean;
   /** Files whose synthesized edges await a refresh (deferred incremental syncs). */
   private synthesisDirty = new Set<string>();
   private synthesisTimer: ReturnType<typeof setTimeout> | null = null;
@@ -256,14 +266,16 @@ export class CodeGraph {
   private constructor(
     db: DatabaseConnection,
     queries: QueryBuilder,
-    projectRoot: string
+    projectRoot: string,
+    rebuildLock?: FileLock
   ) {
     this.db = db;
     this.queries = queries;
     this.projectRoot = projectRoot;
-    this.fileLock = new FileLock(
+    this.fileLock = rebuildLock ?? new FileLock(
       path.join(getCodeGraphDir(projectRoot), 'codegraph.lock')
     );
+    this.hasRebuildLock = rebuildLock !== undefined;
     this.wireLayers();
   }
 
@@ -385,7 +397,7 @@ export class CodeGraph {
     // Open the live file FIRST — if that throws (e.g. mid-recreate), the old
     // handle stays in place and the caller retries on the next query, rather
     // than leaving this instance with no connection at all.
-    const fresh = DatabaseConnection.open(dbPath, { readOnly: this.db.readOnly });
+    const fresh = DatabaseConnection.open(dbPath, { readOnly: this.db.readOnly, compactConnection: this.db.compactConnection });
     const stale = this.db;
     this.db = fresh;
     this.queries = new QueryBuilder(fresh.getDb());
@@ -558,6 +570,10 @@ export class CodeGraph {
    * full re-index could never recover the bad state (#1067). Discarding the
    * files is O(1) regardless of size, reclaims the disk, and sidesteps opening
    * (and running migrations against) the poisoned database entirely.
+   *
+   * Takes the write lock before removing any database file. The returned
+   * instance holds it until its first indexAll(), indexFiles() or sync()
+   * finishes, or it is closed.
    */
   static async recreate(projectRoot: string): Promise<CodeGraph> {
     await extraction().initGrammars();
@@ -570,25 +586,37 @@ export class CodeGraph {
     }
 
     const dbPath = getDatabasePath(resolvedRoot);
+    const lock = new FileLock(path.join(path.dirname(dbPath), 'codegraph.lock'));
     try {
-      removeDatabaseFiles(dbPath);
-    } catch (err) {
-      // POSIX unlinks an open file fine; this fires mainly on Windows when a
-      // live daemon/MCP server still holds the database. Turn the raw EBUSY into
-      // an actionable instruction instead of a generic failure.
-      const reason = err instanceof Error ? err.message : String(err);
-      throw new Error(
-        `Could not rebuild the index — the database file is in use (${reason}). ` +
-          `Stop any running CodeGraph MCP server/daemon for this project and retry, ` +
-          `or remove the ${getCodeGraphDir(resolvedRoot)} directory and run "codegraph init".`
-      );
+      lock.acquire();
+    } catch {
+      throw new LockUnavailableError('Could not acquire file lock - another process may be indexing');
     }
 
-    // Re-create an empty, freshly-schema'd database at the same path.
-    const db = DatabaseConnection.initialize(dbPath);
-    const queries = new QueryBuilder(db.getDb());
+    try {
+      try {
+        removeDatabaseFiles(dbPath);
+      } catch (err) {
+        // POSIX unlinks an open file fine; this fires mainly on Windows when a
+        // live daemon/MCP server still holds the database. Turn the raw EBUSY into
+        // an actionable instruction instead of a generic failure.
+        const reason = err instanceof Error ? err.message : String(err);
+        throw new Error(
+          `Could not rebuild the index — the database file is in use (${reason}). ` +
+            `Stop any running CodeGraph MCP server/daemon for this project and retry, ` +
+            `or remove the ${path.dirname(dbPath)} directory and run "codegraph init".`
+        );
+      }
 
-    return new CodeGraph(db, queries, resolvedRoot);
+      // Re-create an empty, freshly-schema'd database at the same path.
+      const db = DatabaseConnection.initialize(dbPath);
+      const queries = new QueryBuilder(db.getDb());
+
+      return new CodeGraph(db, queries, resolvedRoot, lock);
+    } catch (err) {
+      lock.release();
+      throw err;
+    }
   }
 
   /**
@@ -657,6 +685,7 @@ export class CodeGraph {
     if (this.deferredSynthesisTimer) { clearTimeout(this.deferredSynthesisTimer); this.deferredSynthesisTimer = null; }
     this.unwatch();
     // Release file lock if held
+    this.hasRebuildLock = false;
     this.fileLock.release();
     this.db.close();
   }
@@ -680,7 +709,7 @@ export class CodeGraph {
   async indexAll(options: IndexOptions = {}): Promise<IndexResult> {
     return this.indexMutex.withLock(async () => {
       try {
-        this.fileLock.acquire();
+        this.acquireWriteLock();
       } catch {
         return { success: false, filesIndexed: 0, filesSkipped: 0, filesErrored: 0, nodesCreated: 0, edgesCreated: 0, errors: [{ message: 'Could not acquire file lock - another process may be indexing', severity: 'error' as const }], durationMs: 0 };
       }
@@ -947,6 +976,7 @@ export class CodeGraph {
         // real full index — a sync touches a subset, so it must NOT advance the
         // extraction stamp (the bulk would still be stale). See extraction-version.ts.
         if (result.success) this.stampPythonRootFingerprint();
+        if (result.success) this.stampPhpWebRoots();
         if (result.success) this.stampWorkspaceFingerprint();
         if (result.success) this.stampWorkspaceManifests(this.orchestrator.takeManifestEvidence());
         if (result.success) this.stampModuleConfigSnapshot();
@@ -1054,6 +1084,12 @@ export class CodeGraph {
     });
   }
 
+  /** Take the write lock for one operation, which releases it; the one recreate() took counts. */
+  private acquireWriteLock(): void {
+    if (!this.hasRebuildLock) this.fileLock.acquire();
+    this.hasRebuildLock = false;
+  }
+
   /**
    * Index specific files
    *
@@ -1062,7 +1098,7 @@ export class CodeGraph {
   async indexFiles(filePaths: string[]): Promise<IndexResult> {
     return this.indexMutex.withLock(async () => {
       try {
-        this.fileLock.acquire();
+        this.acquireWriteLock();
       } catch {
         return { success: false, filesIndexed: 0, filesSkipped: 0, filesErrored: 0, nodesCreated: 0, edgesCreated: 0, errors: [{ message: 'Could not acquire file lock - another process may be indexing', severity: 'error' as const }], durationMs: 0 };
       }
@@ -1095,6 +1131,13 @@ export class CodeGraph {
     } catch { /* metadata is advisory */ }
   }
 
+  /** Record the PHP web roots the index placed `$_SERVER['DOCUMENT_ROOT']` includes under (#3298), for a later sync to compare against. */
+  private stampPhpWebRoots(snapshot = this.resolver.getPhpWebRootSnapshot()): void {
+    try {
+      this.queries.setMetadata(PHP_WEB_ROOTS_METADATA_KEY, snapshot);
+    } catch { /* metadata is advisory */ }
+  }
+
   /** Record the workspace-map digest a later sync compares against. */
   private stampWorkspaceFingerprint(fingerprint = this.resolver.getWorkspaceFingerprint()): void {
     try {
@@ -1120,15 +1163,21 @@ export class CodeGraph {
   private stampModuleConfigSnapshot(): void {
     try {
       const stored = this.queries.getMetadata(MODULE_CONFIG_METADATA_KEY);
-      this.queries.setMetadata(MODULE_CONFIG_METADATA_KEY, JSON.stringify(this.resolver.getModuleConfigSnapshot(stored, true)));
+      this.queries.setMetadata(MODULE_CONFIG_METADATA_KEY, JSON.stringify(this.resolver.getModuleConfigSnapshot(stored, true, true)));
     } catch { /* metadata is advisory */ }
   }
 
-  /** The same, only when the snapshot differs from the stored one: a config changed, or resolution read one the index had not recorded. */
-  private stampModuleConfigSnapshotIfMoved(): void {
+  /**
+   * The same, only when the snapshot differs from the stored one: a config
+   * changed, or resolution read one the index had not recorded. `checked` is
+   * what the sync compared with the index's, and so has acted on: it is stamped
+   * as it was then, so that an edit made since is a change to the next sync.
+   */
+  private stampModuleConfigSnapshotIfMoved(checked: ModuleConfigSnapshot): void {
     try {
       const stored = this.queries.getMetadata(MODULE_CONFIG_METADATA_KEY);
-      const now = JSON.stringify(this.resolver.getModuleConfigSnapshot(stored));
+      const known = { ...resolution().parseModuleConfigSnapshot(stored), ...checked };
+      const now = JSON.stringify({ ...this.resolver.getModuleConfigSnapshot(JSON.stringify(known)), ...checked });
       if (now !== stored) this.queries.setMetadata(MODULE_CONFIG_METADATA_KEY, now);
     } catch { /* metadata is advisory */ }
   }
@@ -1216,7 +1265,7 @@ export class CodeGraph {
     }
     return this.indexMutex.withLock(async () => {
       try {
-        this.fileLock.acquire();
+        this.acquireWriteLock();
       } catch (err) {
         throw new (sync().LockUnavailableError)(
           `Sync could not acquire the file lock; retry when the index is available. ${err instanceof Error ? err.message : String(err)}`
@@ -1241,13 +1290,9 @@ export class CodeGraph {
         );
       }
       if (this.pendingFullReconcile) {
-        // `codegraph index` recreates the file, THEN takes the write lock in
-        // indexAll. A sync landing in that gap would otherwise run a full
-        // reconcile of the empty file and hold the lock the rebuild is about
-        // to ask for. A fresh file with no index_state yet is that rebuild:
-        // step aside (lock contention, the watcher retries) and reconcile in
-        // full once it is done. Bounded, so a rebuild that died before
-        // indexing does not park the watcher forever.
+        // The lock above keeps sync out of a live rebuild. If the rebuild
+        // stopped before indexAll set index_state, give the fresh empty file
+        // a bounded grace period before reconciling it.
         if (this.getIndexState() === null && this.isFreshlyRecreated()) {
           this.fileLock.release();
           throw new (sync().LockUnavailableError)('A rebuild of this index is in progress; retry when it finishes.');
@@ -1518,7 +1563,7 @@ export class CodeGraph {
             const seeds = new Map<string, Language>(added.map((file) => [file.path, file.language]));
             const modified = (result.changedFilePaths ?? []).filter((filePath) => !seeds.has(filePath));
             if (delta.size > 0 && modified.length > 0) {
-              for (const node of this.queries.getNodesByFiles(modified)) {
+              for (const node of withoutObjectDataMembers(this.queries.getNodesByFiles(modified))) {
                 if (delta.has(node.name)) seeds.set(node.filePath, node.language);
               }
             }
@@ -1593,6 +1638,19 @@ export class CodeGraph {
               const throughRetargeted = retargeted.length === 0 ? 0
                 : reopenReferencesThroughRetargetedModules(this.queries, importReader, retargeted);
               if (process.env.CODEGRAPH_SYNTH_TIMINGS) console.error(`[phase-timing] sync-retargeted-modules: ${Date.now() - tRetargeted}ms (${throughRetargeted} refs re-opened)`);
+
+              // A call through an object literal another module exports,
+              // `api.bar()` with `export const api = { foo, bar }`, binds to the
+              // member the literal names, or to the object when it names none.
+              // An edit that adds, drops or rebinds a member declares no name
+              // (`{ foo }` to `{ foo, bar }`), so nothing above re-opens the
+              // caller's unchanged file (#3015): send back what its importers'
+              // references through it no longer land on.
+              const tMembers = Date.now();
+              const throughMembers = editedModules.length === 0 || process.env.CODEGRAPH_NO_REBIND === '1' ? 0
+                : this.resolver.holdKernel(() => reopenReferencesThroughObjectMembers(
+                  this.queries, importReader, editedModules, (ref) => this.resolver.resolveNow(ref)));
+              if (process.env.CODEGRAPH_SYNTH_TIMINGS) console.error(`[phase-timing] sync-object-members: ${Date.now() - tMembers}ms (${throughMembers} refs re-opened)`);
             } finally {
               this.resolver.closeKernel();
               walValve?.start();
@@ -1762,6 +1820,34 @@ export class CodeGraph {
           }
         }
 
+        // PHP's web root, which an include of `$_SERVER['DOCUMENT_ROOT'] .
+        // '/x.php'` goes under when codegraph.json names none, is read from
+        // every such include in the project and the files their paths name
+        // (#3298). Files that come or go, or an include edited, can move it
+        // for a folder whose files this sync never touched: then re-open PHP's
+        // references for the sweep below, as a moved Python root set re-opens
+        // Python's. A folder that only appears or goes holds files this sync
+        // resolves anyway, and a `webRoot`'s own edits are the module-config
+        // snapshot's. An index stamped by an older engine has no snapshot:
+        // record one rather than re-resolving on upgrade.
+        {
+          const before = this.queries.getMetadata(PHP_WEB_ROOTS_METADATA_KEY);
+          const now = this.resolver.getPhpWebRootSnapshot();
+          if (before !== null && phpWebRootsMoved(before, now)) {
+            if (walValve) { walValve.stop(); await walValve.drain(); }
+            try {
+              this.resolver.clearCaches();
+              // The kernel resolver takes the web roots at construction.
+              this.resolver.closeKernel();
+              this.orchestrator.resurrectResolutionEdgesForLanguage('php');
+              this.queries.setSynthesisPending(true);
+            } finally {
+              walValve?.start();
+            }
+          }
+          if (before !== now) this.stampPhpWebRoots(now);
+        }
+
         // tsconfig / jsconfig `paths` and `baseUrl`, and go.mod's module path
         // (#2977). The resolver reads them once and keeps the maps for its
         // lifetime, and the watcher follows source files only, so an edit to
@@ -1773,21 +1859,31 @@ export class CodeGraph {
         // re-opened for the sweep below, as a moved workspace map re-opens
         // the ES-module imports. A handful of small files, read on every sync.
         // An index stamped by an older engine has no snapshot: record one.
+        let checkedConfigs: ModuleConfigSnapshot = {};
         {
           const tConfig = Date.now();
           if (walValve) { walValve.stop(); await walValve.drain(); }
           try {
             const stored = this.queries.getMetadata(MODULE_CONFIG_METADATA_KEY);
-            const snapshot = this.resolver.getModuleConfigSnapshot(stored, result.filesAdded > 0 || result.filesRemoved > 0);
+            const snapshot = this.resolver.getModuleConfigSnapshot(stored, result.filesAdded > 0 || result.filesRemoved > 0, fullReconcile);
+            checkedConfigs = snapshot;
             const changed = stored === null ? [] : resolution().changedModuleConfigs(resolution().parseModuleConfigSnapshot(stored), snapshot);
             if (changed.length > 0) {
               this.resolver.resetModuleConfig();
               let reopened = 0;
-              for (const language of resolution().moduleConfigLanguages(changed)) reopened += this.orchestrator.resurrectResolutionEdgesForLanguage(language);
+              const languages = resolution().moduleConfigLanguages(changed);
+              for (const language of languages) reopened += this.orchestrator.resurrectResolutionEdgesForLanguage(language);
               this.queries.setSynthesisPending(true);
               if (process.env.CODEGRAPH_SYNTH_TIMINGS) {
                 console.error(`[phase-timing] sync-module-config: ${Date.now() - tConfig}ms (${changed.join(', ')} changed, ${reopened} refs re-opened)`);
               }
+              // Every script is resolved again below, by every folder's manifest as it is now.
+              if (!fullReconcile && languages.has('typescript')) checkedConfigs = this.resolver.getModuleConfigSnapshot(JSON.stringify(snapshot), false, true);
+            } else if (!fullReconcile) {
+              // The manifests the synced scripts met, read here and not when the
+              // sync ends: one edited in between is a change to the next sync.
+              const scripts = (result.changedFilePaths ?? []).filter(resolution().isModuleScript);
+              if (scripts.length > 0) checkedConfigs = this.resolver.withPartlyFollowedManifests(snapshot, scripts);
             }
           } finally {
             this.resolver.closeKernel();
@@ -1874,7 +1970,7 @@ export class CodeGraph {
           // = fns.join` links to the `join` this sync adds.
           if (result.definitionDelta && result.changedFilePaths) {
             const delta = new Set(result.definitionDelta);
-            const defined = this.queries.getNodesByFiles(result.changedFilePaths).filter((n) => delta.has(n.name));
+            const defined = withoutObjectDataMembers(this.queries.getNodesByFiles(result.changedFilePaths)).filter((n) => delta.has(n.name));
             if (defined.some((n) => resolution().isJsxChildCandidate(n)) || resolution().aliasMayName(this.queries, defined)) {
               for (const p of result.changedFilePaths) this.synthesisDirty.add(p);
             }
@@ -2050,7 +2146,7 @@ export class CodeGraph {
         if (fullReconcile && result.filesChecked > 0) this.pendingFullReconcile = false;
         // The config files this sync's resolution read join the snapshot, and
         // a changed one is recorded as it is now (#2977).
-        this.stampModuleConfigSnapshotIfMoved();
+        this.stampModuleConfigSnapshotIfMoved(checkedConfigs);
         result.durationMs = Date.now() - startedAt;
         return result;
       } finally {
@@ -2810,6 +2906,11 @@ export class CodeGraph {
     return this.queries.getUnresolvedReferenceNamesFrom(nodeIds, kinds);
   }
 
+  /** See {@link QueryBuilder.getUnresolvedSites}. */
+  getUnresolvedSites(name: string): Array<{ id: string; line: number }> {
+    return this.queries.getUnresolvedSites(name);
+  }
+
   /**
    * Every symbol that refers to each of the given names, by reference kind,
    * where the resolver could not follow it: for `implements`, every class that
@@ -2991,6 +3092,29 @@ export class CodeGraph {
     return this.queries
       .findNodesByNameSubstring(substring, options)
       .map((r) => r.node);
+  }
+
+  /**
+   * Every member of an object literal of exactly this name, alone or with its
+   * owner (`SETTINGS.billing.graceDays`), that has no node, tests' left out:
+   * each a `field` made from its owner's list.
+   */
+  getMembersNamed(symbol: string): Node[] {
+    const last = isQualifiedSymbol(symbol) ? lastQualifierPart(symbol) : symbol;
+    const found = this.queries.findObjectMembers(last, Infinity, { wanted: (name, file) => name === last && !isTestFile(file) }).map((r) => r.node);
+    return last === symbol ? found : found.filter((n) => matchesSymbol(n, symbol));
+  }
+
+  /** The declaration that holds an object literal's member, listed or a node; null for any other node. */
+  getMemberHolder(node: Node): Node | null {
+    const listed = listedMemberOwner(node.id);
+    if (listed) return this.getNode(listed);
+    let holder: Node | null = null;
+    for (let held: Node | null = node; held && isObjectDataMember(held); held = holder) {
+      const above: Edge | undefined = this.getIncomingEdges(held.id, ['contains'])[0];
+      holder = above ? this.getNode(above.source) : null;
+    }
+    return holder;
   }
 
   /**
@@ -3328,6 +3452,7 @@ export class CodeGraph {
   getIndexHealth(): IndexHealth {
     const needsReindex: string[] = [];
     const parseErrors: string[] = [];
+    const oversize: IndexHealth['oversize'] = [];
     for (const file of this.queries.getFilesWithoutNodesOrWithErrors()) {
       const errors = file.errors ?? [];
       if (hasGrammarLoadFailure(errors)) {
@@ -3337,6 +3462,10 @@ export class CodeGraph {
         // Every parse stores at least the file node, so zero nodes means a
         // wiped row (#1541) or a recorded failure — except file-level-only
         // languages and files over the size limit, which are empty on purpose.
+        if (isLeftOutForSize(file)) {
+          oversize.push({ path: file.path, size: file.size });
+          continue;
+        }
         if (isFileLevelOnlyLanguage(file.language)) continue;
         if (errors.length === 0) needsReindex.push(file.path);
         else if (errors.some((e) => e.severity === 'error' || e.code === 'parse_error')) parseErrors.push(file.path);
@@ -3345,7 +3474,7 @@ export class CodeGraph {
         parseErrors.push(file.path);
       }
     }
-    return { needsReindex, parseErrors };
+    return { needsReindex, parseErrors, oversize };
   }
 
 
@@ -3609,8 +3738,8 @@ export class CodeGraph {
    * @param nodeId - ID of the node
    * @returns Code string or null if not found
    */
-  async getCode(nodeId: string): Promise<string | null> {
-    return this.contextBuilder.getCode(nodeId);
+  async getCode(node: string | Node): Promise<string | null> {
+    return this.contextBuilder.getCode(node);
   }
 
   /** Indexed source and include sites for copybooks named in the query. */

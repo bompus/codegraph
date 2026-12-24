@@ -151,6 +151,14 @@ pub(super) struct NodeTable {
     pub(super) empty: NodeList,
 }
 
+/// The languages whose `field` nodes are an object literal's data members, which
+/// no lookup but the one by id returns (src/resolution/object-members.ts, #3408).
+const OBJECT_DATA_MEMBER_LANGUAGES: [&str; 8] = ["typescript", "tsx", "javascript", "jsx", "arkts", "vue", "svelte", "astro"];
+
+fn is_object_data_member(n: &KNode) -> bool {
+    n.kind == "field" && OBJECT_DATA_MEMBER_LANGUAGES.contains(&n.language.as_str())
+}
+
 pub(super) fn push_group(map: &mut HashMap<String, Vec<Arc<KNode>>>, key: &str, n: &Arc<KNode>) {
     match map.get_mut(key) {
         Some(list) => list.push(n.clone()),
@@ -192,6 +200,10 @@ impl NodeTable {
         let mut by_id: HashMap<String, Arc<KNode>> = HashMap::with_capacity(count);
         for row in rows {
             let n = Arc::new(row?);
+            if is_object_data_member(&n) {
+                by_id.insert(n.id.clone(), n);
+                continue;
+            }
             push_group(&mut by_name, &n.name, &n);
             push_group(&mut by_qname, &n.qualified_name, &n);
             push_group(&mut by_file, &n.file_path, &n);
@@ -298,7 +310,8 @@ impl NodeTable {
         ];
         let mut mismatches = 0usize;
         for (label, map, sql) in checks {
-            let mut stmt = conn.prepare(sql)?;
+            let object_members = format!("id NOT IN (SELECT id FROM nodes WHERE kind = 'field' AND language IN ('{}')) AND", OBJECT_DATA_MEMBER_LANGUAGES.join("', '"));
+            let mut stmt = conn.prepare(&sql.replacen("WHERE", &format!("WHERE {object_members}"), 1))?;
             for (key, list) in map {
                 let rows = stmt.query_map([key], |r| r.get::<_, String>(0))?;
                 let mut expected = Vec::with_capacity(list.len());
@@ -400,7 +413,7 @@ impl QueryLookups {
         let mut stmt = conn.prepare(&format!("SELECT {NODE_COLS} FROM nodes {sql}"))?;
         let rows: Vec<KNode> = stmt.query_map([&arg], KNode::from_row)?.collect::<rusqlite::Result<_>>()?;
         drop(stmt);
-        let list: NodeList = Arc::new(rows.into_iter().map(|n| self.canonical(n)).collect());
+        let list: NodeList = Arc::new(rows.into_iter().filter(|n| !is_object_data_member(n)).map(|n| self.canonical(n)).collect());
         let memo = match key {
             LookupKey::Name(_) => &mut self.by_name,
             LookupKey::Lower(_) => &mut self.by_lower,
@@ -517,6 +530,89 @@ pub(super) struct KBinding {
     pub(super) scope_end: i64,
     pub(super) storage: Option<String>,
     pub(super) line: i64,
+}
+
+impl KBinding {
+    /// A JS/TS import a function or a block holds, not the module.
+    pub(super) fn is_scoped_import(&self) -> bool {
+        self.kind == "import" && self.storage.as_deref() == Some("scoped")
+    }
+}
+
+/// A file's binding rows. Looking a name up at a line visits only the scopes
+/// of the name around it: a large file can bind `err` in every function.
+pub(super) struct Bindings {
+    rows: Vec<KBinding>,
+    by_name: std::cell::OnceCell<HashMap<String, NameScopes>>,
+}
+
+/// A name's rows by where their scopes start, and a tree of their greatest
+/// ends: `ends[size + k]` is the `k`th's, `ends[i]` the greater of `ends[2 * i]`
+/// and `ends[2 * i + 1]`.
+#[derive(Default)]
+struct NameScopes {
+    starts: Vec<(i64, usize)>,
+    ends: Vec<i64>,
+}
+
+impl std::ops::Deref for Bindings {
+    type Target = [KBinding];
+    fn deref(&self) -> &[KBinding] {
+        &self.rows
+    }
+}
+
+impl Bindings {
+    pub(super) fn new(rows: Vec<KBinding>) -> Self {
+        Self { rows, by_name: Default::default() }
+    }
+
+    /// The rows of `name` whose scope holds `line`, in the order of the rows.
+    pub(super) fn around(&self, name: &str, line: i64) -> Vec<&KBinding> {
+        let holds = |r: &KBinding| r.scope_start <= line && line <= r.scope_end;
+        if self.rows.len() < 256 {
+            return self.rows.iter().filter(|r| r.name == name && holds(r)).collect();
+        }
+        let by_name = self.by_name.get_or_init(|| {
+            let mut by_name: HashMap<String, NameScopes> = HashMap::new();
+            for (k, row) in self.rows.iter().enumerate() {
+                match by_name.get_mut(row.name.as_str()) {
+                    Some(scopes) => scopes.starts.push((row.scope_start, k)),
+                    None => drop(by_name.insert(row.name.clone(), NameScopes { starts: vec![(row.scope_start, k)], ends: Vec::new() })),
+                }
+            }
+            for scopes in by_name.values_mut() {
+                scopes.starts.sort_unstable();
+                let size = scopes.starts.len().next_power_of_two();
+                scopes.ends = vec![i64::MIN; 2 * size];
+                for (k, (_, row)) in scopes.starts.iter().enumerate() {
+                    scopes.ends[size + k] = self.rows[*row].scope_end;
+                }
+                for i in (1..size).rev() {
+                    scopes.ends[i] = scopes.ends[2 * i].max(scopes.ends[2 * i + 1]);
+                }
+            }
+            by_name
+        });
+        let Some(NameScopes { starts, ends }) = by_name.get(name) else { return Vec::new() };
+        let started = starts.partition_point(|(start, _)| *start <= line);
+        let size = ends.len() / 2;
+        let mut found = Vec::new();
+        // (tree node, its first leaf, how many leaves it covers)
+        let mut pending = vec![(1usize, 0usize, size)];
+        while let Some((node, first, leaves)) = pending.pop() {
+            if first >= started || ends[node] < line {
+                continue;
+            }
+            if leaves == 1 {
+                found.push(starts[first].1);
+            } else {
+                pending.extend([(2 * node, first, leaves / 2), (2 * node + 1, first + leaves / 2, leaves / 2)]);
+            }
+        }
+        found.sort_unstable();
+        found.into_iter().map(|k| &self.rows[k]).collect()
+    }
 }
 
 /// ImportMapping (import-resolver.ts).

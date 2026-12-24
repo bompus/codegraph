@@ -39,7 +39,7 @@ arms disagree unresolved rather than guessed.
 | Expo Router | `frameworks/expo-router.ts` | `expo-router-synthesizer.ts` | `expo-router.test.ts`, `monorepo-app-frameworks.test.ts`, `monorepo-app-frameworks-sync.test.ts` | upstream: evanbacon.dev (`+api` endpoints), react-native-true-sheet (nearest manifest decides the app) |
 | Next.js | `frameworks/nextjs.ts`, `frameworks/next-proxy.ts` | `next-router-synthesizer.ts` | `nextjs.test.ts`, `nextjs-proxy.test.ts` | upstream: next-saas-starter; the proxy (trap 22): next-saas-starter (8 routes), taxonomy (6), ai-chatbot (19), dub's web app (80) |
 | React Router / Remix | `frameworks/react-router.ts` | `react-router-synthesizer.ts` | `react-router.test.ts`, `react-router-framework.test.ts`, `remix-routes.test.ts`, `react-router-returned-tables.test.ts` | proshop (44 edges), proshop-v2 (28), react-redux-realworld (22), react-boilerplate (`styled(Link)`), takenote (v5 `<Redirect>`); pinned official framework config and flat filenames; bulletproof-react: nested children, lazy routes and paths.x.path constants through per-app aliases; paths.x.getHref() links and navigate calls read literal or template destinations; upstream route-table and JSX index/layout regressions cover imported route tables, nested layouts and index pages; fork recheck: 11 navigates on bulletproof-react `9506629` (2026-10-01), all destinations checked against config and route registrations. Lazy loaders that pick their page (`lazyRouteReference` in `frameworks/react.ts`, trap 18): milo/ui's three tabs (`const { TestTab } = await import('…/tabs')`), 20 apps from a GitHub survey of `createBrowserRouter` + `lazy` (636 picked-page edges, each checked against the target file's own export: 467 by name, 169 as its `export default`; 42 routes written with `async lazy()` now indexed, among them React Router's own `lazy-loading-router-provider` example), an AST oracle on the TypeScript compiler agreeing with the text reader on all 2,538 loaders of 876 surveyed router files, a late-file sync equal to a fresh index on 8 of those apps, and 26 control repos byte-identical, among them ghostfolio, whose 30 Angular lazy routes stay Angular's with React detected in the same project Barrels that pass on a page they import (`import { UserLayout } from './UserLayout'; export { UserLayout }`, `import Login from './Login'; export default Login`): `exportedComponent` follows the import, reading the export from binding rows; upstream: Arshia76/DigiShop.Frontend (0 → 27 route and layout edges), 49 other repos byte-identical; `export default withAuth(Page)` is followed nowhere. A page in a folder below the barrel (`pages/Home/index.tsx` behind `@/pages`) whose route failed waits under the barrel's module key: a sync that adds the page, or gives it a definition, re-opens it (`reopenReferencesThroughBarrels` in `resolution/module-importers.ts`; upstream: a late-file sync on DigiShop equals a fresh index). A name the route file declares itself (trap 19) binds to what that declaration renders in routes, layouts and JSX alike; upstream: outline (+31 edges), mastodon (+20), SigNoz (+7), excalidraw (+3), bulletproof-react (+6), with matx, mantis, proshop, next-saas-starter and berry byte-identical. Upstream's 2026-10-19 measurements, taken on its own resolver and not re-measured on the fork's: a table a function returns handed over through a variable (Medusa's admin dashboard, trap 13), `<Outlet />` written in a route object (trap 14), and the `baseUrl` / `"*"` imports of matx, mantis and berry (trap 21). A table behind `useMemo`, and every `return` of a route-building function rather than the first (trap 13), are upstream's 2026-10-19 change too (`tableRoutes` in `frameworks/react.ts`, ported to the fork's top-level table reader; upstream: tg-tt-bot-stage, bewild-clone, SpaceR, BANKFORM1; not re-measured here). |
-| TanStack Router / Start | `frameworks/tanstack-router.ts` | `tanstack-router-synthesizer.ts` | `tanstack-router.test.ts`, `tanstack-start.test.ts` | TanStack examples, fastapi-template frontend; pinned Start server-handler syntax |
+| TanStack Router / Start | `frameworks/tanstack-router.ts` | `tanstack-router-synthesizer.ts` | `tanstack-router.test.ts`, `tanstack-start.test.ts` | pinned Start server-handler syntax; upstream: TanStack's own examples, counted (trap 23): `basic` and `basic-react-query` (5 routes, 6 edges each), `kitchen-sink` and `kitchen-sink-react-query` (11 routes), the Solid twins of each; fastapi-template frontend |
 | Vue Router / Nuxt | `frameworks/vue-router.ts` (Nuxt file routes: `nuxtResolver` in `frameworks/vue.ts`) | `vue-router-synthesizer.ts` | `vue-router.test.ts`, `nuxt-navigate-to.test.ts` | vue-realworld (23 edges); vue-element-admin (62 routes), vue-admin-template (14), vben (192), halo console (34) — named tables, module files, `children` + layouts; Nuxt: mealie, elk, nuxt/movies. Nuxt's `navigateTo` (upstream's 2026-10-22 measurements, taken on its own resolver and not re-measured on the fork's): mealie 13 of its 14 calls, nuxt.com 17 of 24, elk 9 of 10 outside the plugin that declares its own, atidone 2 of 2, pages and route middleware alike; the rest are computed, an API endpoint (`{ external: true }`), or a page of a Nuxt layer (`extends: ['./layers/nuxi']`), whose pages sit in a route table of their own. nuxt/ui's docs: 0 of 4, two computed and two whose only page is a catch-all (`[...slug].vue`, named `*slug`) or an optional parameter (`[[tag]].vue`, `:tag?`), which `matchRoute` doesn't read yet, for markup links either |
 | SvelteKit | `frameworks/sveltekit-router.ts` | `sveltekit-synthesizer.ts` | `sveltekit-router.test.ts`, `sveltekit-route-names.test.ts` | sveltekit-realworld (31 edges); shadcn-svelte and skeleton (`(group)` layouts: 13 and 23 edges), svelte.dev (74), kit's test apps (47) |
 | Angular | `frameworks/angular-router.ts` | `angular-template-synthesizer.ts` | `angular-router.test.ts`, `angular-routes.test.ts` | angular-realworld (31 edges, 18 renders, 32 bindings), Ghostfolio (189 edges, 170 renders, 215 bindings), ngx-admin (routes and renders; its menus are config; 13 bindings), CleanArchitecture's `src/Web/ClientApp` (signals; 12 bindings), angular-spotify (Nx libs behind barrels: 14 routes), jira-clone (class-constant paths, mount-only redirects), jhipster (60), ionic-conference (18), Angular-JumpStart (18) |
@@ -640,6 +640,45 @@ Each of these cost real debugging time; they are not hypothetical.
    in an indexed repository could hang the index. Checked against path-to-regexp
    on the 344 entries of 157 real proxies: 339 read, all agreeing on 27
    addresses, and 5 left unread, which link nothing.
+23. **A parent the scan does not read empties the whole tree, and says
+   nothing.** A code-based TanStack route's address is composed through
+   `getParentRoute` up to the root. The root was read only as
+   `createRootRoute({ … })`, so a root written `createRootRoute()`, or with its
+   context's type, `createRootRouteWithContext<{ auth: Auth }>()({ … })`, was no
+   declaration at all, every route under it had a parent the file never
+   declared, and the file gave no route and no navigation. TanStack's
+   kitchen-sink example is written the second way: 0 routes, where it has 11.
+   Nothing failed, because "left unresolved rather than guessed" is also what
+   a parent in another file looks like. So for a router whose routes hang off
+   one another, **count the routes on a real example against its source**
+   (`grep -c 'createRoute('`, less the layouts and pathless ones) before
+   calling it validated: an edge count of zero is not a precision result. A
+   root is the root whatever it is given, so it is read in each form it is
+   written; a route other than the root still needs its options written out,
+   since they are where its path is.
+24. **A router is one by what the file makes it, not by what it is called.**
+   Express's reader took a route only from a receiver named `app` or `router`,
+   so `const routes = Router()` and `export const usersRouter = express.Router()`
+   gave no route: one real backend of 118 route files had routes from 1
+   (#3473). And a registration on a router named like a client
+   (`api.get('/users', listUsers)` inside a function) was read by the
+   cross-tier pass as a request to `GET /users`. A receiver is now also any
+   name the file shows to be an app or a router (`routeReceivers` in
+   `frameworks/express.ts`): bound to `express()`, `Router()` or any
+   `x.Router()`, under the names the file imports them as and as TypeScript and
+   Babel compile them, or written with the type `Router`, `IRouter`, `Express`
+   or `Application` (a variable, a field, a parameter, a JSDoc `@param`). The
+   evidence must be in the file, because the same call on anything else is a
+   request or a lookup: firebase-tools has `apiClient.post('/v1/…', …)`,
+   `client.get('/o/oauth2/revoke', …)` and `config.get('extensions', {})`
+   beside its routers, and none may become a route. Upstream validated it on Express's own repository (51 more
+   routes, on `blog`, `app1`, `sub`, `apiv1` and others), firebase-tools (17),
+   the MCP SDK (2) and a private backend (24): every added route read, none
+   wrong, none lost, and nothing changed in four projects with no other
+   receiver to find. Not read yet: a router made in another file and imported
+   under another name, the value of a wrapper (`addAsync(express())`) or of a
+   chain (`Router().use(auth)`), and the other frameworks this reader sees by
+   the two names only (`new Hono()`, `fastify()`, h3's `createRouter()`).
 
 ---
 

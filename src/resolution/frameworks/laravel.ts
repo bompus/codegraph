@@ -641,8 +641,12 @@ function phpClassesNamed(fqn: string, context: ResolutionContext): Node[] {
   const qn = cut < 0 ? name : `${name.slice(0, cut)}::${name.slice(cut + 1)}`;
   // PHP reads a class name without regard to case.
   const short = name.slice(cut + 1).toLowerCase();
-  return context.getNodesByLowerName(short)
-    .filter((n) => n.kind === 'class' && n.language === 'php' && n.qualifiedName.toLowerCase() === qn.toLowerCase());
+  const classes = context.getNodesByLowerName(short).filter((n) => n.kind === 'class' && n.language === 'php');
+  const exact = classes.filter((n) => n.qualifiedName.toLowerCase() === qn.toLowerCase());
+  if (exact.length > 0 || cut < 0) return exact;
+  // A class in a braced namespace has no namespace in its qualified name: its file says which.
+  const opens = new RegExp(String.raw`^\s*namespace\s+${name.slice(0, cut).replace(/\\/g, '\\\\')}\s*\{`, 'im');
+  return classes.filter((n) => n.qualifiedName.toLowerCase() === short && opens.test(context.readFile(n.filePath) ?? ''));
 }
 
 /** Resolve a controller's written path without choosing an unrelated namespace. */

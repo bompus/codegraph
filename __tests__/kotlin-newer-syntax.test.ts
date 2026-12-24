@@ -10,6 +10,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { CodeGraph } from '../src';
+import { extractFromSource } from '../src/extraction';
 import { rewriteNewerKotlinSyntax } from '../src/extraction/languages/kotlin';
 
 const SOURCE = `package app
@@ -67,6 +68,12 @@ describe('newer Kotlin syntax', () => {
   it('rewrites the guard after a comment and preserves its contents', () => {
     const text = '        is String /* note if ignored */ if mode == 2 -> "text"';
     expect(rewriteNewerKotlinSyntax(text)).toBe('        is String /* note if ignored */,   mode == 2 -> "text"');
+  });
+  it('parses a multi-dollar string whose ${…} is literal text', () => {
+    const src = 'package app\n\nclass Config {\n    @Value($$"${spring.exposed.show-sql:false}")\n    var showSql: Boolean = false\n\n    fun after(): Int = 1\n}\n';
+    const result = extractFromSource('src/Config.kt', src, 'kotlin');
+    expect(result.errors.filter((e) => e.code === 'parse_error')).toEqual([]);
+    expect(result.nodes.find((n) => n.name === 'after')?.kind).toBe('method');
   });
   it('keeps multi-dollar interpolation semantics', () => {
     const edges = cg.getOutgoingEdgesFrom(cg.getNodesInFile('src/Dialect.kt').map(n => n.id)).filter(e => e.kind === 'calls');

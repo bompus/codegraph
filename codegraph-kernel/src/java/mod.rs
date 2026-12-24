@@ -131,8 +131,7 @@ pub fn extract(file_path: &str, source: &str) -> Result<EmitOut, String> {
     // carrying the package FQN.
     let root = tree.root_node();
     let mut pkg_pushed = false;
-    for i in 0..root.named_child_count() {
-        let Some(child) = root.named_child(i) else { continue };
+    for child in crate::walker::named_kids(root) {
         if child.kind() != "package_declaration" {
             continue;
         }
@@ -270,8 +269,7 @@ impl<'t> Walker<'t> {
     }
 
     fn visibility_of(&self, node: Node) -> Option<u8> {
-        for i in 0..node.child_count() {
-            let Some(child) = node.child(i) else { continue };
+        for child in crate::walker::kids(node) {
             if child.kind() == "modifiers" {
                 let text = self.text(child);
                 if text.contains("public") {
@@ -293,11 +291,9 @@ impl<'t> Walker<'t> {
         if node.kind() == "constant_declaration" {
             return true;
         }
-        for i in 0..node.child_count() {
-            if let Some(child) = node.child(i) {
-                if child.kind() == "modifiers" && self.text(child).contains("static") {
-                    return true;
-                }
+        for child in crate::walker::kids(node) {
+            if child.kind() == "modifiers" && self.text(child).contains("static") {
+                return true;
             }
         }
         false
@@ -308,12 +304,10 @@ impl<'t> Walker<'t> {
         if node.kind() == "constant_declaration" {
             return true;
         }
-        for i in 0..node.child_count() {
-            if let Some(child) = node.child(i) {
-                if child.kind() == "modifiers" {
-                    let text = self.text(child);
-                    return word_re("static").is_match(text) && word_re("final").is_match(text);
-                }
+        for child in crate::walker::kids(node) {
+            if child.kind() == "modifiers" {
+                let text = self.text(child);
+                return word_re("static").is_match(text) && word_re("final").is_match(text);
             }
         }
         false
@@ -559,8 +553,7 @@ impl<'t> Walker<'t> {
         let Some(row) = self.create_node("enum", &name, node, extra) else { return };
         self.extract_inheritance(node, row);
         self.stack.push(Scope { row, kind: "enum", name });
-        for i in 0..body.named_child_count() {
-            let Some(child) = body.named_child(i) else { continue };
+        for child in crate::walker::named_kids(body) {
             if child.kind() == "enum_constant" {
                 let member = self.extract_enum_members(child);
                 self.visit_enum_constant_body(child, member);
@@ -678,8 +671,7 @@ impl<'t> Walker<'t> {
     fn extract_variable(&mut self, node: Node<'t>) {
         let kind: &'static str = if self.is_const(node) { "constant" } else { "variable" };
         let docstring = preceding_docstring(node, self.src);
-        for i in 0..node.named_child_count() {
-            let Some(child) = node.named_child(i) else { continue };
+        for child in crate::walker::named_kids(node) {
             let name = match child.kind() {
                 "identifier" => self.text(child).to_string(),
                 "variable_declarator" => self.extract_name(child),
@@ -904,8 +896,7 @@ impl<'t> Walker<'t> {
     fn extract_inheritance(&mut self, node: Node<'t>, class_row: u32) {
         let extends_kind = crate::buffers::EDGE_EXTENDS;
         let implements_kind = crate::buffers::EDGE_IMPLEMENTS;
-        for i in 0..node.named_child_count() {
-            let Some(child) = node.named_child(i) else { continue };
+        for child in crate::walker::named_kids(node) {
             match child.kind() {
                 "superclass" | "extends_interfaces" => {
                     let type_list = named_kids(child)

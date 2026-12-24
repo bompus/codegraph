@@ -222,6 +222,13 @@ export interface Node {
 
   /** When the node was last updated */
   updatedAt: number;
+
+  /**
+   * The members of the object literals this node holds, by name: the two
+   * strings search/object-member-names.ts describes. Set by extraction and
+   * stored beside the node; a node read from the index never has it.
+   */
+  objectMembers?: { names: string; lines: string };
 }
 
 /**
@@ -319,6 +326,13 @@ export interface IndexHealth {
    * they stay this way until the file (or the parser) changes.
    */
   parseErrors: string[];
+  /**
+   * Source files over the size limit (`MAX_SOURCE_FILE_SIZE_BYTES`): tracked,
+   * never parsed, so the graph holds none of their symbols. Empty on purpose,
+   * and nothing to repair, but reported: a search, a caller list or an impact
+   * report says nothing of what is in them, and silence reads as "not there".
+   */
+  oversize: { path: string; size: number }[];
 }
 
 // =============================================================================
@@ -550,6 +564,21 @@ export interface SearchOptions {
 
   /** Maximum results to return */
   limit?: number;
+
+  /**
+   * Only what the text index holds for the query: no scan of every name for a
+   * substring, and no nearest-name guess, when it holds nothing. For a caller
+   * that asks as a last resort and must not pay for a miss: those two read
+   * every name in the index, tens of milliseconds a word on a large one.
+   */
+  indexedTextOnly?: boolean;
+
+  /**
+   * Also the members object literals list by name, each as a `field` node made
+   * from the list. No table holds such a node, so a caller that asks the graph
+   * about its results must not ask for these.
+   */
+  listedMembers?: boolean;
 
   /** Offset for pagination */
   offset?: number;

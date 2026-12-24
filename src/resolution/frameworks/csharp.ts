@@ -8,7 +8,7 @@ import { Node } from '../../types';
 import { FrameworkResolver, UnresolvedRef, ResolvedRef, ResolutionContext } from '../types';
 import { blankStringContents, stripCommentsForRegex } from '../strip-comments';
 import { pickByNameAndKind } from './name-heuristic';
-import { type AspnetInherit, aspnetAttributeRoutes, aspnetDeclaredTemplates, aspnetRoutePath } from './aspnet-routes';
+import { type AspnetDeclared, type AspnetInherit, aspnetAttributeRoutes, aspnetDeclaredTemplates, aspnetRoutePath } from './aspnet-routes';
 
 export const aspnetResolver: FrameworkResolver = {
   name: 'aspnet',
@@ -335,6 +335,7 @@ const INHERITED_ROUTE = '::aspnet-base:';
  */
 function inheritedControllerRoutes(context: ResolutionContext): Node[] {
   const updates: Node[] = [];
+  const declarations = inheritedDeclarations(context);
   const bases = new Map<string, InheritedBase>();
   for (const route of context.getNodesByKind('route')) {
     if (route.language !== 'csharp') continue;
@@ -346,36 +347,61 @@ function inheritedControllerRoutes(context: ResolutionContext): Node[] {
     } catch {
       continue;
     }
-    const base = inheritedBase(made.base, context, bases, 0);
-    const name = `${made.method} ${aspnetRoutePath(base.template, made.template, made.controller, made.action, made.area ?? base.area)}`;
+    const base = bases.get(made.base) ?? inheritedBase(made.base, declarations);
+    bases.set(made.base, base);
+    const name = `${made.method} ${aspnetRoutePath(made.prefix ?? base.template ?? null, made.template, made.controller, made.action, (made.area === null ? base.area : made.area) ?? null)}`;
     if (name !== route.name) updates.push({ ...route, name });
   }
   return updates;
 }
 
 interface InheritedBase {
-  template: string | null;
-  area: string | null;
+  template: AspnetDeclared;
+  area: AspnetDeclared;
 }
 
-/** The first `[Route]` template and the `[Area]` the C# class `name` passes to its subclasses: its own, or a base's (a few levels up). */
-function inheritedBase(name: string, context: ResolutionContext, memo: Map<string, InheritedBase>, depth: number): InheritedBase {
-  const hit = memo.get(name);
-  if (hit) return hit;
-  // A cycle, or a lookup already under way, finds nothing.
+interface InheritedDeclaration extends InheritedBase {
+  next: string | null;
+}
+
+/**
+ * The first `[Route]` template and the first `[Area]` the C# class `name`
+ * passes to its subclasses: its own, or its nearest base's. Each class is read
+ * once in a walk, since names that repeat can lead back to it, and a walk is
+ * kept only for the class it starts from, so no controller's route depends on
+ * which was read before it.
+ */
+function inheritedBase(name: string, declarations: (name: string) => InheritedDeclaration[]): InheritedBase {
   const found: InheritedBase = { template: null, area: null };
-  memo.set(name, found);
-  for (const decl of context.getNodesByName(name)) {
-    if (decl.language !== 'csharp' || decl.kind !== 'class') continue;
-    const content = context.readFile(decl.filePath);
-    const declared = content ? aspnetDeclaredTemplates(stripCommentsForRegex(content, 'csharp'), name) : null;
-    if (!declared) continue;
-    const above = declared.next && depth < 4 ? inheritedBase(declared.next, context, memo, depth + 1) : null;
-    found.template ??= declared.templates[0] ?? above?.template ?? null;
-    found.area ??= declared.area ?? above?.area ?? null;
-    if (found.template !== null) break;
+  const seen = new Set([name]);
+  // Level by level: every half of a partial class before the bases they name.
+  const ahead = [...declarations(name)];
+  for (let i = 0; i < ahead.length && (found.template === null || found.area === null); i++) {
+    const { template, area, next } = ahead[i]!;
+    if (found.template === null) found.template = template;
+    if (found.area === null) found.area = area;
+    if (next === null || seen.has(next)) continue;
+    seen.add(next);
+    ahead.push(...declarations(next));
   }
   return found;
+}
+
+/** What each declaration of a C# class passes to its subclasses, read once per class; `next` is its base in another file. */
+function inheritedDeclarations(context: ResolutionContext): (name: string) => InheritedDeclaration[] {
+  const read = new Map<string, InheritedDeclaration[]>();
+  return (name) => {
+    let declared = read.get(name);
+    if (!declared) {
+      declared = context.getNodesByName(name).flatMap((decl) => {
+        const content = decl.language === 'csharp' && decl.kind === 'class' ? context.readFile(decl.filePath) : null;
+        const passed = content ? aspnetDeclaredTemplates(stripCommentsForRegex(content, 'csharp'), name) : null;
+        return passed ? [passed] : [];
+      });
+      read.set(name, declared);
+    }
+    return declared;
+  };
 }
 
 /**

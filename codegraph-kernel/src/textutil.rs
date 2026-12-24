@@ -158,6 +158,25 @@ pub fn col16(src: &str, starts: &[usize], row: usize, byte_pos: usize) -> u32 {
     utf16_len(&src[ls..byte_pos]) as u32
 }
 
+/// The longest run of name characters a scan is given as written
+/// (LONGEST_NAME_RUN in file-limits.ts).
+const LONGEST_NAME_RUN: usize = 1024;
+
+/// withoutLongRuns (file-limits.ts): blank, at its length, every longer run of
+/// name characters and what joins them. A scan that reads a chain of names
+/// starts one at each of them and reads to the run's end.
+pub fn blank_long_runs(text: &mut [u8]) {
+    let in_run = |b: u8| b.is_ascii_alphanumeric() || b"_$.:/+=-".contains(&b);
+    let mut start = 0;
+    while start < text.len() {
+        let end = text[start..].iter().position(|&b| !in_run(b)).map_or(text.len(), |n| start + n);
+        if end - start > LONGEST_NAME_RUN {
+            text[start..end].fill(1);
+        }
+        start = end + 1;
+    }
+}
+
 /// Prefix table: UTF-16 units before each byte offset (len + 1 entries).
 pub fn utf16_prefix(src: &str) -> Vec<u32> {
     let bytes = src.as_bytes();
@@ -259,7 +278,8 @@ pub fn object_key_name(s: &str) -> String {
 /// hit the cap).
 pub fn init_signature(value_text: &str) -> String {
     let sliced = slice_utf16(value_text, 100);
-    if utf16_len(&sliced) >= 100 {
+    // A cut that stopped a unit short, before a surrogate pair, is still a cut.
+    if sliced.len() < value_text.len() || utf16_len(&sliced) >= 100 {
         format!("= {sliced}...")
     } else {
         format!("= {sliced}")
@@ -374,6 +394,15 @@ pub fn is_js_space(c: char) -> bool {
             | '\u{3000}' | '\u{FEFF}'
     )
 }
+
+/// JS `s.trim()`.
+pub fn js_trim(s: &str) -> &str {
+    s.trim_matches(is_js_space)
+}
+
+/// JS regex `\s` as a `regex`-crate character class: the set `is_js_space` tests.
+pub const JS_SPACE_CLASS: &str = r"[[\s\x{FEFF}]--\x{85}]";
+
 /// The string with every JS `\s` character removed.
 pub fn strip_js_ws(s: &str) -> String {
     s.chars().filter(|c| !is_js_space(*c)).collect()
@@ -432,6 +461,14 @@ mod tests {
         assert!(sig.starts_with("= "));
         assert!(sig.ends_with("..."));
         assert_eq!(utf16_len(&sig[2..sig.len() - 3]), 100);
+    }
+
+    #[test]
+    fn init_sig_never_splits_a_pair() {
+        // The hundredth unit is the first half of the pair: the cut is before it, and marked.
+        assert_eq!(init_signature(&format!("{}😀 more", "x".repeat(99))), format!("= {}...", "x".repeat(99)));
+        assert_eq!(init_signature(&format!("{}😀 more", "x".repeat(98))), format!("= {}😀...", "x".repeat(98)));
+        assert_eq!(init_signature(&"x".repeat(99)), format!("= {}", "x".repeat(99)));
     }
 
     #[test]

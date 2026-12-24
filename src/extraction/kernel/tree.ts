@@ -60,7 +60,13 @@ interface TreeData {
   cache: Map<number, NativeNode>;
 }
 
+/** Up to this many children, they are counted as quickly as listed. */
+const FEW_CHILDREN = 16;
+
 export class NativeNode {
+  /** `namedChildren` of a node with many, kept for `namedChild`. */
+  private namedList?: NativeNode[];
+
   constructor(
     private readonly data: TreeData,
     /** Preorder index — also the node's identity. */
@@ -148,6 +154,12 @@ export class NativeNode {
   }
   namedChild(i: number): NativeNode | null {
     if (i < 0) return null;
+    // Asked for one index after another over a file's children, counting them
+    // from the first each time takes the square of their number.
+    if (this.childCount > FEW_CHILDREN) {
+      this.namedList ??= this.namedChildren;
+      return this.namedList[i] ?? null;
+    }
     let seen = 0;
     const n = this.childCount;
     for (let k = 0; k < n; k++) {

@@ -540,6 +540,42 @@ impl KernelResolver {
             || KOTLIN_DEFAULT_IMPORTS.contains(&pkg.as_str()))
     }
 
+    /// Whether a bare Kotlin supertype name (`: Listener`, `: Listener by impl`)
+    /// can mean the type `n`: a top-level one as `is_kotlin_top_level_visible`
+    /// has it, a nested one inside its owner or a type that inherits it, or
+    /// through an import of it or of all its owner's. `List<T> by list` is
+    /// Kotlin's own `List`, not a sealed class's `object List`.
+    pub(super) fn kotlin_supertype_visible(&mut self, n: &KNode, r: &ResolveRefIn) -> Res<bool> {
+        if n.file_path == r.file_path || !re!(r"^[A-Za-z_]\w*$").is_match(&r.reference_name) {
+            return Ok(true);
+        }
+        let Some((owner_path, _)) = n.qualified_name.rsplit_once("::") else { return self.is_kotlin_top_level_visible(n, r) };
+        let owner = self.nodes_in_file(&n.file_path)?.iter().find(|o| o.qualified_name == owner_path && is_kotlin_type_kind(&o.kind)).cloned();
+        let Some(owner) = owner else { return self.is_kotlin_top_level_visible(n, r) };
+        let here = self.kotlin_file_scope(&r.file_path);
+        let path = owner_path.replace("::", ".");
+        if here.stars.contains(&path) || here.imports.contains(&format!("{path}.{}", n.name)) {
+            return Ok(true);
+        }
+        let mut queue: VecDeque<String> = self
+            .nodes_in_file(&r.file_path)?
+            .iter()
+            .filter(|t| t.start_line <= r.line && t.end_line >= r.line && is_kotlin_type_kind(&t.kind))
+            .map(|t| t.name.clone())
+            .collect();
+        // Not by way of the name itself, which is what is being looked up.
+        let mut seen = HashSet::from([r.reference_name.clone()]);
+        while let Some(name) = queue.pop_front().filter(|_| seen.len() < 60) {
+            if name == owner.name {
+                return Ok(true);
+            }
+            if seen.insert(name.clone()) {
+                queue.extend(self.kotlin_supertypes_of(&name)?.iter().cloned());
+            }
+        }
+        Ok(false)
+    }
+
     pub(super) fn kotlin_file_scope(&mut self, file: &str) -> Rc<KotlinFileScope> {
         if let Some(hit) = self.kotlin_scope_memo.get(file) {
             return hit.clone();

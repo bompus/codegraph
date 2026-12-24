@@ -171,16 +171,14 @@ impl<'t> Walker<'t> {
     pub(super) fn extract_inheritance(&mut self, node: Node<'t>, class_row: u32) {
         let extends_kind = crate::buffers::EDGE_EXTENDS;
         let implements_kind = crate::buffers::EDGE_IMPLEMENTS;
-        for i in 0..node.named_child_count() {
-            let Some(child) = node.named_child(i) else { continue };
+        for child in crate::walker::named_kids(node) {
             if child.kind() == "base_clause" {
                 if let Some(target) = child.named_child(0) {
                     let name = self.text(target).to_string();
                     self.push_ref_at(class_row, &name, extends_kind, target);
                 }
             } else if child.kind() == "class_interface_clause" {
-                for j in 0..child.named_child_count() {
-                    let Some(iface) = child.named_child(j) else { continue };
+                for iface in crate::walker::named_kids(child) {
                     let name = self.text(iface).to_string();
                     self.push_ref_at(class_row, &name, implements_kind, iface);
                 }
@@ -192,18 +190,15 @@ impl<'t> Walker<'t> {
         let params = named_kids(node)
             .find(|c| c.kind() == "formal_parameters");
         if let Some(params) = params {
-            for i in 0..params.named_child_count() {
-                let Some(p) = params.named_child(i) else { continue };
-                for j in 0..p.named_child_count() {
-                    let Some(c) = p.named_child(j) else { continue };
+            for p in crate::walker::named_kids(params) {
+                for c in crate::walker::named_kids(p) {
                     if is_php_type_node(c.kind()) {
                         self.walk_php_type_position(c, from_row);
                     }
                 }
             }
         }
-        for i in 0..node.named_child_count() {
-            let Some(c) = node.named_child(i) else { continue };
+        for c in crate::walker::named_kids(node) {
             if is_php_type_node(c.kind()) {
                 self.walk_php_type_position(c, from_row);
             }

@@ -378,7 +378,7 @@ if super::lang_scope::is_dart_member_read(r) {
             }
             // A Python/Go member value (`self.store.fetch`, `c.store.Fetch`)
             // resolves through its receiver's scope alone (#1820).
-            if (r.language == "python" || r.language == "go") && r.reference_name.contains('.') {
+            if matches!(r.language.as_str(), "python" | "go" | "csharp") && r.reference_name.contains('.') {
                 let cand = self.match_member_function_ref(r)?;
                 return match self.gate_language(cand, r) {
                     Some(c) => self.finish_pre_framework(r, c),
@@ -468,8 +468,7 @@ if super::lang_scope::is_dart_member_read(r) {
         }
 // matchBoundReceiverCall — claimed refs are terminal either way.
         let namespace_chain = is_unresolved_js_member_call(r)
-            && self.import_mappings(&r.file_path)?.iter().any(|m| m.is_namespace
-                && m.local_name == r.reference_name.split('.').next().unwrap_or(""));
+            && self.is_namespace_import(r, r.reference_name.split('.').next().unwrap_or(""))?;
         if is_binding_receiver_call(r) && !namespace_chain && !self.is_component_receiver_out_of_scope(r)? {
             let mut bound = probe!(r, "bound_receiver_claim", self.bound_receiver_claim(r)?);
             if bound.is_none() && self.cpp_alias_allows_fallback(r)? {
@@ -529,7 +528,7 @@ if super::lang_scope::is_dart_member_read(r) {
         // discarded by the TS `return null` as well.
         if is_unresolved_js_member_call(r) {
             let root = r.reference_name.split('.').next().unwrap_or("");
-            let namespace = self.import_mappings(&r.file_path)?.iter().any(|m| m.is_namespace && m.local_name == root);
+            let namespace = self.is_namespace_import(r, root)?;
             if namespace {
                 if let Some(c) = self.resolve_via_import_member(r)? {
                     if matches!(c.node.kind.as_str(), "function" | "method" | "class" | "constant" | "variable") {
@@ -743,7 +742,7 @@ if super::lang_scope::is_dart_member_read(r) {
                 None
             });
         }
-        if self.is_import_binding_call_target(&cand.node, r)? {
+        if self.is_import_binding_call_target(&cand.node, r)? || self.is_lexical_binding_of_this_call(&cand.node, r)? {
             return Ok(None);
         }
         if r.language == "go" && cand.node.language == "go" {
@@ -973,6 +972,10 @@ if super::lang_scope::is_dart_member_read(r) {
     }
 
     fn resolve_ref_scoped(&mut self, r: &ResolveRefIn) -> Res<ResolveOutcome> {
+        if r.language == "rust" && r.reference_kind == "function_ref" && r.reference_name.contains("::") {
+            let call = self.resolve_ref_scoped(&r.clone().naming(&r.reference_name, "calls"))?;
+            return self.rust_path_value(r, call);
+        }
         // A Python call on an element of a collection is the project's one
         // method of the name in a module the file has in hand, or nothing: the
         // collection's name says nothing of the element's class, and no name
@@ -1002,6 +1005,16 @@ if super::lang_scope::is_dart_member_read(r) {
                             }
                         }
                     }
+                }
+            }
+        }
+        // A Python `self.x()` names a member of the instance or the class: never
+        // another file's module-level function, nor what a binding of the
+        // attribute doesn't name.
+        if r.language == "python" && r.reference_kind == "calls" && outcome.status == "resolved" {
+            if let Some(target) = outcome.target_node_id.clone().map(|id| self.node_by_id(&id)).transpose()?.flatten() {
+                if !self.python_self_call_reaches(&target, r)? {
+                    outcome = self.refused();
                 }
             }
         }
@@ -1149,7 +1162,10 @@ if super::lang_scope::is_dart_member_read(r) {
         // A Pascal name written without parentheses (#2514) links only to
         // a routine its scope reaches, or through a receiver to a method
         // of the receiver's declared type; data of that name links nothing.
-        if let Some(outcome) = self.resolve_pascal_parenless(r)? { return Ok(outcome); }
+        if let Some(outcome) = self.resolve_pascal_parenless(r)? {
+            // (`Make().Run(1, 2)` comes this way too, and passes arguments.)
+            return if r.reference_name.starts_with("{args") { self.fit_pascal_overload(outcome, r) } else { Ok(outcome) };
+        }
         // So does a Pascal call to a name the compiler or the System unit
         // gives meaning to (`SizeOf`, `TypeInfo`, `length(S)`, `Pointer(P)`),
         // whatever its case: only a declaration in the call's scope shadows
@@ -1459,7 +1475,11 @@ if super::lang_scope::is_dart_member_read(r) {
         let mut winner = winner;
         // Bound receiver calls already prove their value/import owner. A Go
         // package-level value in another file is not an unknown package name.
-        if r.language == "go" && !is_binding_receiver_call(r) && self.go_written_qualifier(r)?.is_some() && self.go_ref_qualifier(r)?.is_none() { return Ok(ResolveOutcome::unresolved()); }
+        if r.language == "go" && !is_binding_receiver_call(r) {
+            if let Some(qualifier) = self.go_written_qualifier(r)? {
+                if self.go_ref_qualifier(r)?.is_none() && !self.go_clause_import(&qualifier, &winner.node, r)? { return Ok(ResolveOutcome::unresolved()); }
+            }
+        }
         if !self.name_post_guard(&winner,r)? { return Ok(ResolveOutcome::unresolved()); }
         if winner.node.id == r.from_node_id && is_inheritance_ref(&r.reference_kind) {
             let Some(other) = self.other_supertype_named(r)? else { return Ok(ResolveOutcome::unresolved()); }; winner=other;

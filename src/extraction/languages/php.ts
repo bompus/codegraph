@@ -13,10 +13,20 @@ const PHP_INCLUDE_TYPES = new Set([
 ]);
 
 /**
+ * How an include built from the web server's root is written, followed by the
+ * path appended to it: `$_SERVER['DOCUMENT_ROOT'] . '/inc/c.php'` is
+ * `$_SERVER['DOCUMENT_ROOT']/inc/c.php` (#3298). The resolver places it under
+ * the project's web root. No string literal's text starts with it: a
+ * single-quoted string can't hold a bare `'`, and `$_SERVER` in a
+ * double-quoted one is interpolation.
+ */
+export const PHP_DOCUMENT_ROOT = "$_SERVER['DOCUMENT_ROOT']";
+
+/**
  * Extract the path a PHP include/require names without running code: a string
- * literal, or literals appended to the including file's own directory (#3298).
- * Null for `include $var`, an interpolated string or
- * `$_SERVER['DOCUMENT_ROOT'] . '/x'`. Mirrored in the kernel's php/imports.rs.
+ * literal, or literals appended to the including file's own directory or to the
+ * web server's root (#3298). Null for `include $var`, an interpolated string or
+ * `$base . '/x'`. Mirrored in the kernel's php/imports.rs.
  */
 function phpStaticIncludePath(node: SyntaxNode, source: string): string | null {
   // The path argument is the expression's first named child; the call-style
@@ -39,6 +49,7 @@ function phpLiteralText(arg: SyntaxNode, source: string): string | null {
  * `__DIR__ . '/inc/' . 'a.php'` or `dirname(__FILE__, 2) . '/a.php'`, with
  * `DIRECTORY_SEPARATOR` read as `/`, written relative to the including file: `./inc/a.php`. The appended text must
  * start with `/`, or the two run together, and name a file.
+ * `$_SERVER['DOCUMENT_ROOT'] . '/inc/c.php'` is written behind PHP_DOCUMENT_ROOT.
  */
 function phpDirectoryIncludePath(expr: SyntaxNode, source: string): string | null {
   // `a . b . c` nests to the left.
@@ -51,7 +62,8 @@ function phpDirectoryIncludePath(expr: SyntaxNode, source: string): string | nul
     parts.unshift(right);
     head = getChildByField(head, 'left');
   }
-  const up = head ? phpOwnDirectory(head, source) : null;
+  const served = !!head && phpIsDocumentRoot(head, source);
+  const up = served ? 0 : head ? phpOwnDirectory(head, source) : null;
   if (up === null) return null;
   let appended = '';
   for (const part of parts) {
@@ -62,7 +74,18 @@ function phpDirectoryIncludePath(expr: SyntaxNode, source: string): string | nul
   }
   if (!appended.startsWith('/') || appended.endsWith('/')) return null;
   // PHP reads `//` as `/`.
-  return (up === 0 ? './' : '../'.repeat(up)) + appended.split('/').filter(Boolean).join('/');
+  return (served ? `${PHP_DOCUMENT_ROOT}/` : up === 0 ? './' : '../'.repeat(up)) + appended.split('/').filter(Boolean).join('/');
+}
+
+/**
+ * `$_SERVER['DOCUMENT_ROOT']`, in either quote and with any spacing inside the
+ * brackets: the folder the web server serves.
+ */
+function phpIsDocumentRoot(node: SyntaxNode, source: string): boolean {
+  if (node.type !== 'subscript_expression' || node.namedChildCount !== 2) return false;
+  const [variable, key] = [node.namedChild(0), node.namedChild(1)];
+  return variable?.type === 'variable_name' && !!key &&
+    getNodeText(variable, source) === '$_SERVER' && phpLiteralText(key, source) === 'DOCUMENT_ROOT';
 }
 
 /**

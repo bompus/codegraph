@@ -126,7 +126,7 @@ describe('a Python builtin written bare (#3232)', () => {
     expect(edgesFrom('t.py')).toContain('instantiates TimeoutError@other/far.py');
   });
 
-  it('leaves a name bound where it is called as it was, and only there', async () => {
+  it('leaves a name the class body binds as it was, and only there', async () => {
     await index({
       'other/__init__.py': '',
       'other/tools.py': 'def format(x):\n    return x\n',
@@ -159,6 +159,34 @@ describe('a Python builtin written bare (#3232)', () => {
     });
     const target = cg!.getNodesByName('format').find((n) => n.filePath === 'other/tools.py')!;
     const callers = cg!.getIncomingEdges(target.id).filter((e) => e.kind === 'calls').map((e) => cg!.getNode(e.source)!.name);
-    expect(callers.sort()).toEqual(['Table', 'by_comprehension', 'by_lambda', 'by_walrus']);
+    // A name a lambda, a walrus or a comprehension binds is that value (python-local-scope-calls.test.ts).
+    expect(callers.sort()).toEqual(['Table']);
+  });
+
+  const TOOLS = { 'other/__init__.py': '', 'other/tools.py': 'def format(x):\n    return x\n' };
+  /** What calls the project's `format`, by name. */
+  const callers = (): string[] => {
+    const target = cg!.getNodesByName('format').find((n) => n.filePath === 'other/tools.py')!;
+    return cg!.getIncomingEdges(target.id).filter((e) => e.kind === 'calls').map((e) => cg!.getNode(e.source)!.name).sort();
+  };
+
+  it("doesn't take a method, or a function inside another, for a definition of the bare name", async () => {
+    await index({
+      ...TOOLS,
+      't.py': 'class Report:\n    def format(self):\n        return format(1, "")\n\n\ndef outer():\n    def format(x):\n        return x\n    return format(2)\n\n\ndef go():\n    return format(3, "")\n',
+    });
+    expect(callers()).toEqual([]);
+    const outer = cg!.getNodesByName('outer')[0]!;
+    expect(cg!.getOutgoingEdges(outer.id).filter((e) => e.kind === 'calls').map((e) => cg!.getNode(e.target)!.qualifiedName)).toEqual(['outer::format']);
+  });
+
+  it.each([
+    ['a loop', 'for format in [other.tools.format]:\n    pass\n'],
+    ['a `with`', 'with ctx() as format:\n    pass\n'],
+    ['an `except`', 'try:\n    pass\nexcept Exception as format:\n    pass\n'],
+    ['a walrus', 'if (format := other.tools.format):\n    pass\n'],
+  ])('leaves a name %s of the module binds as it was', async (_what, binding) => {
+    await index({ ...TOOLS, 't.py': `import other.tools\n\n${binding}\n\ndef go():\n    return format(1)\n` });
+    expect(callers()).toEqual(['go']);
   });
 });

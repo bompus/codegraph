@@ -16,6 +16,7 @@ declare module '@clack/prompts' {
     active?: string;
     inactive?: string;
     initialValue?: boolean;
+    signal?: AbortSignal;
   }): Promise<boolean | symbol>;
 
   export function select<Value>(opts: {

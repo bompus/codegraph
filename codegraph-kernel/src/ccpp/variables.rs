@@ -17,8 +17,7 @@ impl<'t> Walker<'t> {
             if has_function_ancestor(node) {
                 return;
             }
-            for i in 0..node.named_child_count() {
-                let Some(child) = node.named_child(i) else { continue };
+            for child in crate::walker::named_kids(node) {
                 if !matches!(
                     child.kind(),
                     "init_declarator" | "pointer_declarator" | "array_declarator"
@@ -51,8 +50,7 @@ impl<'t> Walker<'t> {
         } else {
             // Generic fallback: direct identifier children only (`int x;`
             // extracts; `int x = 5;` nests in an init_declarator and does not).
-            for i in 0..node.named_child_count() {
-                let Some(child) = node.named_child(i) else { continue };
+            for child in crate::walker::named_kids(node) {
                 if child.kind() != "identifier" {
                     continue;
                 }

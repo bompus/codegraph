@@ -28,6 +28,37 @@ type FactoryKey = (String, Option<String>, bool);
 pub(super) struct PythonTypesMemo {
     attributes: HashMap<(String, String), (Answer, Vec<String>)>,
     factories: HashMap<FactoryKey, (Answer, Vec<String>)>,
+    /// By file, `def` line and name: what the def binds the name to, what
+    /// that says of its type, and whether branches bind it several times.
+    pub(super) scopes: HashMap<ScopeName, Rc<ScopeState>>,
+    locals: HashMap<(ScopeName, bool), Rc<LocalFacts>>,
+    conditional: HashMap<ScopeName, bool>,
+    /// By file and `def` line: `python_scope_end`.
+    ends: HashMap<(String, usize), usize>,
+}
+type ScopeName = (String, usize, String);
+
+/// Keeps `value` under `key`, in a map that starts over when it is full.
+fn keep<K: std::hash::Hash + Eq, V: Clone>(map: &mut HashMap<K, V>, key: K, value: V) -> V {
+    if map.len() >= 8192 {
+        map.clear();
+    }
+    map.insert(key, value.clone());
+    value
+}
+/// A name's annotation when it is a parameter of the def, and its bindings there.
+pub(super) type ScopeState = (Option<Option<String>>, Vec<PyBinding>);
+
+/// What the bindings of a local in its def say, wherever it is read.
+struct LocalFacts {
+    /// The answer for every read, when the bindings alone give one.
+    settled: Option<Answer>,
+    evidence: Vec<Answer>,
+    /// (Evidence index, line, whether it rebinds the name): a bare annotation
+    /// (`store: B`) does not.
+    lines: Vec<(usize, usize, bool)>,
+    /// The files read for it.
+    files: Vec<String>,
 }
 fn text<'a>(node: PyNode, source: &'a str) -> &'a str {
     &source[node.start_byte()..node.end_byte()]
@@ -388,6 +419,14 @@ impl KernelResolver {
         awaited: bool,
     ) -> Res<Answer> {
         read.insert(factory.file_path.clone());
+        // The first `@overload` stub speaks for the function, unless the return
+        // type declared below the stubs leaves out what that stub returns.
+        let returned = |n: &KNode| n.signature.as_deref().and_then(|s| s.rsplit_once(") -> ")).map(|(_, ty)| ty.trim().to_string());
+        let implementation = self.python_implementation(factory.clone(), site)?;
+        let factory = match (returned(factory), returned(&implementation)) {
+            (Some(stub), Some(whole)) if !whole.contains(&stub) => &implementation,
+            _ => factory,
+        };
         let fs = site.clone().at(factory);
         let Some(file) = self.read_file(&factory.file_path) else {
             return Ok(Answer::Unknown);
@@ -616,6 +655,7 @@ impl KernelResolver {
         };
         let mut read = HashSet::new();
         let mut strict_local = false;
+        let mut bound_local = false;
         let answer = if let Some(callee) = receiver.strip_suffix("()") {
             if !simple_name(callee) {
                 return Ok(result);
@@ -667,16 +707,22 @@ impl KernelResolver {
             // settle only through the strict scope evidence read; a name it
             // cannot type, or whose evidence contests, stays refused rather
             // than name-guessed. A `self`/`cls` receiver or a builtin type
-            // name keeps the ordinary paths.
+            // name keeps the ordinary paths. Any other method name is settled
+            // here when that read gives the local one class (#3038, #3240), and
+            // left to the ordinary paths when it can't.
             if !re!(r"^[A-Za-z_]\w*$").is_match(receiver)
-                || !PYTHON_BUILT_IN_METHODS.contains(method)
                 || PYTHON_BUILT_IN_TYPES.contains(receiver)
                 || receiver == "self"
                 || receiver == "cls"
             {
                 return Ok(result);
             }
-            strict_local = true;
+            strict_local = PYTHON_BUILT_IN_METHODS.contains(method);
+            bound_local = !strict_local;
+            // Most receivers are no local whose bindings give a type.
+            if bound_local && self.python_facts_at(receiver, r)?.is_none_or(|(_, facts)| matches!(facts.settled, Some(Answer::Unknown | Answer::Absent))) {
+                return Ok(result);
+            }
             // A receiver that names a class declared here is a static-style
             // call (`File.write(f, "x")`), which the ordinary paths resolve;
             // the strict read is for a local or a parameter.
@@ -691,7 +737,7 @@ impl KernelResolver {
             // A binding a branch, loop or `try` may not run leaves no single
             // value in effect; claim it and link nothing.
             if self.python_conditional_bindings(receiver, r)? {
-                result.claimed = true;
+                result.claimed = strict_local;
                 return Ok(result);
             }
             // A lambda body reads its captured cell when invoked, and a name
@@ -699,7 +745,7 @@ impl KernelResolver {
             // unresolved there, as the fork's receiver-scope rules hold.
             let future = self.receiver_binding(receiver, r)?.is_some_and(|b| b.line > r.line);
             if future && self.python_in_lambda_body(r)? {
-                result.claimed = true;
+                result.claimed = strict_local;
                 return Ok(result);
             }
             // `None` is upstream's `undefined`: no enclosing def binds the
@@ -707,6 +753,9 @@ impl KernelResolver {
             let Some(answer) = self.python_local_class(receiver, r, &mut read)? else {
                 return Ok(result);
             };
+            if bound_local && matches!(answer, Answer::Unknown | Answer::Absent) {
+                return Ok(result);
+            }
             result.claimed = true;
             answer
         };
@@ -719,7 +768,10 @@ impl KernelResolver {
                     // pythonMethodOnClass: own member, else a declared base's —
                     // read through the file's imports so a base from outside
                     // the project holds none of its methods.
-                    self.python_strict_members(&class, method, r, &mut HashSet::new())?
+                    let mut walked = HashMap::new();
+                    let members = self.python_strict_members(&class, method, r, &mut walked)?;
+                    read.extend(walked.into_values());
+                    members
                 } else {
                     if let Some(mro) = self.python_mro(&class, 0)? {
                         read.extend(mro.iter().map(|c| c.file_path.clone()));
@@ -740,6 +792,11 @@ impl KernelResolver {
                 };
                 if let Some(one) = one.filter(|n| !self.is_python_property(n)) {
                     result.target_node_id = Some(one.id.clone());
+                }
+                // The ordinary paths know a base this read can't follow, and
+                // which of several inherited methods comes first.
+                if bound_local && result.target_node_id.is_none() {
+                    return Ok(PythonAttributeResult { claimed: false, target_node_id: None, type_from: Vec::new() });
                 }
             }
             _ => {}
@@ -816,13 +873,25 @@ impl KernelResolver {
             _ => file.scope.get(at).copied().flatten(),
         };
         let Some(d) = start else { return Ok(false) };
+        let key = (r.file_path.clone(), d, name.to_string());
+        if let Some(hit) = self.py_globals.types.conditional.get(&key) {
+            return Ok(*hit);
+        }
+        let hit = self.python_conditional_in(name, d, &r.file_path)?;
+        Ok(keep(&mut self.py_globals.types.conditional, key, hit))
+    }
+
+    fn python_conditional_in(&mut self, name: &str, d: usize, file_path: &str) -> Res<bool> {
+        let Some(src) = self.read_file(file_path) else { return Ok(false) };
+        let file = src.python_file();
         let assign = Self::cached_regex(&format!(r"^\s*{}\s*(?::[^=]*)?=[^=]", regex::escape(name)))?;
         // One conditional binding beside a `None` placeholder or a later plain
         // assignment still has a value to read. Two conditional bindings in
         // different blocks do not.
-        let end = python_scope_end(file, d);
+        let end = self.python_scope_end(file_path, file, d);
         let mut conditional = 0;
-        for i in (d + 1)..=end.min(file.code.len().saturating_sub(1)) {
+        let named = src.lines_containing(name);
+        for i in named.iter().map(|i| *i as usize).filter(|i| (d + 1..=end.min(file.code.len().saturating_sub(1))).contains(i)) {
             let Some(line) = src.get(i) else { break };
             if !assign.is_match(line.trim_start()) { continue; }
             let indent = line.len() - line.trim_start().len();
@@ -862,123 +931,14 @@ impl KernelResolver {
             return Ok(None);
         };
         let file = src.python_file();
-        let at = (r.line - 1).max(0) as usize;
-        // pythonBindingScope: the innermost def around the ref that binds the
-        // name — a parameter, or any binding in its own body. A `global`
-        // binding or no such def is no local.
-        let start = match file.stmt(at) {
-            Some((s, code)) if re!(r"^\s*(?:async\s+)?def\b").is_match(code) => Some(*s),
-            _ => file.scope.get(at).copied().flatten(),
-        };
-        let mut scope: Option<(usize, Option<Option<String>>, Vec<PyBinding>)> = None;
-        for d in file.functions_around(start) {
-            let (param, bindings) = python_scope_state(file, &src, d, name)?;
-            if param.is_some() {
-                scope = Some((d, param, bindings));
-                break;
-            }
-            if bindings.iter().any(|b| matches!(b, PyBinding::Global)) {
-                return Ok(None);
-            }
-            if !bindings.is_empty() {
-                scope = Some((d, param, bindings));
-                break;
-            }
-        }
-        let Some((d, param, bindings)) = scope else {
+        let Some((d, facts)) = self.python_facts_at(name, r)? else {
             return Ok(None);
         };
-        let mut evidence: Vec<Answer> = Vec::new();
-        // (evidence index, line, whether it rebinds the name): a bare
-        // annotation (`store: B`) does not.
-        let mut lines: Vec<(usize, usize, bool)> = Vec::new();
-        if let Some(param) = param {
-            // A parameter without an annotation is no evidence.
-            let Some(ann) = param else {
-                return Ok(Some(Answer::Unknown));
-            };
-            let ev = self.python_ann_answer(&ann, r, read)?;
-            if matches!(ev, Answer::Unknown) {
-                return Ok(Some(Answer::Unknown));
-            }
-            lines.push((evidence.len(), 0, true));
-            evidence.push(ev);
+        read.extend(facts.files.iter().cloned());
+        if let Some(settled) = &facts.settled {
+            return Ok(Some(settled.clone()));
         }
-        for b in &bindings {
-            let PyBinding::Assign { ty, value, line } = b else {
-                return Ok(Some(Answer::Unknown));
-            };
-            let value = value.trim();
-            let annotation_only = ty.is_some() && value.is_empty();
-            let ev = if let Some(ty) = ty {
-                // `reg: Base = make()` trusts the annotation; `reg: A = B()` contradicts it.
-                if !value.is_empty() && value != "None" {
-                    if let Some(ctor) = python_constructor_call(value) {
-                        if ctor.rsplit('.').next() != ty.trim().trim_matches(['\'', '"']).rsplit('.').next() {
-                            return Ok(Some(Answer::Unknown));
-                        }
-                    }
-                }
-                self.python_ann_answer(ty, r, read)?
-            } else if value == "None" {
-                continue;
-            } else if re!(r"^[A-Za-z_]\w*$").is_match(value) {
-                // `reg = cap`: what the def's parameter `cap` is annotated
-                // with, unless the def binds `cap` anywhere else.
-                let (copied_param, copied_bindings) = python_scope_state(file, &src, d, value)?;
-                let Some(Some(ann)) = copied_param else {
-                    return Ok(Some(Answer::Unknown));
-                };
-                if !copied_bindings.is_empty() {
-                    return Ok(Some(Answer::Unknown));
-                }
-                self.python_ann_answer(&ann, r, read)?
-            } else {
-                // A callee the def binds (`Store = load(); reg = Store()`) is no evidence.
-                for callee in python_value_callees(value) {
-                    let root = callee.split('.').next().unwrap_or(&callee);
-                    if self.python_binds_locally(root, &r.file_path, (*line + 1) as i64, false)? {
-                        return Ok(Some(Answer::Unknown));
-                    }
-                }
-                self.python_value_text_answer(value, r, read, 0)?
-            };
-            if matches!(ev, Answer::Absent) {
-                continue;
-            }
-            lines.push((evidence.len(), *line, !annotation_only));
-            evidence.push(ev);
-        }
-        // Nothing here can be a project class: a builtin, or no evidence.
-        if !evidence.iter().any(|e| !matches!(e, Answer::Runtime)) {
-            return Ok(if evidence.is_empty() { Some(Answer::Unknown) } else { Some(Answer::Runtime) });
-        }
-        // A def or class of the name nested in the scope binds it there; a
-        // def nested in it can rebind the scope's own through `nonlocal`;
-        // `with … as (a, name)` binds it in a way bindings don't read.
-        let end = python_scope_end(file, d);
-        if self.nodes_in_file(&r.file_path)?.iter().any(|n| {
-            matches!(n.kind.as_str(), "function" | "method" | "class")
-                && n.name == name
-                && n.start_line > d as i64 + 1
-                && n.end_line <= end as i64 + 1
-        }) {
-            return Ok(Some(Answer::Unknown));
-        }
-        for i in d..=end.min(file.code.len().saturating_sub(1)) {
-            let Some((_, code)) = file.code.get(i) else { break };
-            if !code.contains(name) {
-                continue;
-            }
-            if re!(r"^\s*nonlocal\b").is_match(code) && bare_word(code, name) {
-                return Ok(Some(Answer::Unknown));
-            }
-            if let Some(cap) = re!(r"\bas\s*\(([^)]*)\)").captures(code) {
-                if bare_word(&cap[1], name) {
-                    return Ok(Some(Answer::Unknown));
-                }
-            }
-        }
+        let LocalFacts { evidence, lines, .. } = &*facts;
         // The fork's receiver-scope rule reads the binding in effect at the
         // call, not every binding the def makes (`store = A(); store = B();
         // store.get()` is B's). A same-line replacement, or a later one a
@@ -1016,7 +976,7 @@ impl KernelResolver {
         {
             // A conflicting set where the binding in effect may not run stays
             // unknown: `store = A(); if flag: store = B(); store.get()`.
-            if control_bound(*line) && matches!(agree(evidence.clone()), Answer::Unknown) {
+            if evidence.len() > 1 && matches!(agree(evidence.clone()), Answer::Unknown) && control_bound(*line) {
                 return Ok(Some(Answer::Unknown));
             }
             return Ok(Some(evidence[*i].clone()));
@@ -1024,27 +984,314 @@ impl KernelResolver {
         // Nothing binds the name before the call: `store.get(); store = A()`
         // raises UnboundLocalError in the def's own body. A nested def that
         // captures the outer name reads it when invoked, which the fork keeps.
-        if start == Some(d) {
+        if file.scope.get((r.line - 1).max(0) as usize).copied().flatten() == Some(d) {
             return Ok(Some(Answer::Unknown));
         }
         // A lone initialization, later or not, is retained only when it is the
         // def's only evidence.
-        Ok(Some(agree(evidence)))
+        Ok(Some(agree(evidence.clone())))
+    }
+
+    /// The line of the def around `r` that binds `name`, and what its bindings
+    /// say. None for a `global`, or when no def binds it.
+    fn python_facts_at(&mut self, name: &str, r: &ResolveRefIn) -> Res<Option<(usize, Rc<LocalFacts>)>> {
+        let Some(src) = self.read_file(&r.file_path) else {
+            return Ok(None);
+        };
+        let file = src.python_file();
+        let at = (r.line - 1).max(0) as usize;
+        // pythonBindingScope: the innermost def around the ref that binds the
+        // name — a parameter, or any binding in its own body. A `global`
+        // binding or no such def is no local.
+        let start = match file.stmt(at) {
+            Some((s, code)) if re!(r"^\s*(?:async\s+)?def\b").is_match(code) => Some(*s),
+            _ => file.scope.get(at).copied().flatten(),
+        };
+        let mut scope = None;
+        for d in file.functions_around(start) {
+            let state = self.python_scope_state(&r.file_path, d, name)?;
+            if state.0.is_none() && state.1.iter().any(|b| matches!(b, PyBinding::Global)) {
+                return Ok(None);
+            }
+            if state.0.is_some() || !state.1.is_empty() {
+                scope = Some(d);
+                break;
+            }
+        }
+        let Some(d) = scope else {
+            return Ok(None);
+        };
+        // (Read for another local's method call, a method call says nothing: kept apart.)
+        let key = ((r.file_path.clone(), d, name.to_string()), self.python_via_local);
+        let facts = match self.py_globals.types.locals.get(&key) {
+            Some(hit) => hit.clone(),
+            None => {
+                let facts = Rc::new(self.python_local_facts(name, d, r)?);
+                keep(&mut self.py_globals.types.locals, key, facts)
+            }
+        };
+        Ok(Some((d, facts)))
+    }
+
+    /// `python_local_class` of `name` in the def at line `d`, but for where it is read.
+    fn python_local_facts(&mut self, name: &str, d: usize, r: &ResolveRefIn) -> Res<LocalFacts> {
+        let mut files = HashSet::new();
+        let (mut evidence, mut lines) = (Vec::new(), Vec::new());
+        let settled = self.python_local_evidence(name, d, r, &mut files, &mut evidence, &mut lines)?;
+        Ok(LocalFacts { settled, evidence, lines, files: files.into_iter().collect() })
+    }
+
+    fn python_local_evidence(
+        &mut self,
+        name: &str,
+        d: usize,
+        r: &ResolveRefIn,
+        read: &mut HashSet<String>,
+        evidence: &mut Vec<Answer>,
+        lines: &mut Vec<(usize, usize, bool)>,
+    ) -> Res<Option<Answer>> {
+        let Some(src) = self.read_file(&r.file_path) else {
+            return Ok(Some(Answer::Unknown));
+        };
+        let file = src.python_file();
+        let state = self.python_scope_state(&r.file_path, d, name)?;
+        let (param, bindings) = &*state;
+        if let Some(param) = param {
+            // A parameter without an annotation is no evidence.
+            let Some(ann) = param else {
+                return Ok(Some(Answer::Unknown));
+            };
+            let ev = self.python_ann_answer(ann, r, read)?;
+            if matches!(ev, Answer::Unknown) {
+                return Ok(Some(Answer::Unknown));
+            }
+            lines.push((evidence.len(), 0, true));
+            evidence.push(ev);
+        }
+        for b in bindings {
+            if let PyBinding::With { value, is_async, line } = b {
+                let entered = self.python_entered_answer(value, *is_async, r, read)?;
+                if matches!(entered, Answer::Unknown) {
+                    return Ok(Some(Answer::Unknown));
+                }
+                lines.push((evidence.len(), *line, true));
+                evidence.push(entered);
+                continue;
+            }
+            let PyBinding::Assign { ty, value, line } = b else {
+                return Ok(Some(Answer::Unknown));
+            };
+            let value = value.trim();
+            let annotation_only = ty.is_some() && value.is_empty();
+            let ev = if let Some(ty) = ty {
+                // `reg: Base = make()` trusts the annotation; `reg: A = B()` contradicts it.
+                if !value.is_empty() && value != "None" {
+                    if let Some(ctor) = python_constructor_call(value) {
+                        if ctor.rsplit('.').next() != ty.trim().trim_matches(['\'', '"']).rsplit('.').next() {
+                            return Ok(Some(Answer::Unknown));
+                        }
+                    }
+                }
+                self.python_ann_answer(ty, r, read)?
+            } else if value == "None" {
+                continue;
+            } else if re!(r"^[A-Za-z_]\w*$").is_match(value) {
+                // `reg = cap`: what the def's parameter `cap` is annotated
+                // with, unless the def binds `cap` anywhere else.
+                let copied = self.python_scope_state(&r.file_path, d, value)?;
+                let (Some(Some(ann)), copied_bindings) = &*copied else {
+                    return Ok(Some(Answer::Unknown));
+                };
+                if !copied_bindings.is_empty() {
+                    return Ok(Some(Answer::Unknown));
+                }
+                self.python_ann_answer(ann, r, read)?
+            } else {
+                if let Some(made) = self.python_local_method_answer(name, value, *line, r, read)? {
+                    if matches!(made, Answer::Unknown) {
+                        return Ok(Some(Answer::Unknown));
+                    }
+                    lines.push((evidence.len(), *line, true));
+                    evidence.push(made);
+                    continue;
+                }
+                // A callee the def binds (`Store = load(); reg = Store()`) is no evidence.
+                for callee in python_value_callees(value) {
+                    let root = callee.split('.').next().unwrap_or(&callee);
+                    if self.python_binds_locally(root, &r.file_path, (*line + 1) as i64, false)? {
+                        return Ok(Some(Answer::Unknown));
+                    }
+                }
+                self.python_value_text_answer(value, r, read, 0)?
+            };
+            if matches!(ev, Answer::Absent) {
+                continue;
+            }
+            lines.push((evidence.len(), *line, !annotation_only));
+            evidence.push(ev);
+        }
+        // Nothing here can be a project class: a builtin, or no evidence.
+        if !evidence.iter().any(|e| !matches!(e, Answer::Runtime)) {
+            return Ok(if evidence.is_empty() { Some(Answer::Unknown) } else { Some(Answer::Runtime) });
+        }
+        // A def or class of the name nested in the scope binds it there; a
+        // def nested in it can rebind the scope's own through `nonlocal`;
+        // `with … as (a, name)` binds it in a way bindings don't read.
+        let end = self.python_scope_end(&r.file_path, file, d);
+        if self.nodes_in_file(&r.file_path)?.iter().any(|n| {
+            matches!(n.kind.as_str(), "function" | "method" | "class")
+                && n.name == name
+                && n.start_line > d as i64 + 1
+                && n.end_line <= end as i64 + 1
+        }) {
+            return Ok(Some(Answer::Unknown));
+        }
+        for i in d..=end.min(file.code.len().saturating_sub(1)) {
+            let Some((_, code)) = file.code.get(i) else { break };
+            if !code.contains(name) {
+                continue;
+            }
+            if re!(r"^\s*nonlocal\b").is_match(code) && bare_word(code, name) {
+                return Ok(Some(Answer::Unknown));
+            }
+            if let Some(cap) = re!(r"\bas\s*\(([^)]*)\)").captures(code) {
+                if bare_word(&cap[1], name) {
+                    return Ok(Some(Answer::Unknown));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// pythonScopeBindings: `name`'s parameter-annotation state in the def at
+    /// statement line `d` — None when it is no parameter, Some(None) for a bare
+    /// or starred one, Some(Some) for `name: T` — plus every binding of the name
+    /// in the def's own body (a one-line body on the header line counts).
+    pub(super) fn python_scope_state(&mut self, file_path: &str, d: usize, name: &str) -> Res<Rc<ScopeState>> {
+        let key = (file_path.to_string(), d, name.to_string());
+        if let Some(hit) = self.py_globals.types.scopes.get(&key) {
+            return Ok(hit.clone());
+        }
+        let Some(src) = self.read_file(file_path) else { return Ok(Rc::new((None, Vec::new()))) };
+        let file = src.python_file();
+        let header = file.stmt(d).map(|(_, h)| h.clone()).unwrap_or_default();
+        // Params are read off the raw header — the statement's strings are
+        // blanked, so `reg: "T"` reads `reg: "          "` there; offsets match.
+        let raw = file
+            .stmts
+            .iter()
+            .position(|(i, _)| *i == d)
+            .map(|k| python_raw_stmt(file, &src, k))
+            .unwrap_or_else(|| header.clone());
+        let params = python_def_params(&header)
+            .map(|p| raw.get(p.clone()).map_or_else(|| header[p].to_string(), str::to_string))
+            .unwrap_or_default();
+        let param = python_param_names(&params)
+            .contains(&name)
+            .then(|| python_param_ann(&params, name))
+            .flatten();
+        let mut bindings = Vec::new();
+        if let Some(body) = header_colon(&header)
+            .map(|at| &header[at + 1..])
+            .filter(|b| !b.trim().is_empty())
+        {
+            bindings.extend(python_stmt_bindings(body, body, name, d)?);
+        }
+        // The statements on whose lines the name stands, and star imports.
+        let mut statements: Vec<usize> = [name, "import"]
+            .iter()
+            .flat_map(|needle| src.lines_containing(needle).iter().filter_map(|line| file.stmts.partition_point(|(i, _)| i <= &(*line as usize)).checked_sub(1)).collect::<Vec<_>>())
+            .collect();
+        statements.sort_unstable();
+        statements.dedup();
+        for k in statements {
+            let (i, code) = &file.stmts[k];
+            if file.scope[*i] != Some(d) || !mentions(code, name) {
+                continue;
+            }
+            let raw = python_raw_stmt(file, &src, k);
+            bindings.extend(python_stmt_bindings(code, &raw, name, *i)?);
+        }
+        Ok(keep(&mut self.py_globals.types.scopes, key, Rc::new((param, bindings))))
+    }
+
+    fn python_scope_end(&mut self, file_path: &str, file: &PyFile, d: usize) -> usize {
+        *self.py_globals.types.ends.entry((file_path.to_string(), d)).or_insert_with(|| python_scope_end(file, d))
+    }
+
+    /// What `with value as name` gives `name`: what the class's `__enter__`
+    /// (`__aenter__`) returns, which is the instance unless the project's own
+    /// method, the class's or a base's, returns anything but `self` (`with
+    /// Pool() as conn` hands out a connection). A `with` on anything but a
+    /// project class says nothing.
+    fn python_entered_answer(&mut self, value: &str, is_async: bool, r: &ResolveRefIn, read: &mut HashSet<String>) -> Res<Answer> {
+        let Answer::Class(class) = self.python_value_text_answer(value, r, read, 0)? else { return Ok(Answer::Unknown) };
+        let enter = if is_async { "__aenter__" } else { "__enter__" };
+        // A base without the method says as much as one with it.
+        let mut walked = HashMap::new();
+        let members = self.python_strict_members(&class, enter, r, &mut walked)?;
+        read.extend(walked.into_values());
+        for method in &members {
+            let Some(file) = self.read_file(&method.file_path) else { return Ok(Answer::Unknown) };
+            let from = (method.start_line - 1).max(0) as usize;
+            let body = file.get(from..(method.end_line.max(0) as usize).min(file.len())).unwrap_or_default();
+            let mut returns = body.iter().filter_map(|l| re!(r"(?:^|[:;])\s*return\b(.*)$").captures(&python_blank_strings(l)).map(|m| m[1].trim().to_string())).peekable();
+            if returns.peek().is_none() || !returns.all(|value| value == "self") {
+                return Ok(Answer::Unknown);
+            }
+        }
+        Ok(Answer::Class(class))
+    }
+
+    /// `name = head.method(…)` on another local `head` of a project class:
+    /// what the method returns on that class. None for any other value, and for
+    /// `head`'s own binding of this kind, so a chain stops after one link.
+    fn python_local_method_answer(&mut self, name: &str, value: &str, line: usize, r: &ResolveRefIn, read: &mut HashSet<String>) -> Res<Option<Answer>> {
+        let (call, awaited) = python_awaited(value);
+        let Some(shape) = python_expr_shape(call) else { return Ok(None) };
+        let Some(m) = re!(r"^([A-Za-z_]\w*)\.([A-Za-z_]\w*) ?\(\)$").captures(&shape) else { return Ok(None) };
+        let (head, method) = (m[1].to_string(), m[2].to_string());
+        if head == name || matches!(head.as_str(), "self" | "cls") || self.python_via_local {
+            return Ok(None);
+        }
+        let mut site = r.clone();
+        site.line = line as i64 + 1;
+        site.reference_name = format!("{head}.{method}");
+        // Where that call is written, past what else its line binds.
+        let text = self.read_file(&r.file_path).and_then(|file| file.get(line).cloned()).unwrap_or_default();
+        site.column = text[..text.find(&site.reference_name).unwrap_or(text.len())].encode_utf16().count() as i64;
+        if !self.python_binds_locally(&head, &r.file_path, site.line, false)? {
+            return Ok(None);
+        }
+        self.python_via_local = true;
+        let owner = self.python_local_class(&head, &site, read);
+        self.python_via_local = false;
+        let (Answer::Class(class) | Answer::Declared(class)) = owner?.unwrap_or(Answer::Unknown) else { return Ok(Some(Answer::Unknown)) };
+        let mut walked = HashMap::new();
+        let members = self.python_strict_members(&class, &method, r, &mut walked)?;
+        read.extend(walked.into_values());
+        let one = match members.as_slice() {
+            [only] => Some(only.clone()),
+            several => self.python_overload_set(several, r)?,
+        };
+        let Some(one) = one.filter(|n| n.kind == "method") else { return Ok(Some(Answer::Unknown)) };
+        self.python_factory_answer(&one, Some(&class), r, read, 1, awaited).map(Some)
     }
 
     /// pythonFindMethod's member walk for the strict local path: `member` on
     /// `cls` itself, else on a base the class's file declares — resolved
     /// through that file's imports (`python_bases`), never through the
     /// `extends` edges, so a base spelled from a module outside the project
-    /// holds none of its methods.
+    /// holds none of its methods. `walked` is each class read, by id, and its
+    /// file.
     fn python_strict_members(
         &mut self,
         cls: &Arc<KNode>,
         member: &str,
         r: &ResolveRefIn,
-        seen: &mut HashSet<String>,
+        walked: &mut HashMap<String, String>,
     ) -> Res<Vec<Arc<KNode>>> {
-        if seen.len() >= 16 || !seen.insert(cls.id.clone()) {
+        if walked.len() >= 16 || walked.insert(cls.id.clone(), cls.file_path.clone()).is_some() {
             return Ok(Vec::new());
         }
         if self.python_class_assigns(cls, member)? {
@@ -1061,7 +1308,7 @@ impl KernelResolver {
         }
         let mut out: Vec<Arc<KNode>> = Vec::new();
         for base in self.python_bases(cls, r)? {
-            for n in self.python_strict_members(&base, member, r, seen)? {
+            for n in self.python_strict_members(&base, member, r, walked)? {
                 if !out.iter().any(|o| o.id == n.id) {
                     out.push(n);
                 }
@@ -1089,7 +1336,8 @@ impl KernelResolver {
             t = cap[1].trim().trim_matches(['\'', '"']).trim().to_string();
         }
         let head = t.split('[').next().unwrap_or("").trim().trim_start_matches("typing.");
-        if PYTHON_RUNTIME_TYPES.contains(head) {
+        // A project class can share a container's name (`Counter`, `Sequence`).
+        if PYTHON_RUNTIME_TYPES.contains(head) && self.python_ref_class(head, site)?.is_none() {
             return Ok(Answer::Runtime);
         }
         if t.contains('[') || !re!(r"^[A-Za-z_][\w.]*$").is_match(&t) || head == "Any" {
@@ -1112,19 +1360,12 @@ impl KernelResolver {
         if depth >= 8 {
             return Ok(Answer::Unknown);
         }
-        if let Some((a, b)) = python_conditional_arms(raw) {
+        if let Some((a, b)) = python_conditional_arms(python_unwrapped(raw)) {
             let x = self.python_value_text_answer(&a, site, read, depth + 1)?;
             let y = self.python_value_text_answer(&b, site, read, depth + 1)?;
             return Ok(agree(vec![x, y]));
         }
-        let mut awaited = false;
-        let mut v = raw.trim();
-        if let Some(rest) = v.strip_prefix("await") {
-            if rest.starts_with(char::is_whitespace) {
-                v = rest.trim();
-                awaited = true;
-            }
-        }
+        let (v, awaited) = python_awaited(raw);
         let Some(shape) = python_expr_shape(v) else {
             return Ok(Answer::Unknown);
         };
@@ -1133,7 +1374,7 @@ impl KernelResolver {
         }
         if let Some(cap) = re!(r"^([A-Za-z_][\w.]*) ?\(\)$").captures(&shape) {
             let callee = cap[1].to_string();
-            if PYTHON_RUNTIME_TYPES.contains(callee.as_str()) {
+            if PYTHON_RUNTIME_TYPES.contains(callee.as_str()) && self.python_ref_class(&callee, site)?.is_none() {
                 return Ok(if awaited { Answer::Unknown } else { Answer::Runtime });
             }
             if callee
@@ -1153,47 +1394,29 @@ impl KernelResolver {
     }
 }
 
-/// pythonScopeBindings: `name`'s parameter-annotation state in the def at
-/// statement line `d` — None when it is no parameter, Some(None) for a bare
-/// or starred one, Some(Some) for `name: T` — plus every binding of the name
-/// in the def's own body (a one-line body on the header line counts).
-fn python_scope_state(
-    file: &PyFile,
-    lines: &[String],
-    d: usize,
-    name: &str,
-) -> Res<(Option<Option<String>>, Vec<PyBinding>)> {
-    let header = file.stmt(d).map(|(_, h)| h.clone()).unwrap_or_default();
-    // Params are read off the raw header — the statement's strings are
-    // blanked, so `reg: "T"` reads `reg: "          "` there; offsets match.
-    let raw = file
-        .stmts
-        .iter()
-        .position(|(i, _)| *i == d)
-        .map(|k| python_raw_stmt(file, lines, k))
-        .unwrap_or_else(|| header.clone());
-    let params = python_def_params(&header)
-        .map(|p| raw.get(p.clone()).map_or_else(|| header[p].to_string(), str::to_string))
-        .unwrap_or_default();
-    let param = python_param_names(&params)
-        .contains(&name)
-        .then(|| python_param_ann(&params, name))
-        .flatten();
-    let mut bindings = Vec::new();
-    if let Some(body) = header_colon(&header)
-        .map(|at| &header[at + 1..])
-        .filter(|b| !b.trim().is_empty())
-    {
-        bindings.extend(python_stmt_bindings(body, body, name, d)?);
-    }
-    for (k, (i, code)) in file.stmts.iter().enumerate() {
-        if file.scope[*i] != Some(d) || !mentions(code, name) {
-            continue;
+/// The expression a pair of parentheses wraps whole, `(a if c else b)` or a
+/// value written over lines; the value itself for a tuple, a generator
+/// expression or a call on what the parentheses hold.
+fn python_unwrapped(raw: &str) -> &str {
+    let mut value = raw.trim();
+    while python_expr_shape(value).as_deref() == Some("()") {
+        let Some(inner) = value.strip_prefix('(').and_then(|v| v.strip_suffix(')')).map(str::trim) else { break };
+        let generator = python_expr_shape(inner).is_none_or(|shape| re!(r"(?:^|\s)for\s").is_match(&shape));
+        if inner.is_empty() || generator || inner.ends_with(',') || super::super::overloads_upstream::split_top_level(inner).len() > 1 {
+            break;
         }
-        let raw = python_raw_stmt(file, lines, k);
-        bindings.extend(python_stmt_bindings(code, &raw, name, *i)?);
+        value = inner;
     }
-    Ok((param, bindings))
+    value
+}
+
+/// What a value awaits, without the parentheses around either, and whether it does.
+fn python_awaited(raw: &str) -> (&str, bool) {
+    let value = python_unwrapped(raw);
+    match value.strip_prefix("await").filter(|rest| rest.starts_with(|c: char| c == '(' || c.is_whitespace())) {
+        Some(rest) => (python_unwrapped(rest), true),
+        None => (value, false),
+    }
 }
 
 /// The last line inside the `def`/`class` at line `d`, nested bodies
@@ -1296,16 +1519,11 @@ fn python_param_ann(params: &str, name: &str) -> Option<Option<String>> {
 /// conditional arm — `Client(...)`, `make()` — whose local rebinding would
 /// make the evidence wrong.
 fn python_value_callees(value: &str) -> Vec<String> {
+    let value = python_unwrapped(value);
     if let Some((a, b)) = python_conditional_arms(value.trim()) {
         return [a, b].into_iter().flat_map(|arm| python_value_callees(&arm)).collect();
     }
-    let mut v = value.trim();
-    if let Some(rest) = v.strip_prefix("await") {
-        if rest.starts_with(char::is_whitespace) {
-            v = rest.trim();
-        }
-    }
-    python_expr_shape(v)
+    python_expr_shape(python_awaited(value).0)
         .and_then(|shape| re!(r"^([A-Za-z_][\w.]*) ?\(\)$").captures(&shape).map(|c| c[1].to_string()))
         .into_iter()
         .collect()

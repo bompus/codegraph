@@ -848,6 +848,16 @@ export function isFileLevelOnlyLanguage(language: Language): boolean {
 }
 
 /**
+ * Whether a tracked file is missing from the graph for its size: the one place
+ * that decides which files the "over the size limit" lines name. Not one of a
+ * file-level language: it has no symbols to miss, and a lock file of over 1 MB
+ * would be named on every run.
+ */
+export function isLeftOutForSize(file: { language: Language; errors?: Array<{ code?: string }> }): boolean {
+  return !isFileLevelOnlyLanguage(file.language) && (file.errors ?? []).some((e) => e.code === 'size_exceeded');
+}
+
+/**
  * Whether files of this language are expected to yield symbols, so that a
  * language with none is news. Not so for the file-level languages, nor for
  * `xml`, where only MyBatis mappers yield anything.

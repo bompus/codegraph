@@ -81,7 +81,7 @@ describe('CodeGraph.reopenIfReplaced (issue #925)', () => {
     const initial = CodeGraph.initSync(root);
     await initial.indexAll();
     initial.close();
-    const reader = CodeGraph.openSync(root, { readOnly: true });
+    const reader = CodeGraph.openSync(root, { readOnly: true, compactConnection: true });
     try {
       fs.rmSync(getCodeGraphDir(root), { recursive: true, force: true });
       const replacement = CodeGraph.initSync(root);
@@ -91,6 +91,9 @@ describe('CodeGraph.reopenIfReplaced (issue #925)', () => {
       expect(reader.searchNodes('fooOld').length).toBeGreaterThan(0);
       // The reopened handle must not silently become a writer.
       expect(() => reader.clear()).toThrow(/readonly|read-only/i);
+      // Nor grow to the full page cache and mmap a query worker goes without.
+      const { cache_size } = (reader as unknown as { db: DatabaseConnection }).db.getDb().prepare('PRAGMA cache_size').get() as { cache_size: number };
+      expect(cache_size).toBe(-16384);
     } finally { reader.close(); }
   });
 

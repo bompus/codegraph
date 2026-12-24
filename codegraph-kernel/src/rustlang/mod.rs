@@ -45,6 +45,7 @@
 //!
 //! Files with parse errors are walked like any other (tree-sitter's recovery is canonical; buffers::parse_collapse_warning reports a collapsed parse).
 
+mod declared_macros;
 pub mod macro_calls;
 mod uses;
 mod refs;
@@ -96,6 +97,8 @@ pub struct Walker<'t> {
     defined_fn_names: HashSet<String>,
     imported_names: HashSet<String>,
     fn_ref_cands: Vec<Cand>,
+    /// Those read in a macro's arguments: they queue behind the tree's own.
+    macro_fn_ref_cands: Vec<Cand>,
     fs_values: HashMap<String, u32>,
     fs_value_counts: HashMap<String, u32>,
     value_scopes: Vec<ValueScope<'t>>,
@@ -125,6 +128,7 @@ impl<'t> Walker<'t> {
             defined_fn_names: HashSet::new(),
             imported_names: HashSet::new(),
             fn_ref_cands: Vec::new(),
+            macro_fn_ref_cands: Vec::new(),
             fs_values: HashMap::new(),
             fs_value_counts: HashMap::new(),
             value_scopes: Vec::new(),
@@ -149,6 +153,8 @@ pub fn extract(file_path: &str, source: &str) -> Result<EmitOut, String> {
     w.stack.push(Scope { row: 0, kind: "file", name: base_name.to_string() });
 
     w.visit_node(tree.root_node());
+    let macro_values = std::mem::take(&mut w.macro_fn_ref_cands);
+    w.fn_ref_cands.extend(macro_values);
     w.flush_fn_ref_candidates();
     w.flush_value_refs(tree.root_node());
     w.stack.pop();
@@ -257,11 +263,9 @@ impl<'t> Walker<'t> {
     /// rustExtractor.getVisibility: direct `visibility_modifier` child whose
     /// text contains `pub` → public, else private; none → private.
     fn visibility_of(&self, node: Node) -> u8 {
-        for i in 0..node.child_count() {
-            if let Some(c) = node.child(i) {
-                if c.kind() == "visibility_modifier" {
-                    return if self.text(c).contains("pub") { 1 } else { 2 };
-                }
+        for c in crate::walker::kids(node) {
+            if c.kind() == "visibility_modifier" {
+                return if self.text(c).contains("pub") { 1 } else { 2 };
             }
         }
         2 // private — Rust defaults to private
@@ -538,8 +542,7 @@ impl<'t> Walker<'t> {
         self.extract_inheritance(node, row);
 
         self.stack.push(Scope { row, kind: "enum", name });
-        for i in 0..body.named_child_count() {
-            let Some(c) = body.named_child(i) else { continue };
+        for c in crate::walker::named_kids(body) {
             if c.kind() == "enum_variant" {
                 if let Some(name_node) = c.child_by_field_name("name") {
                     let vname = self.text(name_node).to_string();
@@ -581,8 +584,7 @@ impl<'t> Walker<'t> {
         let owner = self.impl_item_owner(node);
         let value = node.child_by_field_name("value");
         let mut declared: Option<(u32, String)> = None;
-        for i in 0..node.named_child_count() {
-            let Some(child) = node.named_child(i) else { continue };
+        for child in crate::walker::named_kids(node) {
             // `const MAX: u32 = OTHER` reads OTHER; it declares nothing.
             if child.kind() != "identifier" || value.is_some_and(|v| v.id() == child.id()) {
                 continue;
@@ -786,6 +788,11 @@ impl<'t> Walker<'t> {
     fn extract_macro_arg_refs(&mut self, node: Node<'t>) {
         let from = self.top_row();
         for r in self.macro_refs.remove(&node.start_byte()).unwrap_or_default() {
+            if r.kind == crate::buffers::FUNCTION_REF_CODE {
+                let at = node.descendant_for_byte_range(r.start, r.start);
+                self.macro_fn_ref_cands.extend(at.and_then(|at| Cand::at(from, r.name, at)));
+                continue;
+            }
             let (line, column) = self.cols.position(self.src, r.start);
             self.push_ref(from, &r.name, r.kind, line, column);
         }
@@ -829,8 +836,7 @@ impl<'t> Walker<'t> {
                 }
             };
         }
-        for i in 0..token_tree.child_count() {
-            let Some(t) = token_tree.child(i) else { continue };
+        for t in crate::walker::kids(token_tree) {
             if t.kind() == "identifier" {
                 if parts.is_empty() {
                     line = t.start_position().row as u32 + 1;
@@ -853,12 +859,10 @@ impl<'t> Walker<'t> {
     fn extract_inheritance(&mut self, node: Node<'t>, class_row: u32) {
         stack_guard!();
         let extends_kind = crate::buffers::EDGE_EXTENDS;
-        for i in 0..node.named_child_count() {
-            let Some(child) = node.named_child(i) else { continue };
+        for child in crate::walker::named_kids(node) {
             match child.kind() {
                 "trait_bounds" => {
-                    for j in 0..child.named_child_count() {
-                        let Some(bound) = child.named_child(j) else { continue };
+                    for bound in crate::walker::named_kids(child) {
                         let type_node: Option<Node> = match bound.kind() {
                             "type_identifier" => Some(bound),
                             "generic_type" => named_kids(bound)

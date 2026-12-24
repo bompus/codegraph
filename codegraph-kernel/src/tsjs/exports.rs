@@ -6,8 +6,7 @@ use super::*;
 impl<'t> Walker<'t> {
     /// Pre-walk: the names a later top-level `export` statement exports.
     pub(super) fn collect_later_exports(&mut self, root: Node<'t>) {
-        for i in 0..root.named_child_count() {
-            let Some(stmt) = root.named_child(i) else { continue };
+        for stmt in crate::walker::named_kids(root) {
             if stmt.kind() != "export_statement" || stmt.child_by_field_name("source").is_some() {
                 continue;
             }
@@ -31,8 +30,7 @@ impl<'t> Walker<'t> {
             let clause = named_kids(stmt)
                 .find(|c| c.kind() == "export_clause");
             let Some(clause) = clause else { continue };
-            for j in 0..clause.named_child_count() {
-                let Some(spec) = clause.named_child(j) else { continue };
+            for spec in crate::walker::named_kids(clause) {
                 if spec.kind() != "export_specifier" {
                     continue;
                 }
@@ -58,8 +56,7 @@ impl<'t> Walker<'t> {
         let left_text: String = self.text(left).chars().filter(|c| !c.is_whitespace()).collect();
         if left_text == "module.exports" {
             if right.kind() == "object" {
-                for j in 0..right.named_child_count() {
-                    let Some(prop) = right.named_child(j) else { continue };
+                for prop in crate::walker::named_kids(right) {
                     match prop.kind() {
                         "shorthand_property_identifier" => {
                             let name = self.text(prop).to_string();
@@ -79,9 +76,9 @@ impl<'t> Walker<'t> {
                 self.emit_reexport_binding("default", "default", &spec, expr);
             } else if right.kind() == "identifier" {
                 self.later_exports.entry(self.text(right).to_string()).or_insert(("default".to_string(), EXPORT_CJS));
-            } else if right.kind() == "class" {
-                // `module.exports = class Router {…}`: the class is the
-                // module's value — the local name it declares is the
+            } else if matches!(right.kind(), "class" | "function_expression" | "generator_function") {
+                // `module.exports = class Router {…}` or `= function cast (…) {…}`:
+                // that is the module's value — the local name it declares is the
                 // binding a `require` reaches (#2499).
                 if let Some(name) = right.child_by_field_name("name") {
                     self.later_exports.entry(self.text(name).to_string()).or_insert(("default".to_string(), EXPORT_CJS));
@@ -195,9 +192,10 @@ impl<'t> Walker<'t> {
     /// A `decl` row for a module-scope declaration, a `local` row for one nested
     /// in a function/class body. `export_statement` ancestry is `esm`; a
     /// declaration exported by a later statement takes that statement's form;
-    /// an exported flag with neither is the CommonJS assignment path.
+    /// an exported flag with neither is the CommonJS assignment path. An object
+    /// literal's member (`field`) declares no name of the scope.
     pub(super) fn emit_decl_binding(&mut self, kind: &'static str, name: &str, row: u32, node: Node<'t>, exported_flag: bool) {
-        if matches!(kind, "file" | "import") {
+        if matches!(kind, "file" | "import" | "field") {
             return;
         }
         let line = self.line_of(node);
@@ -214,7 +212,8 @@ impl<'t> Walker<'t> {
         let mut exported_as: Option<String> = None;
         let mut form = EXPORT_NONE;
         if at_module_scope {
-            if exported_flag && self.is_exported(node) {
+            let default_object = node.kind() == "export_statement";
+            if exported_flag && (default_object || self.is_exported(node)) {
                 // `export default function NAME` / `class NAME` exports the name
                 // as `default`: the declaration itself is the statement's value.
                 // A member nested in a default-exported object literal is not.
@@ -222,6 +221,7 @@ impl<'t> Walker<'t> {
                     .export_statement_of(node)
                     .map(|e| self.has_keyword_child(e, "default") && e.child_by_field_name("declaration") == Some(node))
                     .unwrap_or(false);
+                let is_default = is_default || default_object;
                 exported_as = Some(if is_default { "default".to_string() } else { name.to_string() });
                 form = if is_default { EXPORT_ESM_DEFAULT } else { EXPORT_ESM };
             } else if self.in_declare_global(node) {

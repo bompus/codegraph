@@ -30,6 +30,7 @@ import {
   blankNonAsciiWords, splitAtCjkSwitches, meetsQueryWordFloor,
 } from '../search/query-utils';
 import { LOW_CONFIDENCE_MARKER } from './markers';
+import { listedMemberOwner } from '../search/object-member-names';
 import { findNamedCopybooks, isCopybookInclude } from '../graph/cobol-copybooks';
 import { describeSynthesizedHop } from '../graph/synthesized-hop';
 
@@ -205,6 +206,17 @@ const HIGH_VALUE_NODE_KINDS: NodeKind[] = [
   'function', 'method', 'class', 'interface', 'type_alias', 'struct', 'union', 'trait',
   'component', 'route', 'variable', 'constant', 'enum', 'module', 'namespace',
 ];
+
+/**
+ * The kinds that are members of a declaration, not declarations: what the
+ * default search leaves out, and what it falls back to when a query matches
+ * nothing else (#3408).
+ */
+const MEMBER_NODE_KINDS: NodeKind[] = ['property', 'field', 'enum_member'];
+/** Members a member can be held by before its declaration: an object literal nests no deeper (extraction's own bound, and one more for the declaration). */
+const MEMBER_OWNER_MAX_LEVELS = 33;
+/** Words of a query looked for in the lists of object literals: a question's, not a pasted log's. */
+const MEMBER_TERMS = 16;
 
 /**
  * Default options for finding relevant context
@@ -1106,6 +1118,42 @@ export class ContextBuilder {
     // Filter by minimum score
     let filteredResults = searchResults.filter((r) => r.score >= opts.minScore);
 
+    // A member can be the only thing a query matches (#3408): a field of a
+    // settings object, an interface member, a class field, found by its name
+    // or by a word of the comment above it. Members are left out of the search
+    // above, which looks for the declarations a question is about, so they are
+    // looked for only when it found nothing, and only when the caller named
+    // no kinds of its own.
+    let memberEntryIds: Set<string> | null = null;
+    if (filteredResults.length === 0 && options.nodeKinds === undefined &&
+        exactFileMatches.length === 0 && copybooks.entries.length === 0) {
+      const members = new Map<string, SearchResult>();
+      for (const term of extractSearchTerms(query).slice(0, MAX_QUERY_TERMS)) {
+        const needle = term.toLowerCase();
+        // From the text index alone. This runs when nothing else matched, which
+        // for a pasted log is every word of it: the scans a search falls back
+        // to read every name, and a project has as many members as anything.
+        const found = this.queries.searchNodes(term, { kinds: MEMBER_NODE_KINDS, limit: opts.searchLimit * 2, indexedTextOnly: true });
+        for (const r of found) {
+          if (r.score < opts.minScore) continue;
+          if (isTestFile(r.node.filePath) && !isTestQuery) continue;
+          // The word itself, in the member's name or its comment.
+          if (!r.node.name.toLowerCase().includes(needle) && !r.node.docstring?.toLowerCase().includes(needle)) continue;
+          const seen = members.get(r.node.id);
+          if (seen) seen.score += r.score;
+          else members.set(r.node.id, { ...r });
+        }
+      }
+      // The members object literals list by name, for the words a question has.
+      for (const term of extractSearchTerms(query).slice(0, MEMBER_TERMS)) {
+        for (const r of this.queries.findObjectMembers(term, opts.searchLimit, { wanted: (_, file) => isTestQuery || !isTestFile(file) })) {
+          members.set(r.node.id, { node: r.node, score: r.score + (members.get(r.node.id)?.score ?? 0) });
+        }
+      }
+      filteredResults = [...members.values()].sort((a, b) => b.score - a.score).slice(0, opts.searchLimit);
+      memberEntryIds = new Set(filteredResults.map((r) => r.node.id));
+    }
+
     // Resolve imports/exports to their actual definitions
     // If someone searches "terminal" and finds `import { TerminalPanel }`,
     // they want the TerminalPanel class, not the import statement
@@ -1187,6 +1235,36 @@ export class ContextBuilder {
     for (const result of filteredResults) {
       nodes.set(result.node.id, result.node);
       roots.push(result.node.id);
+    }
+
+    // A member the fallback above found is not walked (#3408). Around it is
+    // the declaration that holds it and that declaration's other members, and
+    // the walk read every one of those to keep none: 50 ms for one field of an
+    // object of ten thousand. What says where a member belongs is what holds
+    // it, so that is added: the nodes above it, up to the declaration.
+    if (memberEntryIds) {
+      const placed = new Set<string>();
+      for (const result of filteredResults) {
+        if (!memberEntryIds.has(result.node.id)) continue;
+        leafEntryIds.add(result.node.id);
+        let id = result.node.id;
+        for (let level = 0; level < MEMBER_OWNER_MAX_LEVELS && !placed.has(id); level++) {
+          placed.add(id);
+          const listedOwner = listedMemberOwner(id);
+          if (listedOwner) {
+            const owner = this.queries.getNodeById(listedOwner);
+            if (owner) nodes.set(owner.id, owner);
+            break;
+          }
+          const held = this.queries.getIncomingEdges(id, ['contains'])[0];
+          const owner = held ? this.queries.getNodeById(held.source) : null;
+          if (!held || !owner || owner.kind === 'file') break;
+          nodes.set(owner.id, owner);
+          edges.push(held);
+          if (!MEMBER_NODE_KINDS.includes(owner.kind)) break;
+          id = owner.id;
+        }
+      }
     }
 
     // Expand type hierarchy for class/interface entry points.
@@ -1330,7 +1408,8 @@ export class ContextBuilder {
     }
     const rootSet = new Set(roots);
     for (const [, nodeIds] of fileCounts) {
-      if (nodeIds.length <= maxPerFile) continue;
+      // (An answer of members is small, and each needs what holds it.)
+      if (nodeIds.length <= maxPerFile || memberEntryIds) continue;
       // Sort: entry points first, then classes/interfaces, then others
       const kindPriority: Record<string, number> = {
         class: 3, interface: 3, struct: 3, trait: 3, protocol: 3, enum: 3,
@@ -1445,8 +1524,8 @@ export class ContextBuilder {
    * @param nodeId - ID of the node
    * @returns Code string or null if not found
    */
-  async getCode(nodeId: string): Promise<string | null> {
-    const node = this.queries.getNodeById(nodeId);
+  async getCode(nodeOrId: string | Node): Promise<string | null> {
+    const node = typeof nodeOrId === 'string' ? this.queries.getNodeById(nodeOrId) : nodeOrId;
     if (!node) {
       return null;
     }

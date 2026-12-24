@@ -1,5 +1,8 @@
 # Kotlin kernel port (R7b) — the bug-for-bug checklist
 
+This records the port as done on grammar 0.3.8; for the one the kernel builds
+now, and what changed with it, see `docs/grammars/tree-sitter-kotlin.md`.
+
 **Status: PORT COMPLETE (2026-07-20)** — walker `codegraph-kernel/src/kotlin.rs`
 + the vendored-grammar-C build (codegraph-kernel/grammars/kotlin via build.rs
 cc — the mechanism's first use), all gates passed (bump dumps byte-identical
@@ -731,7 +734,9 @@ namedChildren — kotlin's `delegation_specifier`s are direct children
 (probed; no wrapper node). Per specifier:
 
 - userType = find direct `user_type`; ctorInv = find direct
-  `constructor_invocation`; target = userType ?? ctorInv; none → skip.
+  `constructor_invocation`; delegated = the direct `explicit_delegation`'s
+  `user_type` (`I by impl`); target = userType ?? ctorInv ?? delegated; none
+  → skip (a function-type delegation, `(Int) -> Unit by f`, names no class).
 - typeId: user_type → its FIRST `type_identifier` (?? itself);
   constructor_invocation → its user_type's FIRST type_identifier (?? the
   user_type ?? the invocation).
@@ -742,9 +747,10 @@ namedChildren — kotlin's `delegation_specifier`s are direct children
   → ref named `com`** (first type_identifier of the multi-segment
   user_type — pinned); generic supertype `Comparable<SubK>` → `Comparable`
   (type_arguments' identifiers aren't direct children); **`by`-delegation
-  (`: Drawable by d`) emits NOTHING** — the specifier's only child is
-  `explicit_delegation` and the direct-child finds miss (pinned:
-  DelegatedImpl has zero extends).
+  (`: Drawable by d`) emits `extends Drawable`** from its
+  `explicit_delegation`'s user_type, which the resolver promotes to
+  `implements` against an interface (the direct-child finds used to miss it,
+  and DelegatedImpl had zero extends).
 - Runs for classes, objects (extraClassNodeTypes → extractClass), interfaces,
   enums. `object Add : SealedOp()` → extends SealedOp ✓. Anonymous
   `object_literal`s never reach it (no class node).

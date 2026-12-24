@@ -266,7 +266,7 @@ pub(super) fn build_rust_scopes(text: &str, tree: &tree_sitter::Tree) -> RustSco
                                         depth + 1,
                                         owner,
                                     );
-                                } else if matches!(p.kind(), "identifier" | "mut_pattern" | "ref_pattern") {
+                                } else {
                                     self.binds(p, body.start_byte(), body.end_byte(), depth + 1, owner);
                                 }
                             }
@@ -465,6 +465,35 @@ impl KernelResolver {
         Some(facts)
     }
 
+    /// The file's tree with the arguments of expression macros read as code,
+    /// where `at` is in a macro's.
+    pub(super) fn rust_macro_tree(&mut self, file: &str, at: tree_sitter::Node<'_>) -> Option<Rc<tree_sitter::Tree>> {
+        rust_ancestor(at, &["token_tree"])?;
+        let source = self.read_file(file)?;
+        let key = format!("rust-macros\0{file}");
+        if let Some((_, tree)) = self.tree_cache.get(&key).filter(|(cached, _)| Rc::ptr_eq(cached, &source)) {
+            return tree.clone();
+        }
+        let (_, tree) = self.rust_tree_for(file)?;
+        let code = crate::rustlang::macro_calls::expression_tree(source.text(), &tree).map(Rc::new);
+        self.tree_cache.put(key, (source, code.clone()));
+        code
+    }
+
+    /// The scopes of that tree, where the macro around `at` could bind a name.
+    fn rust_macro_scopes(&mut self, file: &str, at: tree_sitter::Node<'_>, text: &str) -> Option<Rc<RustScopeFacts>> {
+        let arguments = std::iter::successors(rust_ancestor(at, &["token_tree"]), |tokens| rust_ancestor(tokens.parent()?, &["token_tree"])).last()?;
+        if !re!(r"\||=>|\b(?:let|for|fn|use)\b").is_match(rust_text(arguments, text)) {
+            return None;
+        }
+        if let Some(hit) = self.rust_macro_scope_memo.get(file) {
+            return hit.clone();
+        }
+        let facts = self.rust_macro_tree(file, at).map(|tree| Rc::new(build_rust_scopes(text, &tree)));
+        self.rust_macro_scope_memo.insert(file.to_string(), facts.clone());
+        facts
+    }
+
     /// The binding `name` means at a byte offset of `file`, and that offset.
     pub(super) fn rust_binding_at_offset(
         &mut self,
@@ -478,14 +507,17 @@ impl KernelResolver {
             .named_descendant_for_byte_range(offset.min(source.text().len()), offset.min(source.text().len()))
             .unwrap_or(tree.root_node());
         let owner = rust_ancestor(at, &["function_item"]).map(|n| n.start_byte());
-        let facts = self.rust_scope_facts(file)?;
+        let facts = match self.rust_macro_scopes(file, at, source.text()) {
+            Some(facts) => facts,
+            None => self.rust_scope_facts(file)?,
+        };
         facts.at(offset, owner, name).cloned()
     }
 
     /// The binding a bare ref means, read at its call site.
     pub(super) fn rust_binding_at(&mut self, r: &ResolveRefIn) -> Option<RustBound> {
         let (source, tree) = self.rust_tree_for(&r.file_path)?;
-        let at = rust_at(&tree, source.text(), r.line, r.column);
+        let at = rust_at(&tree, &source, r.line, r.column);
         self.rust_binding_at_offset(&r.file_path, at.start_byte(), &r.reference_name)
     }
 }
@@ -630,7 +662,7 @@ impl KernelResolver {
         name: &str,
     ) -> Option<RustBound> {
         let (source, tree) = self.rust_tree_for(file)?;
-        let offset = rust_at(&tree, source.text(), line, col).start_byte();
+        let offset = rust_at(&tree, &source, line, col).start_byte();
         self.rust_binding_at_offset(file, offset, name)
     }
 
