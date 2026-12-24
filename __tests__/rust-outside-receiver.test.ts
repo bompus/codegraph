@@ -350,4 +350,26 @@ describe('Rust: a call on an outside crate\'s value (#3483)', () => {
     const go = cg.getNodesByName('go')[0]!;
     expect(cg.getOutgoingEdges(go.id).filter((e) => e.kind === 'calls').map((e) => cg!.getNode(e.target)!).filter((n) => n.name === 'is_success').map((n) => n.filePath)).toEqual(['src/models.rs']);
   });
+
+  it('and where the receiver got its type, not where the call is made', async () => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-rust-assoc-at-'));
+    const resp = (answer: boolean) => `pub struct Resp;\nimpl Resp { pub fn is_success(&self) -> bool { ${answer} } }\n`;
+    const files: Record<string, string> = {
+      'Cargo.toml': '[package]\nname = "app"\nversion = "0.1.0"\nedition = "2021"\n',
+      'src/lib.rs': 'pub mod held;\npub mod models;\npub mod api;\npub mod other;\n',
+      'src/models.rs': resp(true),
+      'src/held.rs': `${resp(false)}pub struct Wrapper<T>(pub T);\npub trait Assoc { type Out; fn assoc(&self) -> Self::Out; }\nimpl<T> Assoc for Wrapper<T> { type Out = T; fn assoc(&self) -> Self::Out { todo!() } }\nmod inner {\n    use crate::models::Resp;\n    use super::{Assoc, Wrapper};\n    fn in_a_module(w: Wrapper<Resp>) -> bool { w.assoc().is_success() }\n}\n`,
+      'src/api.rs': 'use crate::held::Wrapper;\nuse crate::models::Resp;\npub fn helper() -> Wrapper<Resp> { todo!() }\n',
+      'src/other.rs': `use crate::api::helper;\nuse crate::held::Assoc;\n${resp(false)}pub fn go() -> bool { helper().assoc().is_success() }\n`,
+    };
+    for (const [rel, text] of Object.entries(files)) {
+      fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+      fs.writeFileSync(path.join(root, rel), text);
+    }
+    cg = await CodeGraph.init(root, { index: true });
+    const reached = (fn: string) => cg!.getOutgoingEdges(cg!.getNodesByName(fn)[0]!.id).filter((e) => e.kind === 'calls')
+      .map((e) => cg!.getNode(e.target)!).filter((n) => n.name === 'is_success').map((n) => n.filePath);
+    expect(reached('go')).toEqual(['src/models.rs']);
+    expect(reached('in_a_module')).toEqual(['src/models.rs']);
+  });
 });

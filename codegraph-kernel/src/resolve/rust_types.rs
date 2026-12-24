@@ -1281,6 +1281,7 @@ impl KernelResolver {
                 }
             }
         }
+        let of_receiver: HashSet<String> = subs.keys().cloned().collect();
         if let Some(params) = function.child_by_field_name("type_parameters") {
             for (p, a) in rust_children(params).into_iter().zip(generics) {
                 let name = p.child_by_field_name("name").unwrap_or(p);
@@ -1331,22 +1332,16 @@ impl KernelResolver {
         } else {
             out
         };
-        // A substituted Self or generic is named at the calling site, while
-        // an un-substituted signature names types in its declaration module.
-        let substituted = subs.keys().any(|key| returned.trim() == key);
-        Ok(Some(Written {
-            text: out,
-            file: if substituted {
-                call_file.into()
-            } else {
-                target.file_path.clone()
-            },
-            at: if substituted {
-                args.first().map(|n| n.start_byte()).unwrap_or(0)
-            } else {
-                function.start_byte()
-            },
-        }))
+        // `Self` and the impl's parameters are named where the receiver got its
+        // type, the function's own at the calling site; anything else in the
+        // declaration's module.
+        let returned = returned.trim();
+        let (file, at) = match receiver.filter(|_| of_receiver.contains(returned)) {
+            Some(receiver) => (receiver.file.clone(), receiver.at),
+            None if subs.contains_key(returned) => (call_file.into(), args.first().map_or(0, |n| n.start_byte())),
+            None => (target.file_path.clone(), function.start_byte()),
+        };
+        Ok(Some(Written { text: out, file, at }))
     }
     pub(super) fn rust_project_named(&mut self, name: &str) -> Res<bool> {
         Ok(self.nodes_by_name(name)?.iter().any(|n| {
