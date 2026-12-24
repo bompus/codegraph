@@ -131,9 +131,15 @@ const REQUIRE_CALLED = new RegExp(String.raw`^\s*(\.\s*Router\s*)?${FACTORY_ARGS
 /** The types that are an Express app or router, with or without the namespace they are read through. */
 const ROUTER_TYPES: ReadonlySet<string> = new Set(['Router', 'IRouter', 'Express', 'Application']);
 const ROUTER_TYPE_WORD = /(?<![\w$])(?:Router|IRouter|Express|Application)(?![\w$])/;
-/** The same in JSDoc: `@param {import('express').Router} api`, and `@type {express.Application}` over a declaration. */
+/** What `import('express').Router` is written with before the type's own name. */
+const INLINE_EXPRESS_IMPORT = /(?<![\w$.])import\s*\(\s*(['"])express(?:-[\w-]+)?\1\s*\)\s*\.\s*$/;
+/**
+ * The same in JSDoc: `@param {import('express').Router} api`, and `@type
+ * {express.Application}` over a declaration, a class field, `this.web = …` or
+ * a parameter, whatever other tags the comment has.
+ */
 const JSDOC_PARAM = /@param\s*\{([^{}\n]*)\}\s*\[?\s*([A-Za-z_$][\w$]*)/g;
-const JSDOC_TYPE = /@type\s*\{([^{}\n]*)\}[^@]{0,200}?\*\/\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)/g;
+const JSDOC_TYPE = /@type\s*\{([^{}\n]*)\}(?:(?!\*\/)[\s\S]){0,400}\*\/\s*(?:(?:export\s+)?(?:const|let|var)\s+|(?:static\s+)?(?:this\s*\.\s*)?(?=[\w$]+[ \t]*(?:=(?![=>])|[;,)}\r\n])))([A-Za-z_$][\w$]*)/g;
 
 /** How far around a word its binding or its arguments are looked for. */
 const NEAR = 240;
@@ -295,7 +301,12 @@ function routeReceivers(safe: string, content: string): ReadonlySet<string> {
     const after = safe[next];
     // Written as a type, `api: Router` or `web?: express.Application`: the
     // name before the colon is of that type.
-    const type = after !== '.' && ROUTER_TYPES.has(word) ? chainStart(safe, m.index) : -1;
+    let type = after !== '.' && ROUTER_TYPES.has(word) ? chainStart(safe, m.index) : -1;
+    if (type < 0 && after !== '.' && ROUTER_TYPES.has(word)) {
+      const from = Math.max(0, m.index - NEAR);
+      const inline = INLINE_EXPRESS_IMPORT.exec(safe.slice(from, m.index));
+      if (inline) type = from + inline.index;
+    }
     const colon = type < 0 ? -1 : codeEndBefore(safe, type) - 1;
     if (colon >= 0 && safe[colon] === ':') {
       let nameEnd = codeEndBefore(safe, colon);

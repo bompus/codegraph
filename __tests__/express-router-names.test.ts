@@ -211,6 +211,42 @@ held.get('/held', h);
 `, 'attach.js')).toEqual(['POST /k', 'GET /held']);
   });
 
+  it('reads a type written with an inline import', () => {
+    expect(routes(`export function register(api: import('express').Router, client: import('axios').Router) {
+  api.get('/a', a);
+  client.get('/no', a);
+}
+let web: import("express").Application;
+export function fill(w) { web = w; web.post('/b', b); }
+const all: Map<string, import('express').Router> = make();
+all.get('/no', x);
+`)).toEqual(['GET /a', 'POST /b']);
+  });
+
+  it('reads a JSDoc type among other tags, and over a field or a parameter', () => {
+    expect(routes(`/**
+ * @type {import('express').Router}
+ * @private
+ * @description held for later
+ */
+const held = make();
+held.get('/held', h);
+class Server {
+  /** @type {import('express').Router} */
+  routes;
+  constructor(web) {
+    /** @type {express.Application} */
+    this.web = web;
+  }
+  start() { this.routes.get('/field', f); this.web.get('/web', w); }
+}
+const attach = (/** @type {express.Router} */ api, client) => { api.get('/param', p); client.get('/no', n); };
+/** @type {express.Router} */
+register(other);
+register.get('/no', n);
+`, 'server.js')).toEqual(['GET /held', 'GET /field', 'GET /web', 'GET /param']);
+  });
+
   it('reads the chained `.route()` form on such a receiver', () => {
     expect(routes(`import { Router } from 'express';
 const products = Router();
