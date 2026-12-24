@@ -378,7 +378,7 @@ if super::lang_scope::is_dart_member_read(r) {
             }
             // A Python/Go member value (`self.store.fetch`, `c.store.Fetch`)
             // resolves through its receiver's scope alone (#1820).
-            if (r.language == "python" || r.language == "go") && r.reference_name.contains('.') {
+            if matches!(r.language.as_str(), "python" | "go" | "csharp") && r.reference_name.contains('.') {
                 let cand = self.match_member_function_ref(r)?;
                 return match self.gate_language(cand, r) {
                     Some(c) => self.finish_pre_framework(r, c),
