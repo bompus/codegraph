@@ -78,7 +78,8 @@ impl KernelResolver {
 
     /// Whether a builtin's name can only mean the builtin (#3232): written
     /// bare, in a file that defines nothing of the name, imports nothing under
-    /// it and star-imports no module that might export it.
+    /// it and star-imports no module that might export it, where no local,
+    /// parameter or other binding has it either.
     pub(super) fn python_unbound_builtin(&mut self, r: &ResolveRefIn) -> Res<bool> {
         if !PYTHON_BUILTIN_NAMES.contains(r.reference_name.as_str()) {
             return Ok(false);
@@ -89,12 +90,12 @@ impl KernelResolver {
         if !line[at..].starts_with(&r.reference_name) || line[..at].trim_end().ends_with('.') {
             return Ok(false);
         }
-        let star = file
-            .lines_containing("*")
-            .iter()
-            .any(|i| file.line(*i as usize).is_some_and(|l| re!(r"^[ \t]*from[ \t]+[\w.]+[ \t]+import[ \t(]*\*").is_match(l)));
+        // (`import` before a `*` is a star import however it is laid out.)
+        let star = file.text().contains('*') && re!(r"\bimport(?:[\s(]|\\\r?\n)*\*").is_match(file.text());
         Ok(!star
             && !self.nodes_in_file(&r.file_path)?.iter().any(|n| n.name == r.reference_name)
-            && !self.import_mappings(&r.file_path)?.iter().any(|m| m.local_name == r.reference_name))
+            && !self.import_mappings(&r.file_path)?.iter().any(|m| m.local_name == r.reference_name)
+            && innermost_binding(&self.bindings(&r.file_path)?, &r.reference_name, Some(r.line)).is_none()
+            && !self.python_expression_binds(&r.reference_name, r))
     }
 }

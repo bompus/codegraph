@@ -116,4 +116,49 @@ describe('a Python builtin written bare (#3232)', () => {
     });
     expect(edgesFrom('t.py')).toContain('calls Report::format@t.py');
   });
+
+  it.each([
+    ['split over two lines', 'from other.far import \\\n    *\n'],
+    ['after another statement', 'import os; from other.far import *\n'],
+    ['on the line of an `if`', 'if True: from other.far import *\n'],
+  ])('reads a star import %s as one', async (_how, line) => {
+    await index({ 'other/__init__.py': '', 'other/far.py': FAR, 't.py': `${line}\n\ndef run():\n    raise TimeoutError("late")\n` });
+    expect(edgesFrom('t.py')).toContain('instantiates TimeoutError@other/far.py');
+  });
+
+  it('leaves a name bound where it is called as it was, and only there', async () => {
+    await index({
+      'other/__init__.py': '',
+      'other/tools.py': 'def format(x):\n    return x\n',
+      't.py': [
+        'import other.tools',
+        '',
+        '',
+        'class Table:',
+        '    format = other.tools.format',
+        '    head = format(1)',
+        '',
+        '',
+        'def by_lambda():',
+        '    return (lambda format: format(1))(other.tools.format)',
+        '',
+        '',
+        'def by_walrus():',
+        '    if (format := other.tools.format):',
+        '        return format(1)',
+        '',
+        '',
+        'def by_comprehension():',
+        '    return [format(1) for format in [other.tools.format]]',
+        '',
+        '',
+        'def free():',
+        '    return format(1)',
+        '',
+      ].join('\n'),
+    });
+    const target = cg!.getNodesByName('format').find((n) => n.filePath === 'other/tools.py')!;
+    const callers = cg!.getIncomingEdges(target.id).filter((e) => e.kind === 'calls').map((e) => cg!.getNode(e.source)!.name);
+    expect(callers.sort()).toEqual(['Table', 'by_comprehension', 'by_lambda', 'by_walrus']);
+  });
 });
