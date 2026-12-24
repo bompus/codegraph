@@ -199,7 +199,7 @@ impl<'t> Walker<'t> {
 /// member's leading `.` (`.success(x)`) is part of the name.
 fn is_call_wrapper(node: Node, src: &str) -> bool {
     match node.kind() {
-        "try_expression" | "await_expression" => true,
+        "try_expression" | "await_expression" | "unsafe_expression" => true,
         "prefix_expression" => !src[node.byte_range()].starts_with('.'),
         _ => false,
     }
