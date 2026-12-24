@@ -1173,6 +1173,10 @@ impl KernelResolver {
             return Ok(None);
         }
 
+        if candidates.iter().any(|n| n.file_path != r.file_path) && self.is_js_bare_global(r)? {
+            candidates.retain(|n| self.js_value_in_scope(n, r));
+        }
+
         // A name bound to a bare external import can land only on a same-file
         // definition (#1709).
         if candidates.iter().any(|n| n.file_path != r.file_path)
@@ -2052,7 +2056,7 @@ impl KernelResolver {
             // Fuzzy is case-insensitive, so it may find the class `View` for `view(…)`.
             let bare_decline = bare_decline || (only.kind != "function" && self.is_bare_php_call(r)?);
             let shadowed = if only.file_path != r.file_path {
-                self.is_shadowed_import_name(r)?
+                self.is_shadowed_import_name(r)? || (self.is_js_bare_global(r)? && !self.js_value_in_scope(&only, r))
             } else {
                 self.is_bare_js_call(r)? && self.is_param_shadowed(r)?
             } || self.is_missing_scoped_import(r)?;

@@ -624,6 +624,7 @@ mod names;
 mod name_scope;
 mod language_type_scope;
 mod resolver_upstream;
+mod js_modules;
 mod js_scope_upstream;
 mod js_objects_upstream;
 mod js_object_facts_upstream;

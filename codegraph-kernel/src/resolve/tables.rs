@@ -987,6 +987,37 @@ pub(super) static JS_ARRAY_METHODS: LazyLock<HashSet<&'static str>> = LazyLock::
     .collect()
 });
 
+/// JS_STANDARD_GLOBALS (js-builtins.ts): the globals a script reaches by name
+/// in the runtimes it commonly runs on. A call or `new` of one in an ES module
+/// that neither declares nor imports the name is the global.
+pub(super) static JS_STANDARD_GLOBALS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
+    [
+        // ECMAScript.
+        "AggregateError", "Array", "ArrayBuffer", "Atomics", "BigInt", "BigInt64Array", "BigUint64Array",
+        "Boolean", "DataView", "Date", "decodeURI", "decodeURIComponent", "encodeURI", "encodeURIComponent",
+        "Error", "escape", "eval", "EvalError", "FinalizationRegistry", "Float32Array", "Float64Array",
+        "Function", "Int8Array", "Int16Array", "Int32Array", "Intl", "isFinite", "isNaN", "Iterator", "JSON",
+        "Map", "Math", "Number", "Object", "parseFloat", "parseInt", "Promise", "Proxy", "RangeError",
+        "ReferenceError", "Reflect", "RegExp", "Set", "SharedArrayBuffer", "String", "Symbol", "SyntaxError",
+        "TypeError", "Uint8Array", "Uint8ClampedArray", "Uint16Array", "Uint32Array", "unescape", "URIError",
+        "WeakMap", "WeakRef", "WeakSet",
+        // The web platform, as browsers, Node, Deno and workers all have it.
+        "AbortController", "AbortSignal", "atob", "Blob", "BroadcastChannel", "btoa",
+        "ByteLengthQueuingStrategy", "clearInterval", "clearTimeout", "CompressionStream",
+        "CountQueuingStrategy", "CustomEvent", "DecompressionStream", "DOMException", "Event", "EventTarget",
+        "fetch", "File", "FormData", "Headers", "MessageChannel", "MessageEvent", "MessagePort",
+        "queueMicrotask", "ReadableStream", "Request", "Response", "setInterval", "setTimeout",
+        "structuredClone", "TextDecoder", "TextDecoderStream", "TextEncoder", "TextEncoderStream",
+        "TransformStream", "URL", "URLSearchParams", "WebAssembly", "WebSocket", "WritableStream",
+        // The browser's.
+        "alert", "cancelAnimationFrame", "ClipboardItem", "confirm", "DOMParser", "FileReader", "getComputedStyle",
+        "Image", "IntersectionObserver", "matchMedia", "MutationObserver", "prompt", "requestAnimationFrame",
+        "requestIdleCallback", "ResizeObserver", "Worker", "XMLHttpRequest", "XMLSerializer",
+    ]
+    .into_iter()
+    .collect()
+});
+
 pub(super) static JS_BUILT_INS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
     [
         "console", "window", "document", "global", "process", "Promise", "Array", "Object",

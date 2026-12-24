@@ -583,11 +583,24 @@ impl TsScopeBlock {
 }
 
 pub(super) struct TsScopeScan {
-    module_file: bool,
+    pub(super) module_file: bool,
     /// A `declare` statement at the file's top level (a Flow library), never a
     /// call `declare(…)`.
     declares: bool,
     pub(super) blocks: Vec<TsScopeBlock>,
+}
+
+impl TsScopeScan {
+    /// Whether `n` is declared in the global scope: at a script's top level or
+    /// directly inside `declare global`, there also as a member of `Window`
+    /// (`interface Window { ClipboardItem: any }`).
+    pub(super) fn declares_global(&self, n: &KNode) -> bool {
+        let mut around = self.blocks.iter().filter(|b| b.contains(n.start_line, n.start_column)).peekable();
+        if around.peek().is_none() {
+            return !self.module_file && !n.qualified_name.trim_start_matches("Window::").contains("::");
+        }
+        around.all(|b| b.name == "global" && b.global)
+    }
 }
 
 // ---- Tokenizer and scope scanners: ports of upstream ambient-modules.ts
