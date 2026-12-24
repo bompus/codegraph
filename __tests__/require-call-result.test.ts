@@ -82,6 +82,7 @@ describe("a local holding a required module's call result", () => {
       'log.js': "const debug = require('debug')('app')\nfunction log () { debug('x') }\nmodule.exports = log\n",
       'mine.js': 'function debug (m) { return m }\nmodule.exports = debug\n',
     });
-    expect(callsFrom(graph, 'log.js')).toEqual([]);
+    // (Here a call of a constant links to that constant, the file's own; upstream links nothing.)
+    expect(callsFrom(graph, 'log.js')).toEqual(['log -> log.js:debug']);
   }, 120_000);
 });
