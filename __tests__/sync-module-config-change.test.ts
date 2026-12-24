@@ -212,6 +212,16 @@ describe('a sync follows a module-config change (#2977)', () => {
     }
   }, 120_000);
 
+  it('a package.json no manifest walk reaches: seven folders deep, or under a dot-folder', async () => {
+    for (const dir of ['a/b/c/d/e/f/g', '.tools/lib']) {
+      const at = (files: Files): Files => Object.fromEntries(Object.entries(files).map(([rel, text]) =>
+        [rel.replace(/^lib\//, `${dir}/`), text.replace('./lib', `./${dir}`)]));
+      const { root, graph, full } = await syncEdit(at({ ...FOLDER, 'lib/package.json': JSON.stringify({ main: 'index.js' }) }), at(MAIN_B));
+      expect(callTargets(graph, 'go'), dir).toEqual([`${dir}/b.js::b`]);
+      expect(stateOf(root, graph), dir).toEqual(full);
+    }
+  }, 120_000);
+
   it("an index from before a folder's main counted, on its first sync", async () => {
     const root = tempRoot();
     write(root, FOLDER);

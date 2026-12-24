@@ -1218,8 +1218,7 @@ export class ReferenceResolver {
   /**
    * The module-config files the index was resolved by, with a digest of each
    * (see `moduleConfigSnapshot`): every tsconfig / jsconfig this resolver read
-   * (`extends` chains included), every go.mod, every package.json the manifest
-   * walk found (an import of its folder loads its `main`), and the root's candidates
+   * (`extends` chains included), every go.mod, and the root's candidates
    * whether present or not, so one that appears is seen too. `previous` is the
    * snapshot the index was stamped with; its files are read again, so a config
    * this process never loaded still counts. `treeMoved` says files came or went
@@ -1227,8 +1226,10 @@ export class ReferenceResolver {
    * file the snapshot holds, and a new top folder of headers can be an include
    * directory, so what is read from the tree's layout is read again. A
    * snapshot from before manifests counted has its members to learn too.
+   * `folderManifests` adds each package.json beside or above an indexed script,
+   * for a caller that acts on one it had not seen.
    */
-  getModuleConfigSnapshot(previous: string | null, treeMoved = false): ModuleConfigSnapshot {
+  getModuleConfigSnapshot(previous: string | null, treeMoved = false, folderManifests = false): ModuleConfigSnapshot {
     const was = parseModuleConfigSnapshot(previous);
     if (treeMoved || !('Cargo.toml' in was)) {
       this.cargoCrates = undefined;
@@ -1237,9 +1238,19 @@ export class ReferenceResolver {
     }
     const files = new Set<string>(this.moduleConfigFiles);
     for (const name of MODULE_CONFIG_ROOT_FILES) files.add(path.join(this.projectRoot, name));
-    for (const rel of this.workspaceDiscovery?.manifests ?? []) if (path.basename(rel) === 'package.json') files.add(path.join(this.projectRoot, rel));
+    if (folderManifests) for (const manifest of this.sourceFolderManifests()) files.add(manifest);
     for (const rel of Object.keys(was)) files.add(path.join(this.projectRoot, rel));
     return moduleConfigSnapshot(this.projectRoot, files, was);
+  }
+
+  /** Every package.json in a folder at or above an indexed script, which an import of the folder can load by its `main`. */
+  private sourceFolderManifests(): string[] {
+    const folders = new Set<string>();
+    for (const file of this.queries.getAllFilePaths()) {
+      if (!/\.(?:[cm]?[jt]sx?|vue|svelte|astro)$/i.test(file)) continue;
+      for (let dir = path.posix.dirname(file); dir !== '.' && !folders.has(dir); dir = path.posix.dirname(dir)) folders.add(dir);
+    }
+    return [...folders].map((dir) => path.join(this.projectRoot, dir, 'package.json')).filter((manifest) => fs.existsSync(manifest));
   }
 
   /** The Cargo workspace's crates, read from disk the first time; every member's manifest joins the snapshot. */
