@@ -80,6 +80,28 @@ export function graceful() { return SETTINGS; }
     expect(text).toContain('settings.ts:33');
   });
 
+  it('is found wherever an object of settings is written', async () => {
+    const g = await index();
+    const files: Record<string, string> = {
+      'en.ts': 'export default {\n  cartEmpty: \'x\',\n  /** doc */\n  cartFull: \'y\',\n} satisfies object;\n',
+      'vite.config.ts': 'export default defineConfig({\n  server: { strictPort: true },\n});\n',
+      'old.js': 'module.exports = {\n  oldSetting: 1,\n};\nwindow.App = { other: 1 };\n',
+      'both.js': 'exports.late = 1;\nmodule.exports = { lateSetting: 1 };\nApp.config = {\n  pathSetting: 1 };\n',
+      'cart.ts': `class Cart { static defaults = { classSetting: 1 }; }\nexport const useCart = defineStore('cart', {\n  storeSetting: '${'x'.repeat(100)}',\n});\n`,
+      'api.js': `const api = { load() {},\n  apiSetting: '${'x'.repeat(100)}' };\nexport default { run() {},\n  runSetting: '${'x'.repeat(100)}' };\n`,
+      'View.vue': '<script>\nexport default { componentSetting: 1 };\n</script>\n',
+      'local.ts': `export function f() { return { localSetting: '${'x'.repeat(100)}' }; }\n`,
+    };
+    for (const [file, text] of Object.entries(files)) fs.writeFileSync(path.join(dir, file), text);
+    await g.sync();
+    const places = Object.fromEntries(['cartEmpty', 'cartFull', 'strictPort', 'oldSetting', 'lateSetting', 'pathSetting', 'classSetting', 'storeSetting', 'apiSetting', 'runSetting', 'componentSetting', 'localSetting']
+      .map((name) => [name, g.searchNodes(name, { listedMembers: true }).filter((r) => r.node.kind === 'field').map((r) => `${r.node.filePath}:${r.node.startLine}`).join()]));
+    expect(places).toEqual({
+      cartEmpty: 'en.ts:2', cartFull: 'en.ts:4', strictPort: 'vite.config.ts:2', oldSetting: 'old.js:2', lateSetting: 'both.js:2', pathSetting: 'both.js:4',
+      classSetting: 'cart.ts:1', storeSetting: 'cart.ts:3', apiSetting: 'api.js:2', runSetting: 'api.js:4', componentSetting: '', localSetting: '',
+    });
+  });
+
   it('follows an edit, and an index made before the lists gets them file by file', async () => {
     (await index()).close();
     const file = path.join(dir, '.codegraph', 'codegraph.db');
