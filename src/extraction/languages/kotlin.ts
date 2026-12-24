@@ -77,7 +77,8 @@ function extractKotlinReturnType(node: SyntaxNode, source: string): string | und
 
 /**
  * A property's CODE children: the named child right after the `=` token, a
- * `property_delegate` (`by lazy { … }`), and an accessor the grammar nested
+ * `property_delegate` (`by lazy { … }`), an explicit backing field (`field =
+ * MutableStateFlow(S())`, Kotlin 2.x), and an accessor the grammar nested
  * under the declaration (`val x: Int get() = compute()` — written on ONE line;
  * an accessor on its own line parses as a SIBLING of the property and is not
  * reachable from here). What stays unwalked is the declaration itself —
@@ -99,7 +100,7 @@ function kotlinPropertyInitializers(node: SyntaxNode): SyntaxNode[] {
     if (afterEq) {
       out.push(c);
       afterEq = false;
-    } else if (c.type === 'property_delegate' || c.type === 'getter' || c.type === 'setter') {
+    } else if (c.type === 'property_delegate' || c.type === 'getter' || c.type === 'setter' || c.type === 'backing_field') {
       out.push(c);
     }
   }
@@ -441,6 +442,7 @@ function normalizeKotlinDollarStrings(source: string): string {
   return chars.join('');
 }
 
+// The grammar reads the rewritten forms itself since #3410; dropping the rewrites is a change of its own.
 export function preParseKotlin(source: string): string {
   return rewriteKotlinCallMemberAssignments(rewriteNewerKotlinSyntax(joinKotlinSplitConstructors(blankKotlinQualifiedReceivers(blankKotlinFunInterface(source)))));
 }
@@ -664,22 +666,18 @@ export const kotlinExtractor: LanguageExtractor = {
   },
   getReceiverType: (node, source) => {
     // Kotlin extension functions: fun Type.method() { }
-    // AST: function_declaration > user_type, ".", simple_identifier
-    // The user_type before the dot is the receiver type.
-    let foundUserType: SyntaxNode | null = null;
-    for (let i = 0; i < node.childCount; i++) {
-      const child = node.child(i);
-      if (!child) continue;
-      if (child.type === 'user_type') {
-        foundUserType = child;
-      } else if (child.type === '.' && foundUserType) {
-        // The user_type before the dot is the receiver type
-        const typeId = foundUserType.namedChildren.find((c: SyntaxNode) => c.type === 'type_identifier');
-        return typeId ? getNodeText(typeId, source) : getNodeText(foundUserType, source);
-      } else if (child.type === 'simple_identifier' || child.type === 'function_value_parameters') {
-        // Past the function name — no receiver
-        break;
+    // AST: function_declaration > receiver_type > user_type, then ".", simple_identifier.
+    // Only a plain user_type receiver counts (a nullable or function-type one
+    // gives none), and a qualified one names its FIRST type_identifier.
+    for (const child of node.namedChildren) {
+      if (child.type === 'receiver_type') {
+        const userType = child.namedChildren.find((c: SyntaxNode) => c.type === 'user_type');
+        if (!userType) return undefined;
+        const typeId = userType.namedChildren.find((c: SyntaxNode) => c.type === 'type_identifier');
+        return getNodeText(typeId ?? userType, source);
       }
+      // Past the function name — no receiver
+      if (child.type === 'simple_identifier' || child.type === 'function_value_parameters') break;
     }
     return undefined;
   },
