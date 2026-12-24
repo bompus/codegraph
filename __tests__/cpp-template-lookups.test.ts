@@ -30,6 +30,8 @@ class Listener {};
 class DBTest { public: class Listener {}; };
 TEST_F(DBTest, Works) { }
 template <class T> class Box { void Go() {} };
+template <class U> struct Near { U u; };
+Near<Listener> near_one;
 void After() { }
 `,
 };
@@ -95,6 +97,9 @@ describe('C++ lookups for the template pass', () => {
     expect(inside('Listener', 'After')).toBe('class Listener');
     expect(inside('T', 'Box')).toBeNull();
     expect(inside('T', 'After')).toBe('class T');
+    // (The declaration before it is a template, whose head ends where its own `>` stands.)
+    expect(inside('Near', 'near_one')).toBe('struct Near');
+    expect(inside('U', 'Near')).toBeNull();
   });
 
   it('gives the method a call reaches, by its arguments, or an inherited one', () => {
