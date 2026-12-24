@@ -45,6 +45,7 @@ import { VueExtractor } from './vue-extractor';
 import { MyBatisExtractor } from './mybatis-extractor';
 import { MarkdownExtractor, type MarkdownExtractorContext } from './markdown-extractor';
 import { CfmlExtractor } from './cfml-extractor';
+import { extractObjcpp } from './objcpp-extractor';
 import { tryKernelExtract, takeDeferredPreParse, tryKernelBindings, tryKernelRustMacroRefs, attachBindingNodeIds } from './kernel';
 import { captureLiterals } from './literal-capture';
 import { commonJsRequireRefs } from './commonjs-requires';
@@ -10310,7 +10311,6 @@ function decodePath(value: string): string {
   }
 }
 
-
 /**
  * Extract nodes and edges from source code.
  *
@@ -10383,11 +10383,14 @@ export function extractFromSource(
     const extractor = new DfmExtractor(filePath, source);
     result = extractor.extract();
   } else {
+    // An Objective-C++ file's C++ is read with the C++ grammar and the rest
+    // with the Objective-C one; null when it has no C++ in it.
+    const objcpp = detectedLanguage === 'objc' && fileExtension === '.mm' ? extractObjcpp(filePath, source) : null;
     // Native-kernel route (docs/design/rust-kernel-migration-plan.md): gated
     // per language, null when not routed/available or on a kernel error —
     // the generic TreeSitterExtractor below, over the kernel's serialized
     // tree, stays the fallback either way.
-    const kernelResult = tryKernelExtract(filePath, source, detectedLanguage);
+    const kernelResult = objcpp ?? tryKernelExtract(filePath, source, detectedLanguage);
     if (kernelResult) {
       result = kernelResult;
     } else {
