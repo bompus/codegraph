@@ -65,6 +65,8 @@ Files by Language:
 
 Empty files and stubs explain most gaps. A language where no file yielded a symbol gets a warning naming its files, because that is also what a parser that isn't working looks like. Formats tracked at file level, such as YAML, never show a count.
 
+When an older version built the index, or the project's frameworks changed since the last full index, `codegraph status` says so. In a terminal it then offers to rebuild the index; with `--json`, `--strict` or output that goes to a file or a pipe it never asks.
+
 `codegraph status --strict` exits with code 1 unless the index is finished, up to date, and every language that should yield symbols did, so packaging and CI can gate on it. A dirty working tree counts as out of date, and one file that can't be parsed doesn't fail it. With `--json` the same counts are in `filesByLanguage`, `parsedFilesByLanguage` and `unparsedLanguages`.
 
 ## Query commands

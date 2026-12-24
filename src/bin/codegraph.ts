@@ -75,6 +75,7 @@ import { unsupportedRuntimeBanner } from './node-version-check';
 import { installFatalHandlers } from './fatal-handler';
 import { requireKernel } from '../extraction/kernel/loader';
 import { installCommandSupervision, watchParent } from './command-supervision';
+import { canAskInTerminal, offerReindex, type ReindexReason } from './reindex-offer';
 import { EXTRACTION_VERSION } from '../extraction/extraction-version';
 import type { CodeGraph } from '../codegraph';
 import { MAX_SOURCE_FILE_SIZE_BYTES } from '../file-limits';
@@ -763,7 +764,15 @@ function applyLocalOnlyGitignore(
   projectPath: string,
 ): void {
   const file = `${path.basename(getCodeGraphDir(projectPath))}/.gitignore`;
-  switch (makeGitignoreLocalOnly(projectPath)) {
+  let result: ReturnType<typeof makeGitignoreLocalOnly>;
+  try {
+    result = makeGitignoreLocalOnly(projectPath);
+  } catch (err) {
+    // The index does not need the file: go on without it.
+    clack.log.warn(`Left ${file} as it is because it could not be written: ${err instanceof Error ? err.message : String(err)}`);
+    return;
+  }
+  switch (result) {
     case 'written':
       clack.log.success(`${file} now ignores itself, so nothing of CodeGraph's shows in git.`);
       break;
@@ -1603,7 +1612,9 @@ program
       const missingSymbols = describeFilesMissingSymbols(health);
       for (const line of missingSymbols) warn(line);
       if (totalChanges === 0 && missingSymbols.length === 0) {
-        success('Index is up to date');
+        // (No "up to date" above a warning that it isn't: sync tells the two apart the same way.)
+        if (reindexRecommended || frameworkChanges) info('No files changed since the last sync');
+        else success('Index is up to date');
       }
       // Up to date and still not whole: files left out for their size.
       const oversize = describeOversizeFiles(health.oversize);
@@ -1612,23 +1623,35 @@ program
 
       // Re-index hint: the index was built by an older engine than the one now
       // running, so a rebuild would add data a migration can't backfill.
+      const reasons: ReindexReason[] = [];
       if (reindexRecommended) {
         const builtWith = buildInfo.version ? `v${buildInfo.version.replace(/^v/, '')}` : 'an earlier version';
-        warn(`Index was built by ${builtWith}; re-index to pick up this engine's improvements.`);
-        info('Run "codegraph index" for a full rebuild');
-        console.log();
+        reasons.push({
+          warning: `Index was built by ${builtWith}; re-index to pick up this engine's improvements.`,
+          hint: 'Run "codegraph index" for a full rebuild',
+        });
       }
       if (frameworkChanges) {
         const changed = [
           ...(frameworkChanges.added.length > 0 ? [`added ${frameworkChanges.added.join(', ')}`] : []),
           ...(frameworkChanges.removed.length > 0 ? [`removed ${frameworkChanges.removed.join(', ')}`] : []),
         ].join('; ');
-        warn(`Frameworks changed since the last full index (${changed}); files indexed before then were read without the change.`);
-        info('Run "codegraph index" to re-index every file with them');
-        console.log();
+        reasons.push({
+          warning: `Frameworks changed since the last full index (${changed}); files indexed before then were read without the change.`,
+          hint: 'Run "codegraph index" to re-index every file with them',
+        });
       }
 
+      // Closed before a rebuild replaces the file: on Windows an open one stays.
       cg.destroy();
+
+      // Not offered where `codegraph index` would refuse.
+      const canAsk = canAskInTerminal(options) && !rebuildInProgress && !unsafeIndexRootReason(projectPath);
+      const wanted = await offerReindex(reasons, stats.fileCount, { warn, info, gap: () => console.log() }, canAsk ? async (message) => {
+        const clack = await importESM('@clack/prompts');
+        return (await clack.confirm({ message, initialValue: true })) === true;
+      } : null);
+      if (wanted) await program.parseAsync(['index', projectPath], { from: 'user' });
     } catch (err) {
       error(`Failed to get status: ${err instanceof Error ? err.message : String(err)}`);
       process.exit(1);
