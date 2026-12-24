@@ -140,4 +140,14 @@ describe('a controller whose base class is in another file', () => {
     });
     expect(names()).toEqual(['GET /Admin/A', 'GET /Shop/B']);
   });
+
+  it.each([['A.Part.cs', 'Z.Part.cs'], ['Z.Part.cs', 'A.Part.cs']])("reads all of a partial base before that base's own (%s has the template, %s the area)", async (template, area) => {
+    await index({
+      'AreaBase.cs': '[Area("BaseArea")]\npublic class AreaBase : ControllerBase { }\n',
+      [template]: '[Route("[area]/[controller]")]\npublic partial class ApiBase : AreaBase { }\n',
+      [area]: '[Area("OwnArea")]\npublic partial class ApiBase { }\n',
+      'CController.cs': 'public class CController : ApiBase { [HttpGet] public IActionResult Get() => Ok(); }\n',
+    });
+    expect(names()).toEqual(['GET /OwnArea/C']);
+  });
 });

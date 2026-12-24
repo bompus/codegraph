@@ -374,14 +374,15 @@ interface InheritedDeclaration extends InheritedBase {
 function inheritedBase(name: string, declarations: (name: string) => InheritedDeclaration[]): InheritedBase {
   const found: InheritedBase = { template: null, area: null };
   const seen = new Set([name]);
-  const ahead = [...declarations(name)].reverse();
-  while (ahead.length > 0 && (found.template === null || found.area === null)) {
-    const { template, area, next } = ahead.pop()!;
+  // Level by level: every half of a partial class before the bases they name.
+  const ahead = [...declarations(name)];
+  for (let i = 0; i < ahead.length && (found.template === null || found.area === null); i++) {
+    const { template, area, next } = ahead[i]!;
     found.template ??= template;
     found.area ??= area;
     if (next === null || seen.has(next)) continue;
     seen.add(next);
-    ahead.push(...[...declarations(next)].reverse());
+    ahead.push(...declarations(next));
   }
   return found;
 }
