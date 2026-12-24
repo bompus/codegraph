@@ -269,6 +269,9 @@ impl KernelResolver {
         } else {
             None
         };
+        // (A lambda's untyped parameter says nothing itself: a function's of
+        // the same name nearby is the best there is.)
+        let hidden = if site.language == "kotlin" && !self.kotlin_lambda_binds(&scan_receiver, site)? { self.kotlin_hidden_spans(site)? } else { Vec::new() };
         // Every pattern needs the receiver literal in the line, so only the
         // lines containing it are scanned (highest first, as before).
         let scanned = probe!(site, "il:scan", {
@@ -325,6 +328,9 @@ impl KernelResolver {
                 for &i in candidates[..upto].iter().rev() {
                     if (i as usize) < start_idx {
                         break;
+                    }
+                    if hidden.iter().any(|(from, to)| (*from..=*to).contains(&(i64::from(i) + 1))) {
+                        continue;
                     }
                     let line = &lines[i as usize];
                     if let Some(t) = self.infer_match_line(line, &scan_receiver, pats, preserve, &site.language)? {
