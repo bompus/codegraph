@@ -11,8 +11,8 @@ use tree_sitter::Node;
 const MAX_DEPTH: usize = 32;
 /// How much of a member's value its signature shows, in UTF-16 units.
 const VALUE_CHARS: usize = 60;
-/// How much of a literal its owner's signature shows (init_signature).
-const SIGNATURE_CHARS: usize = 100;
+/// How much of a literal a declaration's signature shows (init_signature).
+pub(super) const SIGNATURE_CHARS: usize = 100;
 
 /// A member that holds the literal being walked. It has a node, and stands on
 /// the scope stack, once it or something under it is documented.
@@ -22,13 +22,18 @@ struct Holder<'t> {
     made: bool,
 }
 
-/// The object literal `value` is, through `as const`, `satisfies T` and parentheses.
-fn object_literal_of(value: Option<Node>) -> Option<Node> {
-    let mut node = value?;
+/// What `value` is, through `as const`, `satisfies T` and parentheses.
+fn unwrapped(value: Node) -> Option<Node> {
+    let mut node = value;
     while matches!(node.kind(), "as_expression" | "satisfies_expression" | "parenthesized_expression") {
         node = crate::walker::named_kids(node).into_iter().find(|child| child.kind() != "comment")?;
     }
-    matches!(node.kind(), "object" | "object_expression").then_some(node)
+    Some(node)
+}
+
+/// The object literal `value` is, the same wrappers taken off.
+fn object_literal_of(value: Option<Node>) -> Option<Node> {
+    unwrapped(value?).filter(|node| matches!(node.kind(), "object" | "object_expression"))
 }
 
 /// A key that reads as a name: `timeoutMs`, `'timeout_ms'`; not `'en-US'` or `42`.
@@ -39,7 +44,7 @@ fn is_name(name: &str) -> bool {
 
 /// An owner's members by name, as src/search/object-member-names.ts describes.
 #[derive(Default)]
-struct MemberList {
+pub(super) struct MemberList {
     names: String,
     lines: String,
     /// The line of the last member listed.
@@ -61,7 +66,7 @@ impl MemberList {
         let (start, end) = (member.start_position().row, member.end_position().row);
         let gap = if self.lines.is_empty() { "" } else { " " };
         let more = if end > start { format!("+{}", end - start) } else { String::new() };
-        self.lines.push_str(&format!("{gap}{}{more}", start + 1 - self.line));
+        self.lines.push_str(&format!("{gap}{}{more}", (start + 1) as i64 - self.line as i64));
         self.line = start + 1;
     }
 }
@@ -83,20 +88,47 @@ impl<'t> Walker<'t> {
         marks.get(marks.partition_point(|&mark| mark < node.start_byte())).is_some_and(|&mark| mark < node.end_byte())
     }
 
-    /// The members of the literal a module-scope owner is initialized with: a
-    /// field for each documented one, and a list of all when the literal is
-    /// longer than the owner's signature shows. Nodes and names only: calls in
-    /// a member's value are extracted where they always were.
-    pub(super) fn extract_object_data_members(&mut self, value: Option<Node<'t>>, row: u32, kind: &'static str, name: &str) {
-        let Some(literal) = object_literal_of(value).filter(|_| self.owns_objects) else { return };
-        let mut list = (util::utf16_len(self.text(literal)) > SIGNATURE_CHARS).then(MemberList::default);
-        if list.is_none() && !self.may_hold_comment(literal) {
-            return;
+    /// The members of the literal a module-scope owner is initialized with, or
+    /// of those handed directly to the call it is (`defineStore('cart', {…})`):
+    /// a field for each documented one, and a list of all when the value is
+    /// longer than the `shown` characters of it the owner's signature shows.
+    /// Nodes and names only: calls in a member's value are extracted where they
+    /// always were. Row 0 is the file, which keeps one list for all its values.
+    pub(super) fn extract_object_data_members(&mut self, value: Option<Node<'t>>, row: u32, kind: &'static str, name: &str, shown: usize) {
+        let Some(value) = value.filter(|_| self.owns_objects) else { return };
+        let literals: Vec<Node<'t>> = match unwrapped(value).and_then(|v| v.child_by_field_name("arguments")) {
+            Some(arguments) => crate::walker::named_kids(arguments).filter_map(|a| object_literal_of(Some(a))).collect(),
+            None => object_literal_of(Some(value)).into_iter().collect(),
+        };
+        let listed = !literals.is_empty() && util::utf16_len(self.text(value)) > shown;
+        let mut list = listed.then(|| if row == 0 { std::mem::take(&mut self.file_members) } else { MemberList::default() });
+        if row > 0 {
+            self.stack.push(Scope { row, kind, name: name.to_string() });
         }
-        self.stack.push(Scope { row, kind, name: name.to_string() });
-        self.walk_data_members(literal, &mut Vec::new(), &mut list);
-        self.stack.pop();
-        if let Some(list) = list.filter(|list| !list.names.is_empty()) {
+        for literal in literals {
+            if listed || self.may_hold_comment(literal) {
+                self.walk_data_members(literal, &mut Vec::new(), &mut list);
+            }
+        }
+        if row > 0 {
+            self.stack.pop();
+            self.keep_member_list(row, list.unwrap_or_default());
+        } else if let Some(list) = list {
+            self.file_members = list;
+        }
+    }
+
+    /// The members of a value no declaration holds (`export default {…}`,
+    /// `module.exports = defineConfig({…})`), which the file lists. A single-file
+    /// component's default export is the component.
+    pub(super) fn extract_module_value_members(&mut self, value: Option<Node<'t>>) {
+        if !self.is_component_file() {
+            self.extract_object_data_members(value, 0, "file", "", 0);
+        }
+    }
+
+    pub(super) fn keep_member_list(&mut self, row: u32, list: MemberList) {
+        if !list.names.is_empty() {
             // Neither string holds anything JSON escapes.
             let extra = self.arena.put(&format!(r#"{{"objectMembers":{{"names":"{}","lines":"{}"}}}}"#, list.names, list.lines));
             self.tables.set_node_extra_json(row, extra);
