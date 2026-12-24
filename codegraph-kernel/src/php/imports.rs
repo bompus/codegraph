@@ -1,6 +1,7 @@
 //! PHP `use` and `include`/`require`: import refs and the names they bind.
 
 use crate::walker::named_kids;
+use crate::textutil::strip_js_ws;
 use super::*;
 
 impl<'t> Walker<'t> {
@@ -37,8 +38,8 @@ impl<'t> Walker<'t> {
         Some(arg.named_child(0).map_or("", |c| self.text(c)))
     }
 
-    /// `__DIR__ . '/inc/' . 'a.php'`, with `DIRECTORY_SEPARATOR` read as `/`,
-    /// written relative to the including file: `./inc/a.php`. The appended text
+    /// `__DIR__ . '/inc/' . 'a.php'` or `dirname(__FILE__, 2) . '/a.php'`, with
+    /// `DIRECTORY_SEPARATOR` read as `/`, written relative to the including file: `./inc/a.php`. The appended text
     /// must start with `/`, or the two run together, and name a file.
     fn directory_include_path(&self, expr: Node<'t>) -> Option<String> {
         // `a . b . c` nests to the left.
@@ -51,7 +52,7 @@ impl<'t> Walker<'t> {
             parts.push(head.child_by_field_name("right")?);
             head = head.child_by_field_name("left")?;
         }
-        let up = own_directory(self.text(head))?;
+        let up = self.own_directory(head)?;
         let mut path = String::new();
         for part in parts.into_iter().rev() {
             match self.literal_text(part) {
@@ -66,6 +67,43 @@ impl<'t> Walker<'t> {
         // PHP reads `//` as `/`.
         let path = path.split('/').filter(|s| !s.is_empty()).collect::<Vec<_>>().join("/");
         Some(if up == 0 { format!("./{path}") } else { format!("{}{path}", "../".repeat(up)) })
+    }
+
+    /// How many directories above the including file's own `head` names.
+    fn own_directory(&self, head: Node<'t>) -> Option<usize> {
+        let text = strip_js_ws(self.text(head));
+        let dir = own_directory_re().captures(&text)?;
+        let Some(from) = dir.get(2) else { return Some(0) };
+        if dir[1].is_empty() && *self.dirname_shadowed.get_or_init(|| self.shadows_dirname(head)) {
+            return None;
+        }
+        let levels = dir.get(3).map_or(Some(1), |n| n.as_str().parse::<usize>().ok())?;
+        let up = levels - 1 + from.as_str().eq_ignore_ascii_case("__DIR__") as usize;
+        (up < 16).then_some(up)
+    }
+
+    /// Whether an unqualified `dirname(…)` in the file reaches a function other
+    /// than PHP's: one a `use function` imports, or one declared in a namespace
+    /// (in none, that would redeclare the built-in, which PHP refuses).
+    fn shadows_dirname(&self, node: Node<'t>) -> bool {
+        let mut root = node;
+        while let Some(parent) = root.parent() {
+            root = parent;
+        }
+        let (mut namespaced, mut declared) = (false, false);
+        let mut pending = vec![root];
+        while let Some(node) = pending.pop() {
+            match node.kind() {
+                "namespace_use_declaration" if use_shadows_dirname(self.text(node)) => return true,
+                "namespace_definition" => namespaced = true,
+                "function_definition" => {
+                    declared |= node.child_by_field_name("name").is_some_and(|n| self.text(n).eq_ignore_ascii_case("dirname"));
+                }
+                _ => {}
+            }
+            pending.extend(named_kids(node));
+        }
+        namespaced && declared
     }
 
     pub(super) fn extract_import(&mut self, node: Node<'t>) {
@@ -182,7 +220,39 @@ impl<'t> Walker<'t> {
     }
 }
 
-/// How many directories above the including file's own `head` names.
-fn own_directory(head: &str) -> Option<usize> {
-    head.eq_ignore_ascii_case("__DIR__").then_some(0)
+/// The including file's directory, or one above it: `__DIR__`, `dirname(__FILE__)`,
+/// `\dirname(__DIR__)`, `dirname(__FILE__, 2)`. The levels are a plain decimal of
+/// at least 1 (`010` is octal in PHP), and a trailing comma is allowed.
+fn own_directory_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?i)^(?:__DIR__|(\\?)dirname\((__FILE__|__DIR__)(?:,([1-9][0-9]*))?,?\))$").unwrap())
+}
+
+/// Whether the `use` declaration `text` binds the name `dirname` to a function
+/// other than the global one: `use function A\b, Foo\dirname;`, `use Foo\{B,
+/// function dirname};`, `use function Foo\x as dirname;`.
+fn use_shadows_dirname(text: &str) -> bool {
+    static RES: OnceLock<[Regex; 3]> = OnceLock::new();
+    let [declaration, group, alias] = RES.get_or_init(|| {
+        [r"(?is)^use\s+(function\s)?(.*?);?$", r"(?s)^([\w\\\s]*)\{(.*)\}$", r"(?i)\s+as\s+"].map(|re| Regex::new(re).unwrap())
+    });
+    let Some(parts) = declaration.captures(text.trim()) else { return false };
+    let names = parts[2].trim();
+    let (prefix, list) = match group.captures(names) {
+        Some(g) => (g.get(1).unwrap().as_str(), g.get(2).unwrap().as_str()),
+        None => ("", names),
+    };
+    list.split(',').any(|clause| {
+        let clause = clause.trim();
+        // In a mixed group, `function` marks each function on its own.
+        let marked = clause.get(..8).is_some_and(|w| w.eq_ignore_ascii_case("function")) && clause[8..].starts_with(char::is_whitespace);
+        if parts.get(1).is_none() && !marked {
+            return false;
+        }
+        let mut sides = alias.splitn(if marked { clause[8..].trim() } else { clause }, 2);
+        let path = strip_js_ws(&format!("{prefix}{}", sides.next().unwrap_or("")));
+        let path = path.trim_start_matches('\\');
+        let local = sides.next().unwrap_or_else(|| path.rsplit('\\').next().unwrap_or(path));
+        local.trim().eq_ignore_ascii_case("dirname") && !path.eq_ignore_ascii_case("dirname")
+    })
 }
