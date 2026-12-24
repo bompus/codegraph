@@ -6,7 +6,8 @@
  * "parse produced no symbols (tree has errors)":
  *
  *   extern CComPtr<IDiaDataSource> g_pDiaDataSource;        // template type
- *   bool apply_name(ea_t ea, const qstring &name);          // reference to const
+ *   HRESULT GetPath(bstr_t& path, ULONGLONG& version);      // references
+ *   qstring describe(IDiaSymbol* type, int depth = 0);      // default argument
  *
  * A `.h` that uses any of them is now C++. Each is held to a declaration's
  * shape, so the C that shares their characters — a comparison, a bitwise `&`,
@@ -20,7 +21,7 @@ import CodeGraph from '../src/index';
 import { extractFromSource } from '../src/extraction';
 import { detectLanguage, findCppDeclarationSyntax, initGrammars, loadGrammarsForLanguages } from '../src/extraction/grammars';
 
-// Two of the issue's headers.
+// The issue's three headers.
 const PDB_DIA_SESSION = [
   '#pragma once',
   '',
@@ -30,6 +31,12 @@ const PDB_DIA_SESSION = [
   '',
   'bool init_dia_session();',
   'qstring get_dia_type_declaration(IDiaSymbol* type, int depth = 0);',
+  '',
+].join('\n');
+const PROGRAM = [
+  '#pragma once',
+  '',
+  'HRESULT GetMaxVersionVsInstallationPath(bstr_t& bstrVsInstallationPath, ULONGLONG& ullVersion, qvector<qstring>* installation_paths = nullptr);',
   '',
 ].join('\n');
 const OLD_PDB = [
@@ -48,12 +55,15 @@ beforeAll(async () => {
 
 describe('detecting a declaration-only C++ .h (#3397)', () => {
   it('reads the issue headers as C++, with LF or CRLF line endings', () => {
-    for (const [name, source] of [['PdbDiaSession.h', PDB_DIA_SESSION], ['oldpdb.h', OLD_PDB]]) {
+    for (const [name, source] of [['PdbDiaSession.h', PDB_DIA_SESSION], ['Program.h', PROGRAM], ['oldpdb.h', OLD_PDB]]) {
       expect(detectLanguage(name, source), name).toBe('cpp');
       expect(detectLanguage(name, crlf(source)), `${name} (CRLF)`).toBe('cpp');
     }
     // What decides each one.
     expect(findCppDeclarationSyntax(PDB_DIA_SESSION)).toBe('extern CComPtr<IDiaDataSource> g_pDiaDataSource;');
+    expect(findCppDeclarationSyntax(PROGRAM)).toBe(
+      'HRESULT GetMaxVersionVsInstallationPath(bstr_t& bstrVsInstallationPath, ULONGLONG& ullVersion, qvector<qstring>* installation_paths = nullptr)'
+    );
     expect(findCppDeclarationSyntax(OLD_PDB)).toBe('const qstring &');
   });
 
@@ -61,8 +71,25 @@ describe('detecting a declaration-only C++ .h (#3397)', () => {
     // A template-instantiated type in a declaration.
     expect(detectLanguage('a.h', 'extern CComPtr<IDiaDataSource> g_pDiaDataSource;\n')).toBe('cpp');
     expect(detectLanguage('b.h', 'typedef std::map<std::string, int> name_map;\n')).toBe('cpp');
-    // A reference to const.
+    expect(detectLanguage('c.h', 'void collect(qvector<qstring>* paths);\n')).toBe('cpp');
+    // A reference parameter, spaced either way, or a reference to const.
+    expect(detectLanguage('d.h', 'HRESULT GetPath(bstr_t& path);\n')).toBe('cpp');
+    expect(detectLanguage('e.h', 'bool ReadAt(IInStream *stream, UInt64 &pos);\n')).toBe('cpp');
     expect(detectLanguage('f.h', 'bool apply_name(ea_t ea, const qstring &name);\n')).toBe('cpp');
+    // A default argument.
+    expect(detectLanguage('g.h', 'qstring describe(IDiaSymbol* type, int depth = 0);\n')).toBe('cpp');
+    expect(detectLanguage('h.h', 'void PatchClear(const char* module = nullptr);\n')).toBe('cpp');
+    // In an inline definition, behind a multi-line comment and a string.
+    expect(
+      detectLanguage(
+        'i.h',
+        '/* Reads a whole file.\n   Returns "" on failure. */\nstatic qstring read_all(const char* name, size_t& size, const char* mode = "rb")\n{\n  return qstring();\n}\n'
+      )
+    ).toBe('cpp');
+    // Past the first 8 KB, behind a long C-compatible preamble.
+    const preamble = '#ifndef BIG_H\n#define BIG_H\n' + 'int value_0(int x);\n'.repeat(500);
+    expect(preamble.length).toBeGreaterThan(8192);
+    expect(detectLanguage('big.h', `${preamble}bool ReadAt(UInt64 &pos);\n#endif\n`)).toBe('cpp');
   });
 
   it('keeps C headers C', () => {
@@ -113,8 +140,22 @@ describe('extracting a declaration-only C++ .h (#3397)', () => {
     expect(result.errors.filter((e) => e.code === 'parse_error')).toEqual([]);
     // Prototypes alone add no symbols in either grammar — as in a `.hpp` —
     // but the headers no longer parse with errors or warn.
+    expect(parseWarnings('src/Program.h', PROGRAM)).toEqual([]);
     expect(parseWarnings('src/oldpdb.h', OLD_PDB)).toEqual([]);
     expect(extractFromSource('src/oldpdb.h', OLD_PDB).nodes.find((n) => n.kind === 'file')?.language).toBe('cpp');
+  });
+
+  it('keeps an inline function the C grammar lost', () => {
+    const source = [
+      'static qstring GetFileContext(const char* pszFileName, size_t& nFileSize, const char* pszMode = "rb")',
+      '{',
+      '  FILE* f = qfopen(pszFileName, pszMode);',
+      '  return qstring(f, nFileSize);',
+      '}',
+      '',
+    ].join('\n');
+    const result = extractFromSource('src/misc.h', source);
+    expect(result.nodes.filter((n) => n.kind !== 'file').map((n) => `${n.kind} ${n.name}`)).toEqual(['function GetFileContext']);
   });
 });
 
@@ -133,6 +174,7 @@ describe('indexing a declaration-only C++ .h (#3397)', () => {
     root = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-cpp-decl-headers-'));
     const files: Record<string, string> = {
       'PdbDiaSession.h': PDB_DIA_SESSION,
+      'Program.h': PROGRAM,
       'oldpdb.h': OLD_PDB,
       'plain_c.h': '#include <stdio.h>\nint add(int a, int b);\nextern int counter;\n',
     };
@@ -143,6 +185,7 @@ describe('indexing a declaration-only C++ .h (#3397)', () => {
 
     const fileLanguage = (rel: string) => cg!.getNodesInFile(rel).find((n) => n.kind === 'file')?.language;
     expect(fileLanguage('PdbDiaSession.h')).toBe('cpp');
+    expect(fileLanguage('Program.h')).toBe('cpp');
     expect(fileLanguage('oldpdb.h')).toBe('cpp');
     expect(fileLanguage('plain_c.h')).toBe('c');
     const externs = cg.getNodesInFile('PdbDiaSession.h').filter((n) => n.kind === 'variable').map((n) => n.name).sort();
