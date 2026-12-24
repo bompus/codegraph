@@ -1167,6 +1167,12 @@ impl KernelResolver {
             candidates.retain(|n| n.file_path == r.file_path);
         }
 
+        // A name a function takes from a project module (`import('./m').then(({ x
+        // }) => x())`) is that module's export or nothing.
+        if !candidates.is_empty() && self.is_missing_scoped_import(r)? {
+            return Ok(None);
+        }
+
         // A name bound to a bare external import can land only on a same-file
         // definition (#1709).
         if candidates.iter().any(|n| n.file_path != r.file_path)
@@ -2049,7 +2055,7 @@ impl KernelResolver {
                 self.is_shadowed_import_name(r)?
             } else {
                 self.is_bare_js_call(r)? && self.is_param_shadowed(r)?
-            };
+            } || self.is_missing_scoped_import(r)?;
             // Fuzzy settles a name one definition carries. A class that shares
             // its exact name with an interface or type alias in another file
             // is not that: a `Locator` type imported from vitest's public API
