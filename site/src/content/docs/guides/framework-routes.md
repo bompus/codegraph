@@ -12,7 +12,7 @@ CodeGraph detects web-framework routing files and emits `route` nodes linked by 
 | **FastAPI** | `@app.get(...)`, `@router.post(...)`, all standard methods |
 | **Express** | `app.get(...)`, `router.post(...)` with middleware chains, on any name the file binds to `express()` or `Router()` or types as one; inline arrow and function-expression handlers, including wrapper calls |
 | **Hono** | Imported `Hono` instances, method/path arrays, `basePath()` and same-file `.route()` mounts |
-| **Elysia** | Imported `Elysia` instances, method calls, `.route()`, literal constructor prefixes and `.group()` callbacks |
+| **Elysia** | `new Elysia({ prefix })` chains of `.get(...)`, `.post(...)`, `.route('TRACE', ...)` and `.ws(...)`, `.group()` and `.guard()` callbacks, functional plugins, and `.use(plugin)` prefixes composed across files; a route under a prefix that is not a literal is left out |
 | **Fastify** | Imported factories, shorthand methods, `.route({ method, url, handler })`, inline `.register()` callbacks with literal prefixes; default-exported plugin files, mounted at their `@fastify/autoload` directory prefix |
 | **Hyper-Express** | Imported `Server` / `Router`, method calls, `.route(path)` chains and same-file `.use()` mounts |
 | **Koa router** | `@koa/router` / `koa-router` instances, named routes, literal prefixes and same-file `.use(path, child.routes())` mounts |

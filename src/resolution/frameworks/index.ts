@@ -11,6 +11,7 @@ import { codeigniterResolver } from './codeigniter';
 import { drupalResolver } from './drupal';
 import { laravelResolver } from './laravel';
 import { expressResolver } from './express';
+import { elysiaResolver } from './elysia';
 import { httpRoutingResolver } from './http-routing';
 import { nestjsResolver } from './nestjs';
 import { reactResolver } from './react';
@@ -57,6 +58,8 @@ const FRAMEWORK_RESOLVERS: FrameworkResolver[] = [
   codeigniterResolver,
   // JavaScript/TypeScript
   expressResolver,
+  // Elysia (Bun) — chained `.get('/x', …)` on `new Elysia({ prefix })`, `.group()`, `.use(plugin)` → route nodes
+  elysiaResolver,
   httpRoutingResolver,
   nestjsResolver,
   reactResolver,
@@ -246,6 +249,7 @@ export { codeigniterResolver } from './codeigniter';
 export { drupalResolver } from './drupal';
 export { laravelResolver, FACADE_MAPPINGS } from './laravel';
 export { expressResolver } from './express';
+export { elysiaResolver } from './elysia';
 export { httpRoutingResolver } from './http-routing';
 export { nestjsResolver } from './nestjs';
 export { reactResolver } from './react';
