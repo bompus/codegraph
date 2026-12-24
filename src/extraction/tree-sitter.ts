@@ -9647,10 +9647,10 @@ export class TreeSitterExtractor {
    *    implemented; an implemented one for a second body.
    *  - for a header that leaves out its parameters, the routine that is not
    *    overloaded.
-   *  - else the one not yet implemented that its parameters fit best, with at
-   *    least half their types alike: gnugettext implements an overload
-   *    declared with `Number: Longint` as `Number: Integer`. A second body
-   *    needs all of them alike.
+   *  - else the one its parameters fit best, with at least half their types
+   *    alike: gnugettext implements an overload declared with
+   *    `Number: Longint` as `Number: Integer`. A second body needs all of
+   *    them alike, and a better fit than one not yet implemented.
    */
   private pascalDeclarationOf(candidates: PascalRoutineCandidate[], header: SyntaxNode): PascalRoutineCandidate | undefined {
     if (candidates.length === 0) return undefined;
@@ -9675,9 +9675,9 @@ export class TreeSitterExtractor {
     let best: PascalRoutineCandidate | undefined;
     let bestScore = -1;
     let tied = false;
-    // One not yet implemented first; a second {$IFDEF} body only where every type is alike.
+    // One not yet implemented wins a tie; a second {$IFDEF} body needs every type alike.
     for (const c of [...open, ...candidates.filter((c) => c.implemented)]) {
-      if (c.params.length !== params.length || (c.implemented && best && !best.implemented)) continue;
+      if (c.params.length !== params.length) continue;
       let types = 0;
       let modifiers = 0;
       for (let i = 0; i < params.length; i++) {
@@ -9690,7 +9690,7 @@ export class TreeSitterExtractor {
         best = c;
         bestScore = score;
         tied = false;
-      } else if (score === bestScore && (c.signature !== best!.signature || c.result !== best!.result)) {
+      } else if (score === bestScore && c.implemented === best!.implemented && (c.signature !== best!.signature || c.result !== best!.result)) {
         tied = true;
       }
     }

@@ -360,6 +360,40 @@ end.`;
     expect(from).toBe(all[1]!.id);
   });
 
+  it('gives a second {$IFDEF} body to the implemented overload before one not implemented that fits it less', () => {
+    const source = `unit Demo;
+interface
+type
+  TValue = record
+    class operator Implicit(const A: TValue): Longint;
+    class operator Implicit(const A: TValue): Boolean;
+  end;
+implementation
+{$IFDEF ASM}
+class operator TValue.Implicit(const A: TValue): Integer;
+begin
+  Result := Fast(A);
+end;
+{$ELSE}
+class operator TValue.Implicit(const A: TValue): Integer;
+begin
+  Result := Slow(A);
+end;
+{$ENDIF}
+class operator TValue.Implicit(const A: TValue): Boolean;
+begin
+  Result := ToBool(A);
+end;
+end.`;
+    const operators = routines(source).filter((n) => n.name === 'Implicit');
+    expect(operators).toHaveLength(2);
+    const [int, bool] = operators.map((n) => body(source, n));
+    expect(int).toContain('Fast(A)');
+    expect(int).toContain('Slow(A)');
+    expect(bool).toContain('ToBool(A)');
+    expect(bool).not.toContain('Slow(A)');
+  });
+
   it('does not give an implemented overload the body of a private one with half its types', () => {
     const source = `unit Demo;
 interface
