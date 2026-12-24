@@ -162,9 +162,16 @@ describe('a name taken from a dynamic import in then()', () => {
       'lib/a.ts': 'export function encode() { return 1; }\nexport function rest() { return 2; }\nexport function known() { return 3; }\nexport const inner = {};\n',
       'await.ts': "export async function run() {\n  const { inner: { encode }, known, ...rest } = await import('./lib/a');\n  known();\n  return encode(rest());\n}\n",
       'top.mjs': "const { inner: { encode }, known, ...rest } = await import('./lib/a');\nexport function run() { known(); return encode(rest()); }\n",
+      'imported.ts':
+        "import { encode, rest } from './lib/a';\nexport async function run() {\n  const { inner: { encode }, ...rest } = await import('./lib/a');\n  return encode(rest());\n}\n" +
+        'export function outside() { return encode(rest()); }\n',
+      'declared.js': "function encode() { return 9; }\nfunction run() {\n  const { inner: { encode } } = require('./lib/a');\n  return encode();\n}\nmodule.exports = run;\n",
       'require.js': "function run() {\n  const { inner: { encode }, known, ...rest } = require('./lib/a');\n  known();\n  return encode(rest());\n}\nmodule.exports = run;\n",
     });
     for (const file of ['await.ts', 'top.mjs', 'require.js']) expect(linksFrom(graph, file), file).toEqual(['run -calls-> lib/a.ts:known']);
+    // They hide the file's own import or function of the name, where they hold and not outside.
+    expect(linksFrom(graph, 'imported.ts')).toEqual(['outside -calls-> lib/a.ts:encode', 'outside -calls-> lib/a.ts:rest']);
+    expect(linksFrom(graph, 'declared.js')).toEqual([]);
   }, 120_000);
 
   it('is nothing without the export, whatever else has the name', async () => {
