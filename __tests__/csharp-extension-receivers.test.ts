@@ -197,3 +197,71 @@ describe('C# extension methods copied into several projects (#2906)', () => {
     expect(callsIn('B/B.Web/Program.cs', 'Main')).toEqual(['B/B.ServiceDefaults/Extensions.cs::AddServiceDefaults']);
   });
 });
+
+/** One extension per way its namespace can be in reach, or not, of a caller that has no `using` for it. */
+const project = (items = '') => `<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup>${items}</Project>\n`;
+const extension = (namespace: string, name: string) =>
+  `namespace ${namespace};\npublic static class ${name}Extensions\n{\n    public static void ${name}(this Core.Mailer mailer) { }\n}\n`;
+const REACH: Record<string, string> = {
+  'Web/Web.csproj': project('<ItemGroup><Using Include="Lib.FromProject" /></ItemGroup>'),
+  'Web/GlobalUsings.cs': 'global using Lib.FromGlobal;\n',
+  'Web/Web.cs': `namespace Web;
+public class Page
+{
+    public void Global(Core.Mailer mailer) { mailer.ByGlobal(); }
+    public void Project(Core.Mailer mailer) { mailer.ByProject(); }
+}
+`,
+  'Lib/Lib.csproj': project(),
+  'Lib/Mailer.cs': 'namespace Core;\npublic class Mailer { }\n',
+  'Lib/ByGlobal.cs': extension('Lib.FromGlobal', 'ByGlobal'),
+  'Lib/ByProject.cs': extension('Lib.FromProject', 'ByProject'),
+  'Lib/Dotted.cs': extension('Outer.Inner', 'Dotted'),
+  'Lib/Around.cs': extension('Outer', 'Around'),
+  'Lib/Unrelated.cs': extension('Inner', 'Unrelated'),
+  'Lib/Nested.cs': `namespace Outer
+{
+    namespace Inner
+    {
+        public class Caller
+        {
+            public void Dotted(Core.Mailer mailer) { mailer.Dotted(); }
+            public void Around(Core.Mailer mailer) { mailer.Around(); }
+            public void Unrelated(Core.Mailer mailer) { mailer.Unrelated(); }
+            public void Global(Core.Mailer mailer) { mailer.ByGlobal(); }
+        }
+    }
+}
+`,
+};
+
+describe('a C# extension method is in reach of a call', () => {
+  let root = '';
+  let cg: CodeGraph | undefined;
+
+  beforeAll(async () => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-cs-ext-reach-'));
+    for (const [rel, content] of Object.entries(REACH)) {
+      fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+      fs.writeFileSync(path.join(root, rel), content);
+    }
+    cg = await CodeGraph.init(root, { index: true });
+  }, 60_000);
+
+  afterAll(() => {
+    cg?.close();
+    if (root) fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it.each([
+    ['through a global using in another file', 'Web/Web.cs', 'Global', ['ByGlobal']],
+    ['through a Using item of the project file', 'Web/Web.cs', 'Project', ['ByProject']],
+    ['from nested namespace blocks that spell its namespace', 'Lib/Nested.cs', 'Dotted', ['Dotted']],
+    ['from a namespace inside its own', 'Lib/Nested.cs', 'Around', ['Around']],
+    ['but not from a block that shares its last name only', 'Lib/Nested.cs', 'Unrelated', []],
+    ["but not through another project's global using", 'Lib/Nested.cs', 'Global', []],
+  ])('%s', (_, file, name, expected) => {
+    const fn = cg!.getNodesInFile(file).find((n) => n.name === name && n.kind === 'method')!;
+    expect(cg!.getOutgoingEdges(fn.id).filter((e) => e.kind === 'calls').map((e) => cg!.getNode(e.target)!.name)).toEqual(expected);
+  });
+});

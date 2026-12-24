@@ -175,7 +175,7 @@ impl KernelResolver {
 
     /// Whether the static class of an extension method is in a namespace the
     /// call can see: the global one, one the file is in or around, or one a
-    /// `using` brings in.
+    /// `using` of the file or of its project brings in.
     fn csharp_extension_visible(&mut self, method: &KNode, r: &ResolveRefIn) -> Res<bool> {
         let segments: Vec<&str> = method.qualified_name.split("::").collect();
         // `using static` brings a class's extension methods in as well.
@@ -183,8 +183,10 @@ impl KernelResolver {
             return Ok(true);
         }
         let namespace = segments[..segments.len() - 2].join(".");
-        Ok(self.csharp_namespace_usings_at(r).contains(&namespace)
-            || self.csharp_namespaces_at(r).is_none_or(|own| own.iter().any(|o| *o == namespace || o.starts_with(&format!("{namespace}.")))))
+        // Nested blocks (`namespace A { namespace B {`) are the one namespace `A.B`.
+        let inside = self.csharp_namespaces_at(r).is_none_or(|own| format!("{}.", own.join(".")).starts_with(&format!("{namespace}.")));
+        // (`demand` holds the project's own: `global using`s and the project file's `<Using>` items.)
+        Ok(inside || self.csharp_namespace_usings_at(r).contains(&namespace) || self.language_file_scope(&r.file_path, "csharp")?.demand.contains(&namespace))
     }
 
     /// The extension method a C# call means on a receiver of known type that
