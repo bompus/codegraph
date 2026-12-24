@@ -67,7 +67,7 @@ fn list_parts(text: &str, open: usize, separator: u8) -> Option<Vec<String>> {
 
 /// The fewest and most arguments a routine takes, by its signature: a
 /// parameter with a default may be left out.
-fn parameter_range(signature: &str) -> Option<(usize, usize)> {
+pub(super) fn parameter_range(signature: &str) -> Option<(usize, usize)> {
     let Some(open) = signature.find('(') else { return Some((0, 0)) };
     let (mut least, mut most) = (0, 0);
     for group in list_parts(signature, open, b';')? {
@@ -142,7 +142,7 @@ impl KernelResolver {
 
     /// How many arguments a call passes, in the list after the called name;
     /// 0 with no list. None when the name is not there, or is indexed.
-    fn pascal_argument_count(&mut self, r: &ResolveRefIn) -> Option<usize> {
+    pub(super) fn pascal_argument_count(&mut self, r: &ResolveRefIn) -> Option<usize> {
         let source = self.read_file(&r.file_path)?;
         let name = r.reference_name.rsplit('.').next().filter(|n| re!(r"^[A-Za-z_]\w*$").is_match(n))?;
         let from = (r.line - 1).max(0) as usize;
