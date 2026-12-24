@@ -120,4 +120,23 @@ describe('a from-import inside a Python function binds the name there only (#322
     expect(callees('a.py', 'test_one')).toEqual(['reverts@pkg/core.py']);
     expect(callees('b.py', 'test_one')).toEqual(['reverts@pkg/core.py']);
   });
+
+  it('reads the fallback and the global wherever their line has them, and only the global of the function that imports', async () => {
+    const setup = (...body: string[]) => ['reverts = None', '', '', 'def setup():', ...body, '', '', 'def test_one():', '    return reverts(1)', ''].join('\n');
+    const guarded = (fallback: string) => ['try:', '    from pkg.core import reverts', fallback, '', '', 'def test_one():', '    return reverts(1)', ''].join('\n');
+    await index({
+      ...CORE,
+      'tab.py': setup('    global\treverts', '    from pkg.core import reverts'),
+      'packed.py': setup('    x = 1; global reverts', '    from pkg.core import reverts'),
+      'nested.py': setup('    from pkg.core import reverts', '    def inner():', '        global reverts', '        reverts = None', '    return inner'),
+      'oneline.py': guarded('except ImportError: reverts = None'),
+      'chained.py': guarded('except ImportError:\n    other = reverts = None'),
+      'semicolon.py': guarded('except ImportError:\n    reverts = None; other = 1  # gone'),
+      'other.py': guarded('except ImportError:\n    reverts = make(reverts=None)'),
+    });
+    for (const file of ['tab.py', 'packed.py', 'oneline.py', 'chained.py', 'semicolon.py']) expect(callees(file, 'test_one'), file).toEqual(['reverts@pkg/core.py']);
+    // (The module's own variable, not the import inside `setup`.)
+    expect(callees('nested.py', 'test_one')).toEqual(['reverts@nested.py']);
+    expect(callees('other.py', 'test_one')).not.toContain('reverts@pkg/core.py');
+  });
 });

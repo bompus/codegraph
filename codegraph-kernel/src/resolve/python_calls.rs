@@ -226,12 +226,12 @@ impl KernelResolver {
     /// Whether the scope of a binding declares its name `global`, which makes
     /// the function's assignment the module's.
     fn python_declares_global(&mut self, binding: &KBinding, file: &str) -> bool {
-        let (from, to) = (binding.scope_start.max(1) as u32 - 1, binding.scope_end.max(0) as u32);
-        let Some(file) = self.read_file(file) else { return false };
-        let lines = file.lines_containing("global");
-        lines.iter().filter(|i| (from..to).contains(i)).any(|i| {
-            let line = file.line(*i as usize).unwrap_or("").split('#').next().unwrap_or("").trim_start();
-            line.strip_prefix("global ").is_some_and(|names| names.split([',', ';']).any(|n| n.trim() == binding.name))
+        let Some(source) = self.read_file(file) else { return false };
+        let file = source.python_file();
+        // (Not one of a function nested in it.)
+        let Some(own) = file.scope.get((binding.line - 1).max(0) as usize).copied().flatten() else { return false };
+        file.stmts.iter().filter(|(i, _)| file.scope[*i] == Some(own)).any(|(_, code)| {
+            code.split(';').filter_map(|part| re!(r"^\s*global\s+(.+)$").captures(part)).any(|m| m[1].split(',').any(|n| n.trim() == binding.name))
         })
     }
 
@@ -240,8 +240,9 @@ impl KernelResolver {
     /// for a name some function imports as `global`. A call runs the import.
     pub(super) fn python_import_behind_none(&mut self, binding: &KBinding, r: &ResolveRefIn) -> Res<Option<KBinding>> {
         let Some(file) = self.read_file(&r.file_path) else { return Ok(None) };
-        let line = file.line((binding.line - 1).max(0) as usize).unwrap_or("");
-        let placeholder = line.trim_start().strip_prefix(binding.name.as_str()).is_some_and(|rest| re!(r"^\s*(?::[^=]*)?=\s*None\s*(?:#.*)?$").is_match(rest));
+        // (`name = None` anywhere on its line: `except ImportError: name = None`, `other = name = None`.)
+        let none = Self::cached_regex(&format!(r"(?:^|[;:=])\s*{}\s*(?::[^=;]*)?=\s*(?:[A-Za-z_]\w*\s*=\s*)*None\s*(?:;|$)", regex::escape(&binding.name)))?;
+        let placeholder = file.python_file().stmt((binding.line - 1).max(0) as usize).is_some_and(|(_, code)| none.is_match(code));
         if !placeholder {
             return Ok(None);
         }
