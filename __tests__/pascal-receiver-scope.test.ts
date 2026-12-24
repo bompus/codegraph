@@ -27,6 +27,10 @@ type
     procedure Cased(LOG: TBar);
     procedure Lines(const S: string;
       log: TBar);
+    procedure Hooked(OnEvent: procedure(Sender: TObject); log: TBar);
+    procedure Spread(Flags: Integer = (1 + 2); { a ) here }
+      const S: string = ')';
+      log: TBar);
     procedure Field;
     procedure Called;
     procedure CalledFree;

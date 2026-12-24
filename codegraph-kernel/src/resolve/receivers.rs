@@ -559,17 +559,16 @@ impl KernelResolver {
         }
         // The parameters of each head, over as many lines as they are written on.
         let head = re!(r"(?i)^\s*(?:class\s+)?(?:procedure|function|constructor|destructor|operator)\s+[\w.<>,\s]+\(");
-        let mut at = 0;
-        while at < lines.len() {
-            let mut open = head.find(&lines[at]).map(|m| m.end());
-            while let Some(from) = open {
-                let line = &lines[at];
-                let to = line[from..].find(')').map(|i| from + i);
-                found.bare_heads.insert(at, format!("{}{}", &line[..from], to.map_or("", |to| &line[to..])));
-                at += usize::from(to.is_none());
-                open = (to.is_none() && at < lines.len()).then_some(0);
+        for (at, line) in lines.iter().enumerate() {
+            let Some(open) = head.find(line).map(|m| m.end()) else { continue };
+            let text = lines[at..(at + 60).min(lines.len())].join("\n");
+            let Some(close) = super::pascal_scope::closing(&text, open - 1) else { continue };
+            let mut start = 0;
+            for (i, line) in text[..close].split('\n').enumerate() {
+                let rest = if start + lines[at + i].len() >= close { &text[close..start + lines[at + i].len()] } else { "" };
+                found.bare_heads.insert(at + i, format!("{}{rest}", if i == 0 { &line[..open] } else { "" }));
+                start += line.len() + 1;
             }
-            at += 1;
         }
         found.bodies.sort_unstable();
         let found = Rc::new(found);
