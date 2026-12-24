@@ -267,4 +267,27 @@ describe.each(['native', 'wasm'].filter((backend) => backend === 'wasm' || kerne
     // `grow` is the prototype's: no static method of Shape.
     expect(callees(g, 'go')).toEqual(['Shape::area@lib/shape.mjs']);
   });
+
+  it("reads this.m() in an arrow function as the member's, and in a function as its own", async () => {
+    const g = await index({
+      'lib/hooks.js': [
+        'function Hooks () {}',
+        'Hooks.prototype.add = function () {',
+        '  const run = () => this.validate()',
+        '  const deep = async (x) => { const inner = y => this.validate(y); return inner(x) }',
+        '  function own () { return this.validate() }',
+        '  return [run, deep, own]',
+        '}',
+        'function validate () {}',
+        'Hooks.prototype.validate = function () { return 1 }',
+        'module.exports = Hooks',
+        '',
+      ].join('\n'),
+      'lib/api.js': 'const api = {\n  load () { const run = () => this.check(); return run() },\n  check () { return 1 },\n}\nfunction check () {}\nmodule.exports = api\n',
+    });
+    expect(callees(g, 'Hooks::add::run')).toEqual(['Hooks::validate@lib/hooks.js']);
+    expect(callees(g, 'Hooks::add::deep::inner')).toEqual(['Hooks::validate@lib/hooks.js']);
+    expect(callees(g, 'Hooks::add::own')).not.toContain('Hooks::validate@lib/hooks.js');
+    expect(callees(g, 'api::load::run')).toEqual(['api::check@lib/api.js']);
+  });
 });
