@@ -48,10 +48,10 @@ impl<'t> Walker<'t> {
                     let pattern = first.child_by_field_name("pattern").unwrap_or(first);
                     if pattern.kind() == "object_pattern" {
                         self.push_import_pattern(pattern, &spec, range, true);
-                        // What the rows leave out, a default or a nested pattern, is a parameter.
-                        for p in named_kids(pattern).filter(|p| p.kind() != "shorthand_property_identifier_pattern") {
-                            let value = if p.kind() == "pair_pattern" { p.child_by_field_name("value") } else { p.child_by_field_name("left").or(Some(p)) };
-                            if let Some(value) = value.filter(|v| p.kind() != "pair_pattern" || v.kind() != "identifier") {
+                        // What the rows leave out, a nested pattern or the rest, is a parameter.
+                        for p in named_kids(pattern).filter(|&p| module_name(p).is_none()) {
+                            let value = if p.kind() == "pair_pattern" { p.child_by_field_name("value") } else { Some(p) };
+                            if let Some(value) = value {
                                 self.emit_pattern_bindings(value, BINDING_PARAM, range);
                             }
                         }
@@ -227,22 +227,10 @@ impl<'t> Walker<'t> {
 
     /// The import rows of a pattern that destructures a module: `{ a, b: c }`.
     fn push_import_pattern(&mut self, pattern: Node<'t>, spec: &str, range: (u32, u32), scoped: bool) {
-        for p in named_kids(pattern) {
-            match p.kind() {
-                "shorthand_property_identifier_pattern" => {
-                    let name = self.text(p).to_string();
-                    self.push_import_row(&name, spec, &name, p, range, scoped);
-                }
-                "pair_pattern" => {
-                    let key = p.child_by_field_name("key").map(|k| self.text(k).trim_matches(|c| c == '\'' || c == '"').to_string());
-                    let local = p.child_by_field_name("value").filter(|v| v.kind() == "identifier");
-                    if let (Some(key), Some(local)) = (key, local) {
-                        let name = self.text(local).to_string();
-                        self.push_import_row(&name, spec, &key, local, range, scoped);
-                    }
-                }
-                _ => {}
-            }
+        for (key, local) in named_kids(pattern).filter_map(module_name) {
+            let key = self.text(key).trim_matches(|c| c == '\'' || c == '"').to_string();
+            let name = self.text(local).to_string();
+            self.push_import_row(&name, spec, &key, local, range, scoped);
         }
     }
 
@@ -440,4 +428,20 @@ impl<'t> Walker<'t> {
             line,
         });
     }
+}
+
+/// The module's name and the local one that a part of a destructuring pattern
+/// binds: `a`, `a: b`, or either with a default, which stands in only for an
+/// export the module doesn't have.
+fn module_name(part: Node<'_>) -> Option<(Node<'_>, Node<'_>)> {
+    fn past_default(n: Node<'_>) -> Option<Node<'_>> {
+        if n.kind().ends_with("assignment_pattern") { n.child_by_field_name("left") } else { Some(n) }
+    }
+    let (key, local) = if part.kind() == "pair_pattern" {
+        (part.child_by_field_name("key")?, past_default(part.child_by_field_name("value")?)?)
+    } else {
+        let name = past_default(part)?;
+        (name, name)
+    };
+    matches!(local.kind(), "identifier" | "shorthand_property_identifier_pattern").then_some((key, local))
 }
