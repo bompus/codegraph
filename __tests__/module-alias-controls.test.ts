@@ -74,16 +74,29 @@ it('does not follow a Lua alias through a callable parameter', async () => {
   expect(calls('use.lua')).toEqual([]);
 });
 
-it('does not cache a deep Lua miss as a later shallow miss', async () => {
+it('follows a Lua re-export through any number of modules to its end, from wherever it is asked', async () => {
   await index({
     'A.lua': 'local m = require("B")\nreturn { work = m.work }\n',
     'B.lua': 'local m = require("C")\nreturn { work = m.work }\n',
     'C.lua': 'local m = require("D")\nreturn { work = m.work }\n',
     'D.lua': 'local m = require("E")\nreturn { work = m.work }\n',
     'E.lua': 'local M = {}\nfunction M.work() return 1 end\nreturn M\n',
-    'use.lua': 'local deep = require("A").work\nlocal shallow = require("C").work\nlocal function run() deep(); shallow() end\n',
+    'deep.lua': 'local deep = require("A").work\nlocal function run() deep() end\n',
+    'shallow.lua': 'local shallow = require("C").work\nlocal function run() shallow() end\n',
   });
-  expect(calls('use.lua')).toEqual(['E.lua:work']);
+  expect(calls('deep.lua')).toEqual(['E.lua:work']);
+  expect(calls('shallow.lua')).toEqual(['E.lua:work']);
+});
+
+it('ends a cycle of Lua re-exports at nothing, and what leads into it', async () => {
+  await index({
+    'into.lua': 'local m = require("A")\nreturn { work = m.work }\n',
+    'A.lua': 'local m = require("B")\nreturn { work = m.work }\n',
+    'B.lua': 'local m = require("A")\nreturn { work = m.work }\n',
+    'decoy.lua': 'local M = {}\nfunction M.work() return 1 end\nreturn M\n',
+    'use.lua': 'local first = require("into").work\nlocal second = require("B").work\nlocal function run() first(); second() end\n',
+  });
+  expect(calls('use.lua')).toEqual([]);
 });
 
 it('uses a CommonJS forwarded default before a barrel member', async () => {

@@ -45,6 +45,8 @@ use tables::{PASCAL_SYSTEM_NAMES, RTL_PROCEDURAL_TYPES};
 mod pascal_locals;
 #[path = "pascal_types.rs"]
 mod pascal_types;
+#[path = "pascal_with.rs"]
+mod pascal_with;
 pub(super) use pascal_types::closing;
 
 const PARENLESS: &str =
@@ -100,10 +102,10 @@ struct PasHead {
 
 /// A routine header or scope boundary found while scanning a file once
 /// (headerClassAt's per-file table).
-struct PasHeader {
-    line: i64,
+pub(super) struct PasHeader {
+    pub(super) line: i64,
     class_qn: Option<String>,
-    routine: bool,
+    pub(super) routine: bool,
 }
 
 /// What scope lookups need of a file's nodes, read once: its classes, its
@@ -152,9 +154,15 @@ pub(super) struct PasMemo {
     supers: HashMap<String, Rc<Vec<String>>>,
     pointees: HashMap<String, Option<String>>,
     locals: Option<Rc<pascal_locals::PascalLocals>>,
-    /// By file, `pascal_outer_headers`.
-    outer_headers: HashMap<String, Rc<Vec<(i64, bool)>>>,
+    with_outlines: HashMap<String, Rc<pascal_with::WithOutline>>,
+    /// By file, `with` statement and subject.
+    subject_types: HashMap<(String, usize, usize), Option<Arc<KNode>>>,
 }
+
+/// The steps an alias walk takes at most: well past any real chain, and short
+/// enough that its recursion can't run out of stack. The walk reads no memo, so
+/// where it stops depends on where it started alone.
+const MAX_ALIAS_WALK: usize = 1000;
 
 impl KernelResolver {
     // ------------------------------------------------------------------
@@ -395,6 +403,8 @@ impl KernelResolver {
     /// `with` object's member (`with OCI do HandleAlloc(...)`) or a
     /// declaration the parse put in the wrong place: it stands for the one
     /// routine-holding field or variable the project declares by that name.
+    /// Before all of that, a bare name in a `with` body is its subject's
+    /// member, when the subject's type declares it (pascal_with.rs).
     pub(super) fn gate_pascal_call(
         &mut self,
         mut out: ResolveOutcome,
@@ -406,6 +416,20 @@ impl KernelResolver {
         let Some(target) = self.node_by_id(tid)? else {
             return Ok(out);
         };
+        if self.pascal_is_bare_call(r)? {
+            if let Some(member) = self.pascal_with_member(&r.reference_name.to_lowercase(), r)? {
+                // A subject's data runs only when it holds a routine.
+                if !pascal_is_routine(&member) && !(DATA_KINDS.contains(&member.kind.as_str()) && self.pascal_is_procedural_data(&member)?) {
+                    return Ok(ResolveOutcome::unresolved());
+                }
+                // Between a member's overloads the arguments decide, below.
+                let overload = member.qualified_name == target.qualified_name && member.kind == target.kind && member.file_path == target.file_path;
+                if !overload {
+                    out = retarget(out, &PasFound { node: member, resolved_by: "instance-method", confidence: 0.9 });
+                }
+                return self.fit_pascal_overload(out, r);
+            }
+        }
         if DATA_KINDS.contains(&target.kind.as_str()) {
             return self.gate_pascal_data_call(&target, out, r);
         }
@@ -858,8 +882,10 @@ impl KernelResolver {
         Ok(hit)
     }
 
-    /// The per-file table of routine headers and scope boundaries.
-    fn pascal_header_classes(
+    /// The per-file table of routine headers and scope boundaries, but for
+    /// those of a nested routine, which can stand at the margin like the
+    /// routine around it.
+    pub(super) fn pascal_header_classes(
         &mut self,
         file_path: &str,
     ) -> Res<Rc<Vec<PasHeader>>> {
@@ -869,7 +895,8 @@ impl KernelResolver {
         let mut headers = Vec::new();
         if let Some(source) = self.read_file(file_path) {
             let header = re!(
-                r"(?i)^(?:class\s+)?(?:procedure|function|constructor|destructor|operator)\s+([A-Za-z_][\w.<>, ]*?)\s*[(:;]"
+                // (Or a name alone, whose parameters or result follow on the next line.)
+                r"(?i)^(?:class\s+)?(?:procedure|function|constructor|destructor|operator)\s+(?:([A-Za-z_][\w.<>, ]*?)\s*[(:;]|([A-Za-z_][\w.]*(?:<[^>]*>[\w.]*)?)\s*(?:$|//|\{))"
             );
             for (i, text) in source.iter().enumerate() {
                 // Each starts its line with one of c, d, e, f, i, o, p
@@ -894,7 +921,8 @@ impl KernelResolver {
                 let Some(m) = header.captures(text) else {
                     continue;
                 };
-                let cleaned = re!(r"<[^>]*>").replace_all(&m[1], "");
+                let name = m.get(1).or(m.get(2)).map_or("", |name| name.as_str());
+                let cleaned = re!(r"<[^>]*>").replace_all(name, "");
                 let cleaned = re!(r"\s+").replace_all(&cleaned, "");
                 let parts: Vec<&str> = cleaned.split('.').collect();
                 let class_qn = if parts.len() > 1 {
@@ -909,6 +937,22 @@ impl KernelResolver {
                 });
             }
         }
+        let mut nested = Vec::new();
+        for n in self.nodes_in_file(file_path)?.iter() {
+            if self.pascal_is_nested_routine(n)? {
+                nested.push((n.start_line, n.end_line));
+            }
+        }
+        nested.sort_unstable();
+        // (One may hold others: by start, the furthest end so far decides.)
+        let (mut next, mut until) = (0, 0);
+        headers.retain(|h: &PasHeader| {
+            while nested.get(next).is_some_and(|(start, _)| *start <= h.line) {
+                until = until.max(nested[next].1);
+                next += 1;
+            }
+            h.line > until
+        });
         let rc = Rc::new(headers);
         self.pascal
             .header_classes
@@ -1810,15 +1854,6 @@ impl KernelResolver {
         type_name: &str,
         from_file: &str,
     ) -> Res<Option<Arc<KNode>>> {
-        self.pascal_class_named_depth(type_name, from_file, 0)
-    }
-
-    fn pascal_class_named_depth(
-        &mut self,
-        type_name: &str,
-        from_file: &str,
-        depth: usize,
-    ) -> Res<Option<Arc<KNode>>> {
         let simple = type_name
             .rsplit('.')
             .next()
@@ -1828,39 +1863,54 @@ impl KernelResolver {
         if let Some(hit) = self.pascal.class_by_name.get(&key) {
             return Ok(hit.clone());
         }
-        let named = self.pascal_named(&simple)?;
-        let mut cls =
-            pascal_declaration_of(self.pascal_visible_named(&named, CLASS_KINDS, from_file)?);
-        if cls.is_none() && depth < 4 {
-            for alias in
-                self.pascal_visible_named(&named, &["type_alias"], from_file)?
-            {
-                let line = self
-                    .read_file(&alias.file_path)
-                    .and_then(|s| {
-                        s.get((alias.start_line - 1).max(0) as usize).cloned()
-                    })
-                    .unwrap_or_default();
-                let stripped = re!(r"//.*$|\{[^}]*\}")
-                    .replace_all(&line, "")
-                    .into_owned();
-                if let Some(m) =
-                    re!(r"(?i)=\s*(?:\^|class\s+of\b)?\s*([A-Za-z_][\w.]*)\s*;")
-                        .captures(&stripped)
-                {
-                    if let Some(c) = self.pascal_class_named_depth(
-                        &m[1],
-                        &alias.file_path,
-                        depth + 1,
-                    )? {
-                        cls = Some(c);
-                        break;
-                    }
-                }
-            }
-        }
+        let mut seen = HashSet::from([key.clone()]);
+        let cls = self.pascal_class_through_aliases(&simple, from_file, &mut seen)?;
         self.pascal.class_by_name.insert(key, cls.clone());
         Ok(cls)
+    }
+
+    /// The class `simple` names from `from_file`, through its type aliases: a
+    /// walk, since a name can be an alias several times over (once in each
+    /// branch of an `{$IFDEF}`), and the first that leads to a class is the
+    /// answer. `seen` ends a cycle, so what a step finds can lean on where the
+    /// walk came from: only the answer for where it started is kept.
+    fn pascal_class_through_aliases(
+        &mut self,
+        simple: &str,
+        from_file: &str,
+        seen: &mut HashSet<String>,
+    ) -> Res<Option<Arc<KNode>>> {
+        let named = self.pascal_named(simple)?;
+        let cls =
+            pascal_declaration_of(self.pascal_visible_named(&named, CLASS_KINDS, from_file)?);
+        if cls.is_some() {
+            return Ok(cls);
+        }
+        for alias in self.pascal_visible_named(&named, &["type_alias"], from_file)? {
+            let line = self
+                .read_file(&alias.file_path)
+                .and_then(|s| s.get((alias.start_line - 1).max(0) as usize).cloned())
+                .unwrap_or_default();
+            let stripped = re!(r"//.*$|\{[^}]*\}").replace_all(&line, "").into_owned();
+            let Some(target) = re!(r"(?i)=\s*(?:\^|class\s+of\b)?\s*([A-Za-z_][\w.]*)\s*;")
+                .captures(&stripped)
+                .map(|m| m[1].rsplit('.').next().unwrap_or(&m[1]).to_lowercase())
+            else {
+                continue;
+            };
+            let key = format!("{}|{target}", alias.file_path);
+            if seen.contains(&key) {
+                continue;
+            }
+            if seen.len() >= MAX_ALIAS_WALK {
+                return Ok(None);
+            }
+            seen.insert(key);
+            if let Some(cls) = self.pascal_class_through_aliases(&target, &alias.file_path, seen)? {
+                return Ok(Some(cls));
+            }
+        }
+        Ok(None)
     }
 
     /// The candidates of `kinds` Delphi sees from `from_file`: in the

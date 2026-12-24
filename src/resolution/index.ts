@@ -178,7 +178,8 @@ function moduleConfigEntry(abs: string, previous: string | undefined, projectRoo
   try {
     stat = fs.statSync(abs, { throwIfNoEntry: false });
   } catch { /* a file that can't be looked at is not there */ }
-  if (!stat) return 'absent';
+  // (A FIFO under one of these names would park the read.)
+  if (!stat?.isFile()) return 'absent';
   const stamp = `${stat.mtimeMs}:${stat.size}`;
   return previous?.endsWith(`@${stamp}`) ? previous : `${moduleConfigDigest(abs, projectRoot)}@${stamp}`;
 }
@@ -850,6 +851,21 @@ export class ReferenceResolver {
           filePath: ref.filePath,
           language: ref.language,
         }));
+      },
+      cppTemplates: {
+        classWritten: (written, place, declared = false) => {
+          const hit = (this.kernelResolver ?? this.liveKernel(1)).cppClassWritten(written, place, declared);
+          const node = hit && this.queries.getNodeById(hit.nodeId);
+          return hit && node ? { node, exact: hit.exact } : null;
+        },
+        classMethod: (cls, name, ref) => {
+          const id = (this.kernelResolver ?? this.liveKernel(1)).cppClassMethod(cls.id, name, {
+            fromNodeId: ref.fromNodeId, referenceName: ref.referenceName, referenceKind: ref.referenceKind,
+            line: ref.line, column: ref.column, filePath: ref.filePath, language: ref.language,
+          });
+          return id === null || id === undefined ? null : this.queries.getNodeById(id);
+        },
+        namespaceFrames: (filePath) => (this.kernelResolver ?? this.liveKernel(1)).cppNamespaceFrames(filePath),
       },
       // A path alias makes an import the project's only when it maps the
       // import to a file the index holds. Matching its prefix is not enough:

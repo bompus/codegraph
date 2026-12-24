@@ -331,7 +331,7 @@ impl KernelResolver {
             // A name a `using leveldb::WriteBatch;` before where it is written brings in: a global
             // struct's `WriteBatch rep;`.
             if owner.is_none() {
-                if let Some(parts) = type_segments(primary) { owner = self.cpp_type_via_using(primary, &parts, &written.site, &included)?; }
+                if let Some(parts) = type_segments(primary) { owner = self.cpp_type_via_using(primary, &parts, false, &written.site, &included)?; }
             }
         }
         Ok(owner.filter(|n| cpp_class_node(n)))

@@ -66,18 +66,20 @@ describe('Python call cost', () => {
       fs.writeFileSync(path.join(root, 'db.py'), 'class Row:\n    def get(self): pass\nclass Session:\n    def fetch(self) -> Row:\n        return Row()\ndef connect() -> Session:\n    return Session()\n');
       const lines = Array.from({ length: rows }, (_, i) => `    r${i} = s.fetch()\n    r${i}.get()`);
       fs.writeFileSync(path.join(root, 'use.py'), `import db\n\ndef run():\n    s = db.connect()\n${lines.join('\n')}\n`);
-      const started = performance.now();
+      // (CPU, not wall time: a busy machine slows one run and not the other.)
+      const started = process.cpuUsage();
       cg = await CodeGraph.init(root, { index: true });
-      const took = performance.now() - started;
+      const { user, system } = process.cpuUsage(started);
       const get = cg.getNodesByKind('method').find((n) => n.name === 'get')!;
       expect(cg.getIncomingEdges(get.id).filter((e) => e.kind === 'calls')).toHaveLength(rows);
       cg.close();
       cg = undefined;
       fs.rmSync(root, { recursive: true, force: true });
-      return took;
+      return (user + system) / 1000;
     };
     await timed(10);
-    const once = await timed(2000);
-    expect(await timed(4000)).toBeLessThan(once * 3 + 500);
+    // Four times the rows: about 4 times the work, and 16 when each row reads them all.
+    const once = await timed(1000);
+    expect(await timed(4000)).toBeLessThan(once * 9 + 1000);
   }, 120_000);
 });

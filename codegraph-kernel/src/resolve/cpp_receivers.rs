@@ -248,7 +248,7 @@ impl KernelResolver {
                 // A class template and its specializations share a qualified name, and so their members.
                 let family = self.cpp_scoped_types(primary, &parts.join("::"), &site, &included)?;
                 if let Some(first) = family.first().filter(|f| family.len() > 1 && family.iter().all(|n| n.qualified_name == f.qualified_name && matches!(n.kind.as_str(), "class" | "struct"))) { owner = Some(first.clone()); }
-                if owner.is_none() { owner = self.cpp_type_via_using(primary, &parts, &site, &included)?; }
+                if owner.is_none() { owner = self.cpp_type_via_using(primary, &parts, false, &site, &included)?; }
             }
         }
         // A class whose methods alone are indexed: protobuf's `descriptor.pb.h`, too large to index,

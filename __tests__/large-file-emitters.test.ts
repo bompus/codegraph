@@ -71,6 +71,34 @@ describe('a script minified to one line, full of event listeners (#3501)', () =>
   }, 300_000);
 });
 
+describe('an emitter imported through barrels of thousands of constants', () => {
+  it('costs one reading of each barrel, not one for each constant and importer', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-barrel-emitters-'));
+    try {
+      fs.mkdirSync(path.join(root, 'src'));
+      const write = (name: string, text: string): void => fs.writeFileSync(path.join(root, 'src', `${name}.ts`), text);
+      write('bus', "import { EventEmitter } from 'node:events';\nexport const bus = new EventEmitter();\n");
+      const barrels = 40;
+      const modules = 200;
+      for (let i = 0; i < barrels; i++) write(`r${i}`, `export * from './bus';\n${Array.from({ length: 4000 }, (_, j) => `export const k${i}_${j} = ${j};\n`).join('')}`);
+      for (let i = 0; i < modules; i++) write(`m${i}`, `import { bus } from './r${i % barrels}';\nfunction h${i}() {}\nexport function s${i}() { bus.on('e${i}', h${i}); bus.emit('e${(i + 1) % modules}'); }\n`);
+      const graph = await CodeGraph.init(root, { index: true });
+      try {
+        const heard = graph.getIncomingEdges(graph.getNodesByName('h7')[0]!.id).filter((e) => (e.metadata as { synthesizedBy?: string } | undefined)?.synthesizedBy === 'event-emitter');
+        expect(heard.map((e) => graph.getNode(e.source)!.name)).toEqual(['s6']);
+        const started = Date.now();
+        fs.appendFileSync(path.join(root, 'src/m7.ts'), '// edited\n');
+        await graph.sync();
+        expect(Date.now() - started).toBeLessThan(20_000);
+      } finally {
+        graph.close();
+      }
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  }, 300_000);
+});
+
 describe('the function, and the value, a line is in', () => {
   const random = (seed: number) => () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
   const written = (nodes: readonly Node[], line: number, kinds: ReadonlySet<string>): Node | null => {
