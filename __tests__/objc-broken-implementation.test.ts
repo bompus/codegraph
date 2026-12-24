@@ -1,0 +1,50 @@
+/**
+ * An `@implementation` the Objective-C grammar gives up on (#3505): C++ in one
+ * method's body can leave the block, or the whole `.mm` file, an ERROR node
+ * with its method definitions as children. They are still the class's.
+ */
+import { describe, it, expect } from 'vitest';
+import { extractFromSource } from '../src/extraction';
+
+const BROKEN = `#import <Foundation/Foundation.h>
+
+@interface Holder : NSObject
+- (int)count;
+@end
+
+@implementation Holder
+
+- (int)count {
+  return [self bonus] + 1;
+}
+
+- (void)finalize:(int)mask
+{
+  if (mask & 1) {
+    const auto &props = static_cast<const app::Props &>(*_props);
+    for (const auto &item : props.items) {
+      [self use:item.name];
+    }
+  }
+}
+
+- (int)bonus {
+  return 2;
+}
+
+@end
+`;
+
+const symbols = (file: string, source: string) =>
+  extractFromSource(file, source).nodes.filter((n) => n.kind !== 'file').map((n) => `${n.kind} ${n.qualifiedName} ${n.startLine}-${n.endLine}`);
+
+describe('an @implementation the parser gives up on', () => {
+  it('still gives its methods to the class in an Objective-C++ file', () => {
+    expect(symbols('Holder.mm', BROKEN)).toContain('method Holder::count 9-11');
+    expect(symbols('Holder.mm', BROKEN)).not.toContain('function count 9-11');
+  });
+
+  it('leaves a .m file as it was read', () => {
+    expect(symbols('Holder.m', BROKEN)).toContain('function count 9-11');
+  });
+});
