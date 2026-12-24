@@ -493,6 +493,32 @@ end.
     expect(extract(code, 'Ctr.pas').calls.filter((c) => c.startsWith('Pop->'))).toEqual(['Pop->Take', 'Pop->Unlock']);
   });
 
+  it('reads a nested conditional left after the header past hints and locals', () => {
+    const unit = (hint: string, branch: string) => `unit Hashes;
+interface
+function Tail(D: Pointer): Cardinal;${hint}
+function After: Cardinal;
+implementation
+function Tail(D: Pointer): Cardinal;${hint}
+{$IFDEF WIN32_ASM} asm
+  mov eax, edx
+{$ELSE} ${branch}
+  Result := Mix(D);
+{$ENDIF}
+end;
+function After: Cardinal;
+begin
+  Result := Finish(1);
+end;
+end.
+`;
+    const nested = '{$IFDEF WIN64_ASM} asm mov rax, rdx {$ELSE} begin {$ENDIF}';
+    for (const code of [unit(' stdcall;', nested), unit('', `inline; ${nested}`), unit('', '{$IFDEF FPC} var Temp: Integer; {$ENDIF} begin')]) {
+      expect(parsesWhole(code), code).toBe(true);
+      expect(extract(code, 'Hashes.pas').routines, code).toEqual(['Tail:6-12', 'After:13-16']);
+    }
+  });
+
   it('links a call in the routine after the conditional to that routine', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-pascal-conditional-blocks-'));
     try {
