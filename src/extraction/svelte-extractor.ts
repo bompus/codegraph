@@ -2,7 +2,7 @@ import { Binding, Node, Edge, ExtractionResult, ExtractionError, UnresolvedRefer
 import { generateNodeId } from './tree-sitter-helpers';
 import { extractEmbeddedBlock } from './block-extract';
 import { isLanguageSupported } from './grammars';
-import { arrowScopes, declaredByArrow, foldScriptResult, sfcFileNode, sfcScriptLanguage, sfcMarkupElements, sfcElementLineRanges, type SfcMarkupElement } from './sfc-script';
+import { arrowScopes, declaredByArrow, foldScriptResult, sfcFileNode, sfcScriptLanguage, sfcMarkupElements, sfcElementLineRanges, isJavaScriptBlock, type SfcMarkupElement } from './sfc-script';
 
 /** Svelte 5 rune names — compiler builtins, not real functions */
 const SVELTE_RUNES = new Set([
@@ -82,7 +82,7 @@ export class SvelteExtractor {
       this.edges.push({ source: `file:${this.filePath}`, target: componentNode.id, kind: 'contains' });
 
       // Extract and process script blocks
-      this.elements = sfcMarkupElements(this.source);
+      this.elements = sfcMarkupElements(this.source, 'svelte');
       const scriptBlocks = this.extractScriptBlocks();
 
       for (const block of scriptBlocks) {
@@ -162,9 +162,10 @@ export class SvelteExtractor {
     }> = [];
 
     // A self-closing `<script ... />` (e.g. a third-party script in
-    // `<svelte:head>`) has no body.
+    // `<svelte:head>`) has no body, and one whose `type` is not JavaScript
+    // (`application/ld+json`, `importmap`, a `text/template`) holds data.
     for (const element of this.elements) {
-      if (element.tag !== 'script' || element.content === undefined) continue;
+      if (element.tag !== 'script' || element.content === undefined || !isJavaScriptBlock(element.attrs)) continue;
       const attrs = element.attrs;
       const content = element.content;
 

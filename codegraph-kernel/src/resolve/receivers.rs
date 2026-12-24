@@ -38,6 +38,12 @@ impl KernelResolver {
             if n.language != language {
                 continue;
             }
+            // A Pascal routine's range is its implementation, and the data it
+            // reads is declared before that (the class's fields, the unit's
+            // variables): only a routine nested in another bounds the scan.
+            if language == "pascal" && (n.kind != "function" || !n.qualified_name.contains("::")) {
+                continue;
+            }
             // A Kotlin object expression's code sees the scope it is written in,
             // as when its overrides were local functions: its members open no
             // scope of their own, the declaration holding the object does.
