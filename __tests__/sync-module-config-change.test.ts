@@ -21,6 +21,7 @@ import CodeGraph from '../src/index';
 import { DatabaseConnection, getDatabasePath } from '../src/db';
 import { ExtractionOrchestrator } from '../src/extraction';
 import { ReferenceResolver } from '../src/resolution';
+import { loadCppIncludeDirsFromCompileDB } from '../src/resolution/import-resolver';
 
 type Files = Record<string, string>;
 
@@ -522,6 +523,14 @@ describe('a sync follows a module-config change (#2977)', () => {
     write(root, { ...C_BEFORE, build: '#!/bin/sh\nmake\n', 'out/compile_commands.json': compileDb(root, 'third') });
     const graph = await index(root);
     expect(includeTarget(graph, 'src/a.c')).toEqual(['third/foo.h']);
+  }, 120_000);
+
+  it.runIf(process.platform !== 'win32')('a link that leads to itself where a compile database has its folder is passed over', async () => {
+    const root = tempRoot();
+    write(root, { ...C_BEFORE, 'out/compile_commands.json': compileDb(root, 'third') });
+    fs.symlinkSync('build', path.join(root, 'build'));
+    expect(loadCppIncludeDirsFromCompileDB(root)).toEqual(['third']);
+    expect(includeTarget(await index(root), 'src/a.c')).toEqual(['third/foo.h']);
   }, 120_000);
 
   it('a folder under a config\'s name is no config: it counts as absent, and the next candidate is read', async () => {

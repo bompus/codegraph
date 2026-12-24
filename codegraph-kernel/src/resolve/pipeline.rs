@@ -938,7 +938,7 @@ if super::lang_scope::is_dart_member_read(r) {
         let import_cand = probe!(r, "resolve_via_import", self.resolve_via_import(r)?);
         let import_result = self.gate_language(import_cand, r);
         if let Some(c) = import_result {
-            if c.node.kind == "function"
+            if (c.node.kind == "function" && !self.python_value_rebound(&c.node, r)?)
                 || c.node.kind == "method"
                 || (r.language == "python" && c.node.kind == "class")
             {
