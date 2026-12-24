@@ -11,6 +11,8 @@ struct JsBindingFact {
     start: Point,
     end: Point,
     scope: Option<(Point, Point)>,
+    /// Of a declarator that is one plain name: where its value is written.
+    value: Option<std::ops::Range<usize>>,
 }
 
 pub(super) fn binding_scope(node: Node<'_>) -> Option<(Point, Point)> {
@@ -434,6 +436,7 @@ impl KernelResolver {
                                 start: node.start_position(),
                                 end: node.end_position(),
                                 scope,
+                                value: None,
                             });
                     }
                 }
@@ -445,6 +448,7 @@ impl KernelResolver {
                 if let Some(pattern) = pattern {
                         let mut names = vec![pattern];
                         let scope = binding_scope(node);
+                        let value = node.child_by_field_name("value").map(|value| value.byte_range());
                         while let Some(name) = names.pop() {
                             if matches!(
                                 name.kind(),
@@ -460,6 +464,7 @@ impl KernelResolver {
                                         start: node.start_position(),
                                         end: node.end_position(),
                                         scope,
+                                        value: value.clone().filter(|_| name == pattern),
                                     });
                             } else if name.kind() == "pair_pattern" {
                                 if let Some(value) = name.child_by_field_name("value") {
@@ -493,6 +498,22 @@ impl KernelResolver {
             super::names::js_unit_to_byte(line, r.column.max(0) as usize),
         );
         Some((key, point))
+    }
+
+    /// The value the last declarator of `root` on the binding's line that the
+    /// call sees gives it, `let n = 0, ob = make()`, as `= make();`. The tree
+    /// tells one from a comma in a pattern, an argument or a type. The outer
+    /// None: the file can't be read this way.
+    pub(super) fn seen_declarator_value(&mut self, binding: &KBinding, root: &str, r: &ResolveRefIn) -> Option<Option<String>> {
+        if !is_js_family(&r.language) { return None; }
+        let (key, call) = self.js_binding_index(r)?;
+        let index = self.upstream_js_bindings.get(&key)?;
+        let row = (binding.line - 1).max(0) as usize;
+        let last = index.by_name.get(root).into_iter().flatten()
+            .filter(|fact| fact.start.row == row && fact.scope.is_none_or(|(start, end)| call >= start && call < end))
+            .filter_map(|fact| Some((fact.start, fact.value.clone()?)))
+            .max_by_key(|(start, _)| *start);
+        Some(last.map(|(_, value)| format!("= {};", &index.source.text()[value])))
     }
 
     pub(super) fn js_loop_binding(&mut self, r: &ResolveRefIn, name: &str) -> bool {

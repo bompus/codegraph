@@ -215,6 +215,34 @@ describe("the fork's own cases", () => {
     expect(callsFrom('missing')).toEqual([]);
   });
 
+  it('follows a namespace a file imports by name or as a default and exports again', async () => {
+    await index({
+      'impl.ts': 'export function fn() { return 1; }\n',
+      'decoy.ts': 'export const sub = { fn() { return 2; } };\n',
+      'schemas.ts': "export * as sub from './impl.js'\n",
+      'whole.ts': "import * as z from './impl.js'\nexport default z\n",
+      'named.ts': "import { sub } from './schemas.js'\nexport { sub }\n",
+      'twice.ts': "import { sub } from './named.js'\nexport { sub as again }\n",
+      'default.ts': "import sub from './whole.js'\nexport { sub }\n",
+      'to-default.ts': "import { sub } from './schemas.js'\nexport default sub\n",
+      // Exported here by name, so the star line's object of that name isn't it.
+      'star.ts': "import { sub } from './schemas.js'\nexport { sub }\nexport * from './decoy.js'\n",
+      // Two files that import the name from each other end at nothing.
+      'loop-a.ts': "import { sub } from './loop-b.js'\nexport { sub }\n",
+      'loop-b.ts': "import { sub } from './loop-a.js'\nexport { sub }\n",
+      'use.ts': [
+        "import { sub as a } from './named.js'", "import { again as b } from './twice.js'", "import { sub as c } from './default.js'",
+        "import d from './to-default.js'", "import { sub as e } from './star.js'", "import * as NS from './named.js'", "import { sub as g } from './loop-a.js'",
+        'export function named() { a.fn(); }', 'export function twice() { b.fn(); }', 'export function fromDefault() { c.fn(); }',
+        'export function toDefault() { d.fn(); }', 'export function star() { e.fn(); }', 'export function inside() { NS.sub.fn(); }',
+        'export function loop() { g.fn(); }', 'export function missing() { a.gone(); }', '',
+      ].join('\n'),
+    });
+    for (const caller of ['named', 'twice', 'fromDefault', 'toDefault', 'star', 'inside']) expect(callsFrom(caller), caller).toEqual(['function fn (impl.ts:1)']);
+    expect(callsFrom('loop')).toEqual([]);
+    expect(callsFrom('missing')).toEqual([]);
+  });
+
   it.each([
     'module.exports = function cast (o) { return o }\n',
     'exports = module.exports = function cast (o) { return o }\n',
