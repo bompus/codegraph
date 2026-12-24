@@ -83,12 +83,15 @@ describe('a standard global an ES module neither declares nor imports', () => {
       'polyfills/atob.js': 'function atob(s) { return s; }\n',
       'types/global.d.ts': 'export {};\ndeclare global {\n  function queueMicrotask(cb: () => void): void;\n}\n',
       'polyfills/btoa.js': 'export const installed = true;\nwindow.btoa = function btoa(s) { return s; };\n',
+      // The same as a statement of its own.
+      'polyfills/clone.js': 'export function structuredClone(v) { return v; }\nwindow.structuredClone = structuredClone;\n',
       'own.ts': "class Event { constructor(readonly type: string) {} }\nexport function fire() { return new Event('x'); }\n",
       'imported.ts': "import { parseInt } from './lib/other';\nexport function parse(s: string) { return parseInt(s); }\n",
       'globals.ts':
         "export function decode(s: string) { return atob(s); }\n" +
         'export function later(cb: () => void) { return queueMicrotask(cb); }\n' +
-        "export function load() { return btoa('x'); }\n",
+        "export function load() { return btoa('x'); }\n" +
+        "export function copy(v) { return structuredClone(v); }\n",
       // A script calling another script's top-level function.
       'scripts/page.js': 'function boot() { return atob("x"); }\n',
       // A name a parameter binds is no global: here a dynamic import's export.
@@ -97,6 +100,7 @@ describe('a standard global an ES module neither declares nor imports', () => {
     expect(linksFrom(graph, 'own.ts')).toEqual(['fire -instantiates-> own.ts:Event']);
     expect(linksFrom(graph, 'imported.ts')).toEqual(['parse -calls-> lib/other.ts:parseInt']);
     expect(linksFrom(graph, 'globals.ts')).toEqual([
+      'copy -calls-> polyfills/clone.js:structuredClone',
       'decode -calls-> polyfills/atob.js:atob',
       'later -calls-> types/global.d.ts:queueMicrotask',
       'load -calls-> polyfills/btoa.js:btoa',

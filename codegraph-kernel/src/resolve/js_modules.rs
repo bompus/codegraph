@@ -63,8 +63,9 @@ impl KernelResolver {
             return true;
         }
         let Some(lines) = self.read_file(&n.file_path) else { return true };
-        let line = lines.get((n.start_line - 1).max(0) as usize).map_or("", |l| l);
+        // On the declaration's line or a statement of its own: `window.btoa = btoa`.
+        let code = awaited::blank_string_contents(&awaited::strip_ts_comments(lines.text()));
         re!(r"(?:^|[^\w$.])(?:window|globalThis|global|self)\s*\.\s*([\w$]+)\s*=(?:[^=]|$)")
-            .captures_iter(line).any(|m| m[1] == *n.name)
+            .captures_iter(&code).any(|m| m[1] == *n.name)
     }
 }
