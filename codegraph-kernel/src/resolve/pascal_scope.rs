@@ -157,6 +157,8 @@ pub(super) struct PasMemo {
     with_outlines: HashMap<String, Rc<pascal_with::WithOutline>>,
     /// By file, `with` statement and subject.
     subject_types: HashMap<(String, usize, usize), Option<Arc<KNode>>>,
+    /// By file, `pascal_outer_headers`.
+    outer_headers: HashMap<String, Rc<Vec<(i64, bool)>>>,
 }
 
 impl KernelResolver {

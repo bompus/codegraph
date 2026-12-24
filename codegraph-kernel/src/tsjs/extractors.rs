@@ -5,6 +5,7 @@
 
 use crate::walker::named_kids;
 use crate::textutil as util;
+use super::data_members::SIGNATURE_CHARS;
 use super::{
     body_of, is_host_global_root, is_object_member_function,
     is_react_hoc, is_static_object_key, is_vue_collection_name, Extra, Scope, Walker,
@@ -780,7 +781,7 @@ impl<'t> Walker<'t> {
             );
             if let Some(row) = var_row {
                 self.extract_variable_type_annotation(child, row);
-                self.extract_object_data_members(value, row, kind, &name);
+                self.extract_object_data_members(value, row, kind, &name, SIGNATURE_CHARS);
             }
 
             // A named object literal owns its function members, exported or
@@ -996,6 +997,7 @@ impl<'t> Walker<'t> {
         };
         let Some(row) = self.create_node(kind, &name, declarator, extra) else { return false };
         self.extract_variable_type_annotation(declarator, row);
+        self.extract_object_data_members(Some(obj), row, kind, &name, SIGNATURE_CHARS);
         self.extract_owned_object_members(obj, row, kind, &name, false, false);
         true
     }
@@ -1034,6 +1036,7 @@ impl<'t> Walker<'t> {
         if let Some(qualified_name) = qualified_name {
             self.object_path_owners.insert(row, qualified_name);
         }
+        self.extract_object_data_members(Some(obj), row, "variable", &name, SIGNATURE_CHARS);
         self.extract_owned_object_members(obj, row, "variable", &name, false, global);
         true
     }
@@ -1043,7 +1046,7 @@ impl<'t> Walker<'t> {
     /// `module.exports`, the module's export object, #2966), or None for
     /// anything else — `this.x`, `a[k]`, a call, another CommonJS export
     /// target (`exports.x`, `module.exports.x`), or a prototype.
-    fn object_owner_path(&self, left: Option<Node<'t>>) -> Option<Vec<String>> {
+    pub(super) fn object_owner_path(&self, left: Option<Node<'t>>) -> Option<Vec<String>> {
         let mut path: Vec<String> = Vec::new();
         let mut cur = left?;
         while cur.kind() == "member_expression" {

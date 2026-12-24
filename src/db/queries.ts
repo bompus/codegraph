@@ -5946,6 +5946,17 @@ export class QueryBuilder {
     return [...names];
   }
 
+  /** What each of `filePaths` imports: every specifier it writes, and every file an import of it reaches. */
+  getImportsOfFiles(filePaths: readonly string[]): Array<{ file: string; specifier: string | null; target: string | null }> {
+    const imports: Array<{ file: string; specifier: string | null; target: string | null }> = [];
+    const read = this.db.prepare(`
+      SELECT file_path AS file, name AS specifier, NULL AS target FROM nodes WHERE file_path = ?1 AND kind = 'import'
+      UNION SELECT file_path, target_spec, NULL FROM bindings WHERE file_path = ?1 AND target_spec IS NOT NULL
+      UNION SELECT s.file_path, NULL, t.file_path FROM nodes s JOIN edges e ON e.source = s.id AND e.kind = 'imports' JOIN nodes t ON t.id = e.target WHERE s.file_path = ?1`);
+    for (const file of filePaths) imports.push(...(read.all(file) as typeof imports));
+    return imports;
+  }
+
   /**
    * Distinct `file\0name` pairs defined by the given files — the shape sync's
    * definition delta needs (CG-33).
