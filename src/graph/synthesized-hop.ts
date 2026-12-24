@@ -83,6 +83,9 @@ export function describeSynthesizedHop(edge: Edge | null | undefined): Synthesiz
       return hop(`GoFrame route ${m.route ? String(m.route) : ''}`);
     case 'const-alias':
       return hop(`const alias of ${quoted(m.via, 'a function')}`);
+    case 'cpp-template-argument':
+      // C++: a call through a template parameter; the wiring site writes the argument.
+      return hop(`template argument ${quoted(m.argument, 'a class')} for ${quoted(m.via, 'a parameter')}`);
     case 'next-proxy':
       return hop(m.matcher ? `Next proxy, matcher ${quoted(m.matcher, '')}` : 'Next proxy, on every request');
     case 'go-func-field':

@@ -38,6 +38,7 @@ import { nextLinkEdges, nextProxyEdges } from './next-router-synthesizer';
 import { nextRouteForFile } from './frameworks/nextjs';
 import { NEXT_PROXY_FILE } from './frameworks/next-proxy';
 import { constAliasEdges, hasConstAliasShape } from './const-alias-synthesizer';
+import { cppTemplateArgumentEdges } from './cpp-template-instantiations';
 import { reactRouterLinkEdges } from './react-router-synthesizer';
 import { tanstackLinkEdges } from './tanstack-router-synthesizer';
 import { vueRouterLinkEdges } from './vue-router-synthesizer';
@@ -7377,7 +7378,7 @@ export function hasSynthesisPattern(filePath: string, source: string): boolean {
   // A Next proxy and the routes its matcher covers are joined by path and config, not by any line of code.
   if (NEXT_PROXY_FILE.test(filePath) || nextRouteForFile(filePath) !== null) return true;
   if (/\.(?:c|h|cc|cpp|cxx|hpp|hh|hxx|cppm|ipp|inl|tcc|def|inc|tbl)$/i.test(filePath) &&
-    /\b(?:struct|union|typedef|virtual|override)\b|#\s*(?:include|define|if)|=|->|\[/.test(content)) return true;
+    /\b(?:struct|union|typedef|virtual|override)\b|#\s*(?:include|define|if)|=|->|\[|</.test(content)) return true;
   if (/\b(?:class|interface|protocol|trait|impl|extends|implements|expect|actual)\b/.test(content)) return true;
   // Drupal hook wiring lives in .module/.install/.theme/.inc and *_alter / invokeAll sites.
   if (/\.(?:module|install|theme|inc)$/.test(filePath) || /\b(?:invokeAll|module_implements|drupal_alter|module_invoke)\s*\(/.test(content)) return true;
@@ -7551,6 +7552,9 @@ export const SYNTH_PASSES: SynthPassDef[] = [
     gate: (has) => has('c', 'cpp'),
     run: (q, c, y, sub) => cFnPointerDispatchEdges(q, c, y, sub),
   },
+  // `Txn::Put(…)` in `template <typename Txn> class Mixin` onto each class the project writes as `Txn`.
+  // After the other C++ passes: a pair one of them bridges keeps its edge.
+  { name: 'cppTemplateEdges', gate: (has) => has('cpp'), run: (q, c, y) => cppTemplateArgumentEdges(q, c, y) },
   { name: 'goframeEdges', gate: (has) => has('go'), run: (_q, c, y) => goframeRouteEdges(c, y) },
   // `router.push(await helper())` — the helper's return literals are the screens.
   { name: 'expoRouterReturnEdges', gate: (has) => has(...JS_FAMILY), run: (_q, c, y) => expoRouterReturnEdges(c, y) },
