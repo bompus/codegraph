@@ -55,6 +55,7 @@ import type { CallSiteRow } from './graph';
 import { findNamedCopybooks, type NamedCopybook } from './graph/cobol-copybooks';
 import { ContextBuilder, createContextBuilder } from './context';
 import { Mutex, FileLock, escapesRoot } from './utils';
+import { LockUnavailableError } from './sync/lock-unavailable';
 import { logWarn } from './errors';
 import type { FileWatcher, WatchOptions, PendingFile } from './sync';
 import { EXTRACTION_VERSION } from './extraction/extraction-version';
@@ -240,6 +241,8 @@ export class CodeGraph {
 
   // File lock for preventing concurrent writes across processes (CLI, MCP, git hooks)
   private fileLock: FileLock;
+  // Only recreate() hands us an acquired lock, for the first write that follows.
+  private hasRebuildLock: boolean;
   /** Files whose synthesized edges await a refresh (deferred incremental syncs). */
   private synthesisDirty = new Set<string>();
   private synthesisTimer: ReturnType<typeof setTimeout> | null = null;
@@ -256,14 +259,16 @@ export class CodeGraph {
   private constructor(
     db: DatabaseConnection,
     queries: QueryBuilder,
-    projectRoot: string
+    projectRoot: string,
+    rebuildLock?: FileLock
   ) {
     this.db = db;
     this.queries = queries;
     this.projectRoot = projectRoot;
-    this.fileLock = new FileLock(
+    this.fileLock = rebuildLock ?? new FileLock(
       path.join(getCodeGraphDir(projectRoot), 'codegraph.lock')
     );
+    this.hasRebuildLock = rebuildLock !== undefined;
     this.wireLayers();
   }
 
@@ -558,6 +563,10 @@ export class CodeGraph {
    * full re-index could never recover the bad state (#1067). Discarding the
    * files is O(1) regardless of size, reclaims the disk, and sidesteps opening
    * (and running migrations against) the poisoned database entirely.
+   *
+   * Takes the write lock before removing any database file. The returned
+   * instance holds it until its first indexAll(), indexFiles() or sync()
+   * finishes, or it is closed.
    */
   static async recreate(projectRoot: string): Promise<CodeGraph> {
     await extraction().initGrammars();
@@ -570,25 +579,37 @@ export class CodeGraph {
     }
 
     const dbPath = getDatabasePath(resolvedRoot);
+    const lock = new FileLock(path.join(path.dirname(dbPath), 'codegraph.lock'));
     try {
-      removeDatabaseFiles(dbPath);
-    } catch (err) {
-      // POSIX unlinks an open file fine; this fires mainly on Windows when a
-      // live daemon/MCP server still holds the database. Turn the raw EBUSY into
-      // an actionable instruction instead of a generic failure.
-      const reason = err instanceof Error ? err.message : String(err);
-      throw new Error(
-        `Could not rebuild the index — the database file is in use (${reason}). ` +
-          `Stop any running CodeGraph MCP server/daemon for this project and retry, ` +
-          `or remove the ${getCodeGraphDir(resolvedRoot)} directory and run "codegraph init".`
-      );
+      lock.acquire();
+    } catch {
+      throw new LockUnavailableError('Could not acquire file lock - another process may be indexing');
     }
 
-    // Re-create an empty, freshly-schema'd database at the same path.
-    const db = DatabaseConnection.initialize(dbPath);
-    const queries = new QueryBuilder(db.getDb());
+    try {
+      try {
+        removeDatabaseFiles(dbPath);
+      } catch (err) {
+        // POSIX unlinks an open file fine; this fires mainly on Windows when a
+        // live daemon/MCP server still holds the database. Turn the raw EBUSY into
+        // an actionable instruction instead of a generic failure.
+        const reason = err instanceof Error ? err.message : String(err);
+        throw new Error(
+          `Could not rebuild the index — the database file is in use (${reason}). ` +
+            `Stop any running CodeGraph MCP server/daemon for this project and retry, ` +
+            `or remove the ${path.dirname(dbPath)} directory and run "codegraph init".`
+        );
+      }
 
-    return new CodeGraph(db, queries, resolvedRoot);
+      // Re-create an empty, freshly-schema'd database at the same path.
+      const db = DatabaseConnection.initialize(dbPath);
+      const queries = new QueryBuilder(db.getDb());
+
+      return new CodeGraph(db, queries, resolvedRoot, lock);
+    } catch (err) {
+      lock.release();
+      throw err;
+    }
   }
 
   /**
@@ -657,6 +678,7 @@ export class CodeGraph {
     if (this.deferredSynthesisTimer) { clearTimeout(this.deferredSynthesisTimer); this.deferredSynthesisTimer = null; }
     this.unwatch();
     // Release file lock if held
+    this.hasRebuildLock = false;
     this.fileLock.release();
     this.db.close();
   }
@@ -680,7 +702,7 @@ export class CodeGraph {
   async indexAll(options: IndexOptions = {}): Promise<IndexResult> {
     return this.indexMutex.withLock(async () => {
       try {
-        this.fileLock.acquire();
+        this.acquireWriteLock();
       } catch {
         return { success: false, filesIndexed: 0, filesSkipped: 0, filesErrored: 0, nodesCreated: 0, edgesCreated: 0, errors: [{ message: 'Could not acquire file lock - another process may be indexing', severity: 'error' as const }], durationMs: 0 };
       }
@@ -1054,6 +1076,12 @@ export class CodeGraph {
     });
   }
 
+  /** Take the write lock for one operation, which releases it; the one recreate() took counts. */
+  private acquireWriteLock(): void {
+    if (!this.hasRebuildLock) this.fileLock.acquire();
+    this.hasRebuildLock = false;
+  }
+
   /**
    * Index specific files
    *
@@ -1062,7 +1090,7 @@ export class CodeGraph {
   async indexFiles(filePaths: string[]): Promise<IndexResult> {
     return this.indexMutex.withLock(async () => {
       try {
-        this.fileLock.acquire();
+        this.acquireWriteLock();
       } catch {
         return { success: false, filesIndexed: 0, filesSkipped: 0, filesErrored: 0, nodesCreated: 0, edgesCreated: 0, errors: [{ message: 'Could not acquire file lock - another process may be indexing', severity: 'error' as const }], durationMs: 0 };
       }
@@ -1216,7 +1244,7 @@ export class CodeGraph {
     }
     return this.indexMutex.withLock(async () => {
       try {
-        this.fileLock.acquire();
+        this.acquireWriteLock();
       } catch (err) {
         throw new (sync().LockUnavailableError)(
           `Sync could not acquire the file lock; retry when the index is available. ${err instanceof Error ? err.message : String(err)}`
@@ -1241,13 +1269,9 @@ export class CodeGraph {
         );
       }
       if (this.pendingFullReconcile) {
-        // `codegraph index` recreates the file, THEN takes the write lock in
-        // indexAll. A sync landing in that gap would otherwise run a full
-        // reconcile of the empty file and hold the lock the rebuild is about
-        // to ask for. A fresh file with no index_state yet is that rebuild:
-        // step aside (lock contention, the watcher retries) and reconcile in
-        // full once it is done. Bounded, so a rebuild that died before
-        // indexing does not park the watcher forever.
+        // The lock above keeps sync out of a live rebuild. If the rebuild
+        // stopped before indexAll set index_state, give the fresh empty file
+        // a bounded grace period before reconciling it.
         if (this.getIndexState() === null && this.isFreshlyRecreated()) {
           this.fileLock.release();
           throw new (sync().LockUnavailableError)('A rebuild of this index is in progress; retry when it finishes.');

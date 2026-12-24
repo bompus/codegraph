@@ -241,6 +241,8 @@ impl KernelResolver {
         }
         Some(body)
     }
+    /// The `use`s in reach at a byte offset, innermost first. An inline module
+    /// sees its parent's only through `use super::*`.
     pub(in super::super) fn rust_visible_uses(
         &mut self,
         file: &str,
@@ -256,6 +258,7 @@ impl KernelResolver {
             .unwrap_or(tree.root_node());
         let mut out = Vec::new();
         let mut seen = HashSet::new();
+        let mut sees_parent = false;
         loop {
             for child in rust_children(n) {
                 if child.kind() != "use_declaration" {
@@ -264,6 +267,7 @@ impl KernelResolver {
                 let mut leaves = Vec::new();
                 rust_use_leaves(child, text, &[], &mut leaves);
                 for (name, path) in leaves {
+                    sees_parent |= name == "*" && path == ["super"];
                     if name == "*" || seen.insert(name.clone()) {
                         out.push((
                             name,
@@ -277,6 +281,9 @@ impl KernelResolver {
                         ));
                     }
                 }
+            }
+            if n.kind() == "mod_item" && !std::mem::replace(&mut sees_parent, false) {
+                break;
             }
             let Some(parent) = n.parent() else { break };
             n = parent;
