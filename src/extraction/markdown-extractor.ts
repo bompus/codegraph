@@ -1,6 +1,6 @@
 import * as path from 'path';
 import { Node, Edge, ExtractionResult, ExtractionError, UnresolvedReference, EdgeKind } from '../types';
-import { generateNodeId } from './tree-sitter-helpers';
+import { generateNodeId, sliceUnits } from './tree-sitter-helpers';
 
 interface HeadingInfo {
   id: string;
@@ -735,7 +735,7 @@ export class MarkdownExtractor {
       .trim();
 
     if (!text) return undefined;
-    return text.length > 600 ? `${text.slice(0, 600)}...` : text;
+    return text.length > 600 ? `${sliceUnits(text, 600)}...` : text;
   }
 
   /**
@@ -770,7 +770,7 @@ export class MarkdownExtractor {
     if (refs.length > 0) parts.push(`refs: ${refs.join(', ')}`);
     if (links.length > 0) {
       let text = links.join(', ');
-      if (text.length > 800) text = `${text.slice(0, 797).trimEnd()}...`;
+      if (text.length > 800) text = `${sliceUnits(text, 797).trimEnd()}...`;
       parts.push(`links: ${text}`);
     }
     if (commands.length > 0) parts.push(`commands: ${summarizeCommands(commands)}`);
@@ -1013,7 +1013,7 @@ function looksLikeCommandLine(raw: string, command: string): boolean {
 function summarizeCommands(commands: string[]): string {
   const text = commands.join(', ');
   return text.length > MAX_COMMAND_SUMMARY_CHARS
-    ? `${text.slice(0, MAX_COMMAND_SUMMARY_CHARS - 3).trimEnd()}...`
+    ? `${sliceUnits(text, MAX_COMMAND_SUMMARY_CHARS - 3).trimEnd()}...`
     : text;
 }
 
@@ -1082,7 +1082,7 @@ function stableIdentifier(text: string): string | null {
 function truncateForSignature(text: string, max: number): string {
   const stripped = stripInlineMarkdown(text).replace(/\s+/g, ' ').trim();
   if (stripped.length <= max) return stripped;
-  return `${stripped.slice(0, max - 3).trimEnd()}...`;
+  return `${sliceUnits(stripped, max - 3).trimEnd()}...`;
 }
 
 function extractCodeSpans(text: string): string[] {
