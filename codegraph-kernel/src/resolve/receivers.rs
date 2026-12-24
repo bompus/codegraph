@@ -782,6 +782,9 @@ impl KernelResolver {
         if bare == "Promise" {
             return Ok(None);
         }
+        if m.get(3).is_none() && candidates.iter().any(|n| self.is_overloaded_function(n, site)) {
+            return Ok(None);
+        }
         let mut factory_files: Vec<&str> = candidates.iter().map(|n| n.file_path.as_str()).collect();
         factory_files.sort_unstable();
         factory_files.dedup();

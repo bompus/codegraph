@@ -311,6 +311,7 @@ impl KernelResolver {
             self.node_by_opt_id(callee_id.as_deref())?
         };
         let Some(callee) = callee else { return Ok(None) };
+        if callee.kind == "function" && self.is_overloaded_function(&callee, r) { return Ok(None); }
         let ret_re = re!(r"\)\s*:\s*([A-Za-z0-9_$]+(?:<[A-Za-z0-9_$]+>)?)\s*$");
         let return_type = callee.return_type.clone().or_else(|| {
             callee
