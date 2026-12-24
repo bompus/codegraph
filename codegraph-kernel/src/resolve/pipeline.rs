@@ -1466,6 +1466,7 @@ if r.language == "dart" && r.reference_kind == "references"
             return Ok(ResolveOutcome::unresolved());
         }
         winner=self.retarget_overload(winner,r)?;
+        winner.node = self.python_implementation(winner.node, r)?;
         if r.reference_kind == "calls" {
             // memberName = the last `.` segment — `Cls::member` and bare
             // names carry none (no '.' → bare arm); `a.b::c` yields `b::c`,
