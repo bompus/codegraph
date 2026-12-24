@@ -64,8 +64,10 @@ impl KernelResolver {
         }
         let Some(lines) = self.read_file(&n.file_path) else { return true };
         // On the declaration's line or a statement of its own: `window.btoa = btoa`.
-        let code = awaited::blank_string_contents(&awaited::strip_ts_comments(lines.text()));
-        re!(r"(?:^|[^\w$.])(?:window|globalThis|global|self)\s*\.\s*([\w$]+)\s*=(?:[^=]|$)")
-            .captures_iter(&code).any(|m| m[1] == *n.name)
+        lines.js_global_assignments.get_or_init(|| {
+            let code = awaited::blank_string_contents(&awaited::strip_ts_comments(lines.text()));
+            re!(r"(?:^|[^\w$.])(?:window|globalThis|global|self)\s*\.\s*([\w$]+)\s*=(?:[^=]|$)")
+                .captures_iter(&code).map(|m| m[1].to_string()).collect()
+        }).contains(&n.name)
     }
 }
