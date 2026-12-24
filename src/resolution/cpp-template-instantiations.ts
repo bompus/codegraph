@@ -13,8 +13,7 @@
  *
  *  - The template that declares the parameter is the class template around the
  *    reference or, for a member defined outside its class, the one whose head
- *    matches `C<T>::`; or the function template the reference is in. What goes
- *    through a class template that has specializations is left alone.
+ *    matches `C<T>::`; or the function template the reference is in.
  *  - An alias of a member of a parameter counts as that member, `using KeyGen =
  *    typename T::KeyGen;`, and so does a variable declared with such a type:
  *    `shard.Clear()` on a `CacheShard& shard`.
@@ -28,6 +27,8 @@
  *  - An argument is a project class by the lookup a declared type gets, in a
  *    file that sees it. Anything else (`std::string`, `int`, a pointer) gives
  *    no edge, and takes nothing from the other instantiations.
+ *  - An instantiation a specialization takes runs the specialization's members,
+ *    not the members of the template it specializes.
  *  - The member must be that class's own or inherited; a constructor is the one
  *    that takes as many arguments.
  *
@@ -42,9 +43,10 @@ import type { CppPlace } from '../extraction/kernel/loader';
 import type { MaybeYield } from './cooperative-yield';
 import type { ResolutionContext, UnresolvedRef } from './types';
 import {
-  addNamesBeforeAngle, argumentsBetween, closingAngle, cppCodeText, cppNamespaceBlocks, cppTemplateHeads, cppTypeNamesDeclared, cppTypeSegments,
-  isGlobalCppName, qualifiersBefore, splitTopLevel, stripCppTemplateArguments, type CppNamespaceBlock, type CppTemplateParameter,
+  addNamesBeforeAngle, argumentsBetween, closingAngle, cppCodeText, cppNamespaceBlocks, cppTemplateHeads, cppTemplateParametersIn, cppTypeNamesDeclared,
+  cppTypeSegments, isGlobalCppName, qualifiersBefore, splitTopLevel, stripCppTemplateArguments, type CppNamespaceBlock, type CppTemplateParameter,
 } from './cpp-template-text';
+import { cppTemplateArgumentKey } from './cpp-specializations';
 import { escapeRegExp } from '../utils';
 import { LRUCache } from './lru-cache';
 import { makeLineAt } from './synth-utils';
@@ -83,15 +85,25 @@ const CLASS_SPECIFIER = String.raw`(?:\[\[[^\]]*\]\]\s*|(?:__attribute__|__decls
 /** A class head right before a name: `struct EXPORT ns::`. */
 const CLASS_HEAD = new RegExp(String.raw`\b(?:class|struct|union)\b\s*${CLASS_SPECIFIER}*(?:[\w:]+::\s*)?$`);
 /** The template head a class keyword follows: `template <class T> EXPORT `. */
-const HEAD_BEFORE_CLASS = new RegExp(String.raw`\btemplate\s*<[^;{}]*>\s*${CLASS_SPECIFIER}*$`);
+const HEAD_BEFORE_CLASS = new RegExp(String.raw`\btemplate\s*<([^;{}]*)>\s*${CLASS_SPECIFIER}*$`);
+
+/** How the index names a class it reads no name for, such as a specialization. */
+const ANONYMOUS = '<anonymous>';
+/** A class declaration that writes template arguments after its name, up to the `<`. */
+const SPECIALIZATION_HEAD = new RegExp(String.raw`^(?:class|struct|union)\b\s*${CLASS_SPECIFIER}*((?:[A-Za-z_]\w*\s*::\s*)*[A-Za-z_]\w*)\s*<`);
+/** Something only the arguments decide, which no comparison of what is written can: `std::enable_if_t<…>`. */
+const CONDITION = /\b(?:enable_if|void_t|disjunction|conjunction|negation|conditional|requires)\w*|\bis_\w+/;
 
 /** A template's head, as the declaration it belongs to writes it. */
 interface Template {
   /** One per template, whichever declaration of it a reference is in. */
   key: string;
   kind: 'class' | 'alias' | 'function';
+  /** The declaration of the template itself. */
   node: Node;
   parameters: readonly CppTemplateParameter[];
+  /** What a specialization writes after the name (`T*`, `int`), as it compares; null for the template itself. */
+  pattern: string | null;
 }
 
 /** A parameter of a template. */
@@ -137,10 +149,25 @@ interface Call {
   types?: readonly string[];
 }
 
-/** What a template's name is written as across the project: the arguments of each site, or null once it is specialized. */
-type Instantiations = ReadonlyArray<readonly Argument[]> | null;
+/** A specialization of a class template, `template <class T> class Name<T*>`: how each argument it writes reads one it is given. */
+interface Specialization {
+  written: string;
+  items: ReadonlyArray<{
+    /** Takes the argument, and reads the parameters it names out of it; null for one only the arguments decide (`enable_if_t<…>`), or that takes any. */
+    shape: RegExp | null;
+    text: string;
+    names: readonly string[];
+    pack: boolean;
+  }>;
+}
 
-const slotKey = (slot: Slot): string => `${slot.template.key}#${slot.index}`;
+/** What a template's name is written as across the project: the arguments of each site, and its specializations. */
+interface Written {
+  instantiations: Argument[][];
+  specializations: Specialization[];
+}
+
+const slotKey = (slot: Slot): string => `${slot.template.key}#${slot.index}#${slot.template.pattern ?? ''}`;
 const scopeOf = (qualified: string): string => qualified.slice(0, Math.max(0, qualified.lastIndexOf('::')));
 const endOf = (n: Node): number => n.endLine ?? n.startLine;
 
@@ -148,11 +175,48 @@ const endOf = (n: Node): number => n.endLine ?? n.startLine;
 const isOwnHead = (args: readonly string[], head: readonly CppTemplateParameter[]): boolean =>
   args.length === head.length && args.every((a, k) => a.replace(/\s*\.\.\.$/, '') === head[k]!.name);
 
+/** A specialization, from the arguments it writes and its head. */
+function specializationOf(args: readonly string[], parameters: readonly CppTemplateParameter[]): Specialization {
+  const own = new Set(parameters.flatMap((p) => (p.name ? [p.name] : [])));
+  const items = args.map((text) => {
+    const bare = text.replace(/\.\.\.$/, '');
+    if (own.has(bare)) return { text, names: [bare], pack: bare !== text, shape: null };
+    const names = (text.match(/[A-Za-z_]\w*/g) ?? []).filter((w) => own.has(w));
+    if (names.length > 0 && CONDITION.test(text)) return { text, names: [], pack: false, shape: null };
+    return { text, names, pack: false, shape: new RegExp(`^${text.split(/([A-Za-z_]\w*)/).map((part) => (own.has(part) ? '(.+)' : escapeRegExp(part))).join('')}$`) };
+  });
+  return { written: args.join(), items };
+}
+
+/**
+ * What a specialization binds its parameters to, when `args` can be taken by
+ * it: `Foo` for `T` of `Name<T*>` given `Name<Foo*>`. Null when what each side
+ * writes tells it isn't taken; what can't be told counts as taken.
+ */
+function bindings({ items }: Specialization, primary: readonly CppTemplateParameter[], args: readonly string[]): Map<string, string[]> | null {
+  const bound = new Map<string, string[]>();
+  for (const [i, { shape, text, names, pack }] of items.entries()) {
+    const fallback = primary[i]?.fallback;
+    const given = args[i] ?? (fallback ? cppTemplateArgumentKey(fallback) : null);
+    if (!shape) {
+      if (names[0]) bound.set(names[0], [...(bound.get(names[0]) ?? []), ...(pack ? args.slice(i) : given === null ? [] : [given])]);
+      continue;
+    }
+    // (One side may spell a scope the other leaves out: `ns::Foo` and `Foo`.)
+    if (given === null) return null;
+    if (names.length === 0 && (given.endsWith(`::${text}`) || text.endsWith(`::${given}`))) continue;
+    const m = shape.exec(given);
+    if (!m) return null;
+    names.forEach((name, k) => bound.set(name, [m[k + 1]!]));
+  }
+  return bound;
+}
+
 class TemplateInstantiations {
   private readonly sources = new LRUCache<string, { text: string; lineAt: (offset: number) => number; blocks?: CppNamespaceBlock[] } | null>(MAX_FILES_HELD);
   private readonly declarations = new LRUCache<string, Node[]>(MAX_FILES_HELD);
   private readonly templates = new Map<string, readonly Template[]>();
-  private readonly written = new Map<string, Instantiations>();
+  private readonly written = new Map<string, Written>();
   private readonly calls = new Map<string, readonly Call[] | null>();
   private readonly seen = new Map<string, boolean>();
   private readonly includers = new Map<string, ReadonlySet<string>>();
@@ -219,14 +283,33 @@ class TemplateInstantiations {
     return cppTemplateHeads(this.lines(node.filePath), node.startLine, node.startColumn);
   }
 
-  private classTemplate(decl: Node, parameters: readonly CppTemplateParameter[]): Template {
-    return { key: `class:${decl.qualifiedName}@${decl.filePath}`, kind: 'class', node: decl, parameters };
+  /** The class template `decl`, or with `args` that aren't its own head, the specialization of it that writes them. */
+  private classTemplate(decl: Node, parameters: readonly CppTemplateParameter[], args: readonly string[] | null): Template {
+    const pattern = args && !isOwnHead(args, parameters) ? args.map(cppTemplateArgumentKey).join() : null;
+    return { key: `class:${decl.qualifiedName}@${decl.filePath}`, kind: 'class', node: decl, parameters, pattern };
+  }
+
+  /**
+   * The class template a class declaration's head belongs to. A specialization
+   * has no name of its own in the index, so that is read from what it writes,
+   * `struct Traits<T*, int>`, and found as any name is.
+   */
+  private templateOfClass(node: Node, head: readonly CppTemplateParameter[]): Template | null {
+    const text = this.lines(node.filePath).slice(node.startLine - 1, node.startLine + 7).join('\n').slice(node.startColumn);
+    const written = SPECIALIZATION_HEAD.exec(text);
+    const close = written ? closingAngle(text, written[0].length - 1) : -1;
+    const args = close < 0 ? null : argumentsBetween(text, written![0].length - 1, close).map((a) => a.text);
+    if (node.name !== ANONYMOUS) return this.classTemplate(node, head, args);
+    const found = args && this.named(written![1]!.replace(/\s+/g, ''), {
+      filePath: node.filePath, line: node.startLine, column: 0, fromNodeId: '', scope: scopeOf(node.qualifiedName), templates: [], parameters: new Set(),
+    });
+    return found && CLASS_KINDS.has(found.kind) ? this.classTemplate(found, head, args) : null;
   }
 
   /**
    * The class templates a definition outside its class writes in its
    * declarator (`template <class T> void C<T>::f()`), innermost first, after a
-   * member template's own head. (A specialization's arguments are no head.)
+   * member template's own head.
    */
   private outOfLineTemplates(node: Node, heads: ReadonlyArray<readonly CppTemplateParameter[]>): Template[] {
     const text = this.lines(node.filePath).slice(node.startLine - 1, node.startLine + 11).join('\n').slice(node.startColumn);
@@ -234,14 +317,14 @@ class TemplateInstantiations {
     const written = name ? qualifiersBefore(text, name.index + 2).filter((q) => q.args) : [];
     const out: Template[] = [];
     if (heads.length !== written.length && heads.length !== written.length + 1) return out;
-    if (heads.length === written.length + 1) out.push({ key: `own:${node.id}`, kind: CLASS_KINDS.has(node.kind) ? 'class' : 'function', node, parameters: heads[heads.length - 1]! });
+    if (heads.length === written.length + 1) out.push({ key: `own:${node.id}`, kind: CLASS_KINDS.has(node.kind) ? 'class' : 'function', node, parameters: heads[heads.length - 1]!, pattern: null });
     const segments = node.qualifiedName.split('::');
     for (let i = written.length - 1; i >= 0; i--) {
       const { name: owner, args } = written[i]!;
       const at = segments.lastIndexOf(owner, segments.length - 2);
       const decls = at < 0 ? [] : this.ctx.getNodesByQualifiedName(segments.slice(0, at + 1).join('::')).filter((n) => CLASS_KINDS.has(n.kind));
       const decl = decls.find((n) => n.filePath === node.filePath) ?? decls.find((n) => this.sees(node.filePath, n));
-      if (decl && isOwnHead(args!, heads[i]!)) out.push(this.classTemplate(decl, heads[i]!));
+      if (decl && heads[i]!.length > 0) out.push(this.classTemplate(decl, heads[i]!, args));
     }
     return out;
   }
@@ -260,10 +343,13 @@ class TemplateInstantiations {
       if (CLASS_KINDS.has(node.kind)) {
         // `template <class T> struct List<T>::Node {`: its head is `List`'s.
         if (/^(?:class|struct|union)\s[^{;]*>\s*::/.test(text)) out.push(...this.outOfLineTemplates(node, heads));
-        else out.push(this.classTemplate(node, own));
-      } else if (node.kind === 'type_alias') out.push({ key: `alias:${node.qualifiedName}@${node.filePath}`, kind: 'alias', node, parameters: own });
+        else {
+          const template = this.templateOfClass(node, own);
+          if (template) out.push(template);
+        }
+      } else if (node.kind === 'type_alias') out.push({ key: `alias:${node.qualifiedName}@${node.filePath}`, kind: 'alias', node, parameters: own, pattern: null });
       else if (FUNCTION_KINDS.has(node.kind)) {
-        if (around || !scopeOf(node.qualifiedName)) out.push({ key: `own:${node.id}`, kind: 'function', node, parameters: own });
+        if (around || !scopeOf(node.qualifiedName)) out.push({ key: `own:${node.id}`, kind: 'function', node, parameters: own, pattern: null });
         else out.push(...this.outOfLineTemplates(node, heads));
       }
     }
@@ -431,13 +517,13 @@ class TemplateInstantiations {
     return found?.exact ? found.node : null;
   }
 
-  /** The arguments of every `name<…>` a class or alias template is written as, in file and offset order; null when it has specializations. */
-  private async writtenAs(template: Template): Promise<Instantiations> {
+  /** Every `name<…>` a class or alias template is written as, and its specializations, in file and offset order. */
+  private async writtenAs(template: Template): Promise<Written> {
     const hit = this.written.get(template.key);
-    if (hit !== undefined) return hit;
-    const out: Argument[][] = [];
+    if (hit) return hit;
+    const out: Written = { instantiations: [], specializations: [] };
+    this.written.set(template.key, out);
     const { name } = template.node;
-    let specialized = false;
     for (const file of this.filesNaming.get(name) ?? []) {
       if ((++this.scanned & 15) === 0) await this.onYield();
       const source = this.source(file);
@@ -456,13 +542,13 @@ class TemplateInstantiations {
         if (found?.qualifiedName !== template.node.qualifiedName || !this.sees(file, template.node)) continue;
         // `template class Name<Foo>;` instantiates; `template <…> class Name<T*> {` specializes.
         const keyword = CLASS_HEAD.exec(before);
-        if (keyword && /^\s*(?:[{;]|:(?!:)|final\b)/.test(text.slice(close + 1, close + 8)) && HEAD_BEFORE_CLASS.test(before.slice(0, keyword.index))) specialized = true;
-        else out.push(argumentsBetween(text, open, close).map((a) => ({ text: a.text, place: { ...place, line: source.lineAt(a.offset) } })));
+        const head = keyword && /^\s*(?:[{;]|:(?!:)|final\b)/.test(text.slice(close + 1, close + 8)) ? HEAD_BEFORE_CLASS.exec(before.slice(0, keyword.index)) : null;
+        const args = argumentsBetween(text, open, close);
+        if (head) out.specializations.push(specializationOf(args.map((a) => cppTemplateArgumentKey(a.text)), cppTemplateParametersIn(head[1]!)));
+        else out.instantiations.push(args.map((a) => ({ text: a.text, place: { ...place, line: source.lineAt(a.offset) } })));
       }
     }
-    const result = specialized ? null : out;
-    this.written.set(template.key, result);
-    return result;
+    return out;
   }
 
   /** A function template's calls, in file and line order; null past the cap. */
@@ -511,7 +597,12 @@ class TemplateInstantiations {
     return /\*\s*(?:const\s*)?$/.test(given) ? given.replace(/\*\s*(?:const\s*)?$/, '').trim() : null;
   }
 
-  /** The arguments each instantiation gives a parameter, its default for one it doesn't write; null when they aren't read. */
+  /** The head of the template itself, whichever declaration of it or its specializations a reference is in. */
+  private primaryParameters({ node, parameters, pattern }: Template): readonly CppTemplateParameter[] {
+    return pattern === null ? parameters : this.headsOf(node).pop() ?? [];
+  }
+
+  /** The arguments each instantiation gives a parameter, once specializations have taken theirs; its default for one it doesn't write. Null past the cap. */
   private async argumentsOf({ template, index }: Slot): Promise<Argument[] | null> {
     if (template.kind === 'function') {
       return this.callsOf(template)?.flatMap((call): Argument[] => {
@@ -524,10 +615,23 @@ class TemplateInstantiations {
     const parameter = template.parameters[index]!;
     const decl = template.node;
     const fallback: Argument[] = parameter.fallback === null ? [] : [{ text: parameter.fallback, place: this.placeIn(decl, decl.startLine) }];
-    return (await this.writtenAs(template))?.flatMap((args) => {
+    const { instantiations, specializations } = await this.writtenAs(template);
+    const primary = this.primaryParameters(template);
+    return instantiations.flatMap((args) => {
+      const given = specializations.length > 0 ? args.map((a) => cppTemplateArgumentKey(a.text)) : [];
+      const taken = specializations.flatMap((spec) => {
+        const bound = bindings(spec, primary, given);
+        return bound ? [{ spec, bound }] : [];
+      });
+      if (template.pattern !== null) {
+        // A specialization's own members, from the instantiations only it takes.
+        if (taken.length !== 1 || taken[0]!.spec.written !== template.pattern || !args[0]) return [];
+        return (taken[0]!.bound.get(parameter.name ?? '') ?? []).map((text) => ({ text, place: args[0]!.place }));
+      }
+      if (taken.length > 0) return [];
       if (parameter.pack) return args.slice(index);
       return args[index] ? [args[index]!] : fallback;
-    }) ?? null;
+    });
   }
 
   /**

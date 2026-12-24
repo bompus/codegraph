@@ -44,15 +44,14 @@ const BOX = 'template <typename T> struct Box { void Run() { T::Make(); } };\n';
 
 describe('a specialization', () => {
   it.each([
-    ['template <> struct Box<int> {};'],
-    ['template <> API struct Box<int> {};'],
-    ['template <> struct LIB_API(1) Box<int> {};'],
-    ['template <> struct __declspec(dllexport) Box<int> {};'],
-    ['template <> struct __attribute__((visibility("default"))) Box<int> {};'],
-    ['template <> struct [[nodiscard]] alignas(8) Box<int> {};'],
-    ['template <typename U> API struct Box<U*> { void Go() {} };'],
-  ])('%s leaves the template alone', async (specialization) => {
-    expect(await reached({ 'all.cc': `${TYPES}${BOX}${specialization}\nBox<One> b;\n` })).toEqual([]);
+    ['template <> struct Box<One> {};'],
+    ['template <> API struct Box<One> {};'],
+    ['template <> struct LIB_API(1) Box<One> {};'],
+    ['template <> struct __declspec(dllexport) Box<One> {};'],
+    ['template <> struct __attribute__((visibility("default"))) Box<One> {};'],
+    ['template <> struct [[nodiscard]] alignas(8) Box<One> {};'],
+  ])('%s takes what it is written for', async (specialization) => {
+    expect(await reached({ 'all.cc': `${TYPES}${BOX}${specialization}\nBox<One> a;\nBox<Two> b;\n` })).toEqual(['all.cc: Two::Make']);
   });
 
   it('is not what an explicit instantiation behind a macro is', async () => {
