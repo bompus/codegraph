@@ -4,6 +4,11 @@ use crate::walker::named_kids;
 use crate::textutil::strip_js_ws;
 use super::*;
 
+/// PHP_DOCUMENT_ROOT (languages/php.ts): how an include built from the web
+/// server's root is written, followed by the path appended to it. The resolver
+/// places it under the project's web root.
+pub(crate) const DOCUMENT_ROOT: &str = "$_SERVER['DOCUMENT_ROOT']";
+
 impl<'t> Walker<'t> {
     /// pushPhpUseRef (3563): `Foo\Bar\Baz` → an `imports` ref named
     /// `Foo\Bar::Baz`; a global-namespace name (no `\` after stripping one
@@ -16,9 +21,9 @@ impl<'t> Walker<'t> {
     }
 
     /// The path an include names without running code: a string literal, or
-    /// literals appended to the including file's own directory (#3298). None
-    /// for `$var`, interpolation, `$_SERVER['DOCUMENT_ROOT'] . '/x'`. Mirrored
-    /// by phpStaticIncludePath in languages/php.ts.
+    /// literals appended to the including file's own directory or to the web
+    /// server's root (#3298). None for `$var`, interpolation, `$base . '/x'`.
+    /// Mirrored by phpStaticIncludePath in languages/php.ts.
     fn static_include_path(&self, node: Node<'t>) -> Option<String> {
         let mut arg = node.named_child(0)?;
         if arg.kind() == "parenthesized_expression" {
@@ -41,6 +46,7 @@ impl<'t> Walker<'t> {
     /// `__DIR__ . '/inc/' . 'a.php'` or `dirname(__FILE__, 2) . '/a.php'`, with
     /// `DIRECTORY_SEPARATOR` read as `/`, written relative to the including file: `./inc/a.php`. The appended text
     /// must start with `/`, or the two run together, and name a file.
+    /// `$_SERVER['DOCUMENT_ROOT'] . '/inc/c.php'` is written behind DOCUMENT_ROOT.
     fn directory_include_path(&self, expr: Node<'t>) -> Option<String> {
         // `a . b . c` nests to the left.
         let mut parts = Vec::new();
@@ -52,7 +58,8 @@ impl<'t> Walker<'t> {
             parts.push(head.child_by_field_name("right")?);
             head = head.child_by_field_name("left")?;
         }
-        let up = self.own_directory(head)?;
+        let served = self.is_document_root(head);
+        let up = if served { 0 } else { self.own_directory(head)? };
         let mut path = String::new();
         for part in parts.into_iter().rev() {
             match self.literal_text(part) {
@@ -66,7 +73,16 @@ impl<'t> Walker<'t> {
         }
         // PHP reads `//` as `/`.
         let path = path.split('/').filter(|s| !s.is_empty()).collect::<Vec<_>>().join("/");
-        Some(if up == 0 { format!("./{path}") } else { format!("{}{path}", "../".repeat(up)) })
+        Some(if served { format!("{DOCUMENT_ROOT}/{path}") } else if up == 0 { format!("./{path}") } else { format!("{}{path}", "../".repeat(up)) })
+    }
+
+    /// `$_SERVER['DOCUMENT_ROOT']`, in either quote and with any spacing inside
+    /// the brackets: the folder the web server serves.
+    fn is_document_root(&self, head: Node<'t>) -> bool {
+        head.kind() == "subscript_expression"
+            && head.named_child_count() == 2
+            && head.named_child(0).is_some_and(|v| v.kind() == "variable_name" && self.text(v) == "$_SERVER")
+            && head.named_child(1).and_then(|key| self.literal_text(key)) == Some("DOCUMENT_ROOT")
     }
 
     /// How many directories above the including file's own `head` names.

@@ -314,7 +314,7 @@ mod tests {
             db_path: db.to_string_lossy().into_owned(), project_root: dir.to_string_lossy().into_owned(), aliases: None,
             scoped_aliases: None, workspaces: None, go_modules: None, cpp_include_dirs: None, node_builtin_specifiers: Vec::new(),
             frameworks_active: false, framework_names: None, ambiguous_name_ceiling: None, generation: None,
-            supertypes_complete: None, snapshot: Some(true), query_lookups: None,
+            supertypes_complete: None, snapshot: Some(true), query_lookups: None, php_web_root: None,
         }).unwrap();
         let node = |r: &KernelResolver, name: &str| r.nodes_by_name(name).ok().and_then(|l| l.first().cloned()).unwrap();
         let (in_companion, in_builder) = (node(&resolver, "inCompanion"), node(&resolver, "inBuilder"));

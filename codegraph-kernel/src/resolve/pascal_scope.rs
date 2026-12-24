@@ -389,7 +389,7 @@ impl KernelResolver {
     /// routine-holding field or variable the project declares by that name.
     pub(super) fn gate_pascal_call(
         &mut self,
-        out: ResolveOutcome,
+        mut out: ResolveOutcome,
         r: &ResolveRefIn,
     ) -> Res<ResolveOutcome> {
         let Some(tid) = &out.target_node_id else {
@@ -402,9 +402,9 @@ impl KernelResolver {
             return self.gate_pascal_data_call(&target, out, r);
         }
         if self.pascal_is_nested_routine(&target)? {
-            return self.gate_pascal_nested_target(out, r);
+            out = self.gate_pascal_nested_target(out, r)?;
         }
-        Ok(out)
+        self.fit_pascal_overload(out, r)
     }
 
     /// See gate_pascal_call: a call resolved to data.

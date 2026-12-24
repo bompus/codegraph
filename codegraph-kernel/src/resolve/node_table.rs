@@ -519,6 +519,13 @@ pub(super) struct KBinding {
     pub(super) line: i64,
 }
 
+impl KBinding {
+    /// A JS/TS import a function or a block holds, not the module.
+    pub(super) fn is_scoped_import(&self) -> bool {
+        self.kind == "import" && self.storage.as_deref() == Some("scoped")
+    }
+}
+
 /// ImportMapping (import-resolver.ts).
 #[derive(Clone, Debug)]
 pub(super) struct KImport {

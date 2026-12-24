@@ -1185,6 +1185,17 @@ impl KernelResolver {
         // is loaded exactly as written: PHP adds no extension (#3298). A path
         // that names no indexed file is a dead end, never a name match.
         if is_php_include_path_ref(r) {
+            // `$_SERVER['DOCUMENT_ROOT'] . '/x.php'` goes under the web root,
+            // exactly as written and never outside the project. Without one it
+            // names nothing: a guess at the project root would link
+            // `public/index.php`'s `/config.php` to the root's config.php.
+            if let Some(written) = r.reference_name.strip_prefix(crate::php::imports::DOCUMENT_ROOT) {
+                let Some(root) = self.php_web_root.clone() else { return Ok(None) };
+                let target = pos_relative(&self.root_abs, &pos_resolve(&self.root_abs, format!("{root}{written}").trim_start_matches('/')));
+                if escapes_root(&target) || !self.file_exists(&target) { return Ok(None); }
+                return Ok(self.nodes_in_file(&target)?.iter().find(|n| n.kind == "file")
+                    .map(|n| KCand { node: n.clone(), confidence: 0.9, resolved_by: "import" }));
+            }
             let from_dir = pos_dirname(&pos_join(&self.root_abs, &r.file_path)).to_string();
             let rel = pos_relative(&self.root_abs, &pos_resolve(&from_dir, &r.reference_name));
             let resolved = if self.file_exists(&rel) {
@@ -1338,11 +1349,36 @@ impl KernelResolver {
             }
         }
 
+        // An import a function or block holds (`const { x } = await import('./a')`)
+        // binds the name there alone: of the bindings around the ref the
+        // innermost is its own, and outside them all only the module's count.
+        // (The class of a receiver, `Emails` for `this.emails.send()`, is asked
+        // for where it isn't written: its binding is wherever the field was set.)
+        let head = r.reference_name.split('.').next().unwrap_or("");
+        let mut scoped = None;
+        if is_esm_import_language(&r.language) && imports.iter().any(|i| i.local_name == head) {
+            let rows = self.bindings(&r.file_path)?;
+            let own = || rows.iter().filter(|b| b.kind == "import" && b.name == head);
+            if own().any(|b| b.is_scoped_import()) {
+                let around = own()
+                    .filter(|b| !b.is_scoped_import() || b.scope_start <= r.line && r.line <= b.scope_end)
+                    .min_by_key(|b| (!b.is_scoped_import(), b.scope_end - b.scope_start));
+                if let Some(b) = around {
+                    scoped = Some((b.target_spec.clone().unwrap_or_default(), b.target_name.clone().unwrap_or_else(|| b.name.clone())));
+                } else {
+                    let lines = self.read_file(&r.file_path);
+                    let line = lines.as_ref().and_then(|l| l.get((r.line - 1).max(0) as usize));
+                    if line.is_some_and(|l| super::cpp_implicit_this::contains_word(l, head)) {
+                        return Ok(None);
+                    }
+                }
+            }
+        }
         for imp in imports.iter() {
             let is_member = r
                 .reference_name
                 .starts_with(&format!("{}.", imp.local_name));
-            if imp.local_name != r.reference_name && !is_member {
+            if imp.local_name != r.reference_name && !is_member || scoped.as_ref().is_some_and(|(source, name)| *source != imp.source || *name != imp.exported_name) {
                 continue;
             }
             let mut resolved_path =
@@ -1746,8 +1782,8 @@ impl KernelResolver {
     }
 
     /// A member call on a module's anonymous default instance,
-    /// `export default new ApiClient()`: the method on the class the
-    /// exporting module binds to that name.
+    /// `export default new ApiClient()` or `module.exports = new ApiClient()`:
+    /// the method on the class the exporting module binds to that name.
     fn resolve_default_instance_member(
         &mut self,
         module_path: &str,
@@ -1756,7 +1792,7 @@ impl KernelResolver {
     ) -> Res<Option<KCand>> {
         let Some(lines) = self.read_file(module_path) else { return Ok(None) };
         let text = lines.text();
-        let Some((type_name, at)) = re!(r"(?m)^[ \t]*export[ \t]+default[ \t]+new[ \t]+([A-Za-z_$][A-Za-z0-9_$]*)[ \t]*[(<]")
+        let Some((type_name, at)) = re!(r"(?m)^[ \t]*(?:export[ \t]+default|(?:exports[ \t]*=[ \t]*)?module\.exports[ \t]*=)[ \t]*new[ \t]+([A-Za-z_$][A-Za-z0-9_$]*)[ \t]*(?:[(<;]|$)")
             .captures(text)
             .and_then(|c| c.get(1))
             .map(|m| (m.as_str().to_string(), m.start()))

@@ -436,7 +436,8 @@ impl KernelResolver {
                 Ok(None)
             }
             "tuple_pattern" | "slice_pattern" => {
-                for (i, c) in rust_children(pattern).into_iter().enumerate() {
+                let places = (0..pattern.child_count()).filter_map(|i| pattern.child(i)).filter(|n| (n.is_named() || n.kind() == "_") && !n.kind().ends_with("_comment"));
+                for (i, c) in places.enumerate() {
                     let ty = value.as_ref().and_then(|v| {
                         let t = v.text.trim().trim_start_matches('&').trim();
                         let t = t.strip_prefix('(')?.strip_suffix(')')?;
@@ -456,11 +457,12 @@ impl KernelResolver {
                 let path = ty.map(|t| rust_text(t, text)).unwrap_or("");
                 let leaf = path.rsplit("::").next().unwrap_or(path);
                 let fields: Vec<_> = (0..pattern.child_count()).filter_map(|i| pattern.child(i))
-                    .filter(|n| (n.is_named() || n.kind() == "_") && Some(n.id()) != ty.map(|n| n.id()))
+                    .filter(|n| (n.is_named() || n.kind() == "_") && !n.kind().ends_with("_comment") && Some(n.id()) != ty.map(|n| n.id()))
                     .collect();
                 for (i, c) in fields.into_iter().enumerate() {
                     let field_name = c.child_by_field_name("name").map(|n| rust_text(n, text));
-                    let field_pattern = c.child_by_field_name("pattern").unwrap_or(c);
+                    let renamed = c.child_by_field_name("pattern");
+                    let field_pattern = renamed.unwrap_or(c);
                     let ty = if matches!(leaf, "Some" | "Ok" | "Err") {
                         value.as_ref().and_then(|v| {
                             type_head(&v.text)
@@ -471,13 +473,14 @@ impl KernelResolver {
                     } else {
                         self.rust_pattern_field(path, field_name, i, value.as_ref(), r, depth + 1)?
                     };
+                    // `Wrapper { inner }` binds the field's name, `Wrapper { inner: x }` only `x`.
+                    if renamed.is_none() && field_name == Some(name) {
+                        return Ok(Some(ty));
+                    }
                     if let Some(found) =
                         self.rust_pattern_type(field_pattern, name, ty, r, text, depth + 1)?
                     {
                         return Ok(Some(found));
-                    }
-                    if field_name == Some(name) {
-                        return Ok(Some(value.clone()));
                     }
                 }
                 Ok(None)
@@ -650,13 +653,18 @@ impl KernelResolver {
                 "function_item" | "function_signature_item" | "closure_expression"
             ) {
                 if let Some(params) = scope.child_by_field_name("parameters") {
-                    for param in rust_children(params) {
+                    let params = rust_children(params);
+                    let only = params.len() == 1 && scope.kind() == "closure_expression";
+                    for param in params {
                         let pattern = param.child_by_field_name("pattern").unwrap_or(param);
-                        let ty = param.child_by_field_name("type").map(|t| Written {
+                        let mut ty = param.child_by_field_name("type").map(|t| Written {
                             text: rust_text(t, text).into(),
                             file: file.into(),
                             at: scope.start_byte(),
                         });
+                        if ty.is_none() && only && pattern_mentions(pattern, name, text) {
+                            ty = self.rust_closure_item(scope, text, file, r, depth + 1)?;
+                        }
                         if let Some(w) =
                             self.rust_pattern_type(pattern, name, ty, r, text, depth + 1)?
                         {
@@ -880,6 +888,14 @@ impl KernelResolver {
                         } else {
                             w
                         }));
+                    }
+                    // Still the `Option` or `Result` it is called on, borrowed, copied or moved out.
+                    if matches!(name, "as_deref" | "as_deref_mut" | "take" | "cloned" | "copied")
+                        && args.is_empty()
+                        && matches!(leaf, "Option" | "Result")
+                        && !self.rust_project_named(leaf)?
+                    {
+                        return Ok(Some(w));
                     }
                     if matches!(name, "unwrap" | "expect") && matches!(leaf, "Option" | "Result") {
                         return Ok(type_args.first().map(|x| w.with(x.clone())));
@@ -1179,6 +1195,52 @@ impl KernelResolver {
         }
         Ok(None)
     }
+    /// What a closure's only parameter is when no type is written on it: what
+    /// the std method the closure is handed to passes it. `rpc.as_mut()
+    /// .is_none_or(|r| …)` passes the `Option`'s value, `xs.iter()
+    /// .for_each(|x| …)` an item, `res.map_err(|e| …)` the error. None for a
+    /// closure bound to a name or handed to a free function, and where the
+    /// receiver is not std's own: a project type's `map` takes what it says.
+    fn rust_closure_item(
+        &mut self,
+        closure: tree_sitter::Node<'_>,
+        text: &str,
+        file: &str,
+        r: &ResolveRefIn,
+        depth: usize,
+    ) -> Res<Option<Written>> {
+        let Some(arguments) = closure.parent().filter(|n| n.kind() == "arguments") else { return Ok(None) };
+        let Some(mut function) = arguments.parent().and_then(|call| call.child_by_field_name("function")) else { return Ok(None) };
+        if function.kind() == "generic_function" {
+            function = function.child_by_field_name("function").unwrap_or(function);
+        }
+        let (Some(receiver), Some(method)) = (function.child_by_field_name("value"), function.child_by_field_name("field")) else { return Ok(None) };
+        let first = rust_children(arguments).first().is_some_and(|n| n.id() == closure.id());
+        let error = match rust_text(method, text) {
+            "map_err" | "or_else" | "is_err_and" | "inspect_err" | "unwrap_or_else" => true,
+            "map_or_else" => first,
+            "map_or" => {
+                if first { return Ok(None); }
+                false
+            }
+            "map" | "and_then" | "filter" | "for_each" | "try_for_each" | "any" | "all" | "find" | "find_map" | "filter_map"
+            | "flat_map" | "position" | "rposition" | "inspect" | "take_while" | "skip_while" | "map_while" | "partition"
+            | "retain" | "retain_mut" | "max_by_key" | "min_by_key" | "sort_by_key" | "sort_by_cached_key"
+            | "sort_unstable_by_key" | "dedup_by_key" | "is_some_and" | "is_none_or" | "is_ok_and" => false,
+            _ => return Ok(None),
+        };
+        if !error {
+            if let Some(item) = self.rust_iter_type(receiver, text, file, r, depth + 1)? {
+                return Ok(Some(item));
+            }
+        }
+        let Some(value) = self.rust_expr_type(receiver, text, file, r, depth + 1)? else { return Ok(None) };
+        let (head, args, _) = type_head(&value.text);
+        if head.rsplit("::").next() != Some("Result") || self.rust_project_named("Result")? {
+            return Ok(None);
+        }
+        Ok(args.get(usize::from(error)).map(|side| value.with(side.clone())))
+    }
     fn rust_iter_type(
         &mut self,
         value: tree_sitter::Node<'_>,
@@ -1207,10 +1269,21 @@ impl KernelResolver {
                     }
                     if matches!(
                         name,
-                        "iter" | "iter_mut" | "into_iter" | "keys" | "values" | "values_mut"
+                        "iter" | "iter_mut" | "into_iter" | "drain" | "keys" | "into_keys" | "values" | "values_mut" | "into_values"
                     ) {
                         if let Some(w) = self.rust_expr_type(base, text, file, r, depth + 1)? {
-                            return Ok(self.rust_item_type(&w, Some(name)));
+                            if let Some(item) = self.rust_item_type(&w, Some(name)) {
+                                return Ok(Some(item));
+                            }
+                        }
+                    }
+                    // Hands on the items of what it is called on.
+                    if matches!(
+                        name,
+                        "rev" | "copied" | "cloned" | "skip" | "take" | "step_by" | "peekable" | "by_ref" | "fuse" | "filter" | "inspect" | "skip_while" | "take_while"
+                    ) {
+                        if let Some(item) = self.rust_iter_type(base, text, file, r, depth + 1)? {
+                            return Ok(Some(item));
                         }
                     }
                 }
@@ -1219,6 +1292,16 @@ impl KernelResolver {
         let Some(w) = self.rust_expr_type(value, text, file, r, depth + 1)? else {
             return Ok(None);
         };
+        // A std iterator by name, `std::slice::Iter<'_, T>` or `hash_map::Iter<'_, K, V>`.
+        let leaf = type_leaf(&w.text);
+        if matches!(leaf.as_str(), "Iter" | "IterMut" | "IntoIter" | "Drain") && !self.rust_project_named(&leaf)? {
+            let args: Vec<_> = type_head(&w.text).1.into_iter().filter(|a| !a.starts_with('\'')).collect();
+            return Ok(match args.as_slice() {
+                [item] => Some(w.with(item.clone())),
+                [key, value] => Some(w.with(format!("({key},{value})"))),
+                _ => None,
+            });
+        }
         Ok(self.rust_item_type(&w, None))
     }
     fn rust_item_type(&self, w: &Written, projection: Option<&str>) -> Option<Written> {
@@ -1232,8 +1315,8 @@ impl KernelResolver {
         }
         if matches!(leaf, "HashMap" | "BTreeMap") {
             return match projection {
-                Some("keys") => args.first().map(|s| w.with(s.clone())),
-                Some("values" | "values_mut") => args.get(1).map(|s| w.with(s.clone())),
+                Some("keys" | "into_keys") => args.first().map(|s| w.with(s.clone())),
+                Some("values" | "values_mut" | "into_values") => args.get(1).map(|s| w.with(s.clone())),
                 _ => Some(w.with(format!("({},{})", args.first()?, args.get(1)?))),
             };
         }
@@ -1281,6 +1364,7 @@ impl KernelResolver {
                 }
             }
         }
+        let of_receiver: HashSet<String> = subs.keys().cloned().collect();
         if let Some(params) = function.child_by_field_name("type_parameters") {
             for (p, a) in rust_children(params).into_iter().zip(generics) {
                 let name = p.child_by_field_name("name").unwrap_or(p);
@@ -1310,7 +1394,18 @@ impl KernelResolver {
                 }
             }
         }
-        let out = generic_substitute(rust_text(ret, text), &subs);
+        // `Self::Out` is what the impl around the method gives it: `type Out = Resp;`.
+        let mut returned = rust_text(ret, text).to_string();
+        if returned.contains("Self::") {
+            let body = rust_ancestor(function, &["impl_item"]).and_then(|imp| imp.child_by_field_name("body"));
+            for item in body.map(rust_children).unwrap_or_default().into_iter().filter(|n| n.kind() == "type_item") {
+                if let (Some(name), Some(ty)) = (item.child_by_field_name("name"), item.child_by_field_name("type")) {
+                    let associated = Self::cached_regex(&format!(r"\bSelf::{}\b", rust_text(name, text)))?;
+                    returned = associated.replace_all(&returned, regex::NoExpand(rust_text(ty, text))).into_owned();
+                }
+            }
+        }
+        let out = generic_substitute(&returned, &subs);
         let out = if target.is_async
             || rust_children(function)
                 .iter()
@@ -1320,22 +1415,16 @@ impl KernelResolver {
         } else {
             out
         };
-        // A substituted Self or generic is named at the calling site, while
-        // an un-substituted signature names types in its declaration module.
-        let substituted = subs.keys().any(|key| rust_text(ret, text).trim() == key);
-        Ok(Some(Written {
-            text: out,
-            file: if substituted {
-                call_file.into()
-            } else {
-                target.file_path.clone()
-            },
-            at: if substituted {
-                args.first().map(|n| n.start_byte()).unwrap_or(0)
-            } else {
-                function.start_byte()
-            },
-        }))
+        // `Self` and the impl's parameters are named where the receiver got its
+        // type, the function's own at the calling site; anything else in the
+        // declaration's module.
+        let returned = returned.trim();
+        let (file, at) = match receiver.filter(|_| of_receiver.contains(returned)) {
+            Some(receiver) => (receiver.file.clone(), receiver.at),
+            None if subs.contains_key(returned) => (call_file.into(), args.first().map_or(0, |n| n.start_byte())),
+            None => (target.file_path.clone(), function.start_byte()),
+        };
+        Ok(Some(Written { text: out, file, at }))
     }
     pub(super) fn rust_project_named(&mut self, name: &str) -> Res<bool> {
         Ok(self.nodes_by_name(name)?.iter().any(|n| {
@@ -1503,9 +1592,9 @@ impl KernelResolver {
             owned = retained;
         }
         let mut inherent = Vec::new();
-        let mut impl_methods = Vec::new();
-        // For a type the project doesn't hold, whether each impl is for a project namesake.
-        let mut impl_of_namesake = Vec::new();
+        // Each trait impl's method, how early Rust tries it, and, for a type the
+        // project doesn't hold, whether the impl is for a project namesake.
+        let mut impls: Vec<(Arc<KNode>, usize, bool)> = Vec::new();
         // The call's first argument is the same for every impl. Typing it can come
         // back here for the same call, so typing it per impl multiplies at each level.
         let mut actual: Option<Option<Written>> = None;
@@ -1528,9 +1617,21 @@ impl KernelResolver {
                 continue;
             };
             let (_, impl_args, impl_ref) = type_head(rust_text(ty, source.text()));
-            if impl_ref != by_ref && is_std {
-                continue;
-            }
+            // How early Rust tries the method: one whose receiver (`&T` for `&self` in
+            // `impl T`, or for `self` in `impl &T`) the value has, then one with a `&`
+            // more, then one behind its reference.
+            let self_ref = function
+                .child_by_field_name("parameters")
+                .and_then(|p| rust_children(p).into_iter().find(|n| n.kind() == "self_parameter"))
+                .is_some_and(|n| rust_text(n, source.text()).starts_with('&'));
+            let step = match (usize::from(impl_ref) + usize::from(self_ref), usize::from(by_ref)) {
+                (takes, has) if takes == has => 0,
+                (takes, has) if takes == has + 1 => 1,
+                (0, 1) => 2,
+                // `impl &T` with `&self` takes a `&&T`, which a `T` never becomes.
+                _ if is_std => continue,
+                _ => 3,
+            };
             if is_std
                 && matches!(leaf, "Pin" | "Rc" | "Arc" | "Box")
                 && method
@@ -1589,11 +1690,12 @@ impl KernelResolver {
                 if !self.rust_trait_in_scope_for_type(&tr, r, &method)? {
                     continue;
                 }
+                let mut namesake = false;
                 if is_std {
                     let owner = Written { text: rust_text(ty, source.text()).into(), file: method.file_path.clone(), at: imp.start_byte() };
-                    impl_of_namesake.push(!self.rust_type_decls(&owner)?.is_empty());
+                    namesake = !self.rust_type_decls(&owner)?.is_empty();
                 }
-                impl_methods.push(method);
+                impls.push((method, step, namesake));
             } else {
                 inherent.push(method);
             }
@@ -1601,13 +1703,14 @@ impl KernelResolver {
         // A dependency's type (`walkdir::DirEntry`) has no inherent method here,
         // and of the project's trait impls only those written for it.
         if is_std
-            && (!inherent.is_empty() || impl_of_namesake.contains(&true))
+            && (!inherent.is_empty() || impls.iter().any(|(_, _, namesake)| *namesake))
             && self.rust_written_foreign(w, leaf, &head)?
         {
             inherent.clear();
-            let mut namesake = impl_of_namesake.iter();
-            impl_methods.retain(|_| !namesake.next().copied().unwrap_or(false));
+            impls.retain(|(_, _, namesake)| !namesake);
         }
+        let first = impls.iter().map(|(_, step, _)| *step).min();
+        let mut impl_methods: Vec<_> = impls.into_iter().filter(|(_, step, _)| Some(*step) == first).map(|(method, ..)| method).collect();
         if inherent.len() == 1 {
             return Ok(inherent.pop());
         }
