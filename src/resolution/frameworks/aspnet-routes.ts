@@ -32,20 +32,27 @@ export interface AspnetRoute {
   /** The action's method name, which the route references. */
   handler: string;
   /**
-   * Set when the controller declares no template of its own but derives from
-   * a class: that base's name, and what the route needs to be named again
-   * once the base's templates are known. `area` is null when neither the
-   * controller nor a base in its file declares one.
+   * Set when a base class in another file may still name the route: the
+   * controller has no template of its own, or its path holds an `[area]` that
+   * nothing in its file fills. What the route needs to be named again then.
    */
   inherit?: AspnetInherit;
 }
 
+/**
+ * A `[Route]` or `[Area]` value a class declares: null when it declares none,
+ * undefined when it is a constant, which is not read and hides any above it.
+ */
+export type AspnetDeclared = string | null | undefined;
+
 export interface AspnetInherit {
   base: string;
+  /** The controller's own template, when it has one. */
+  prefix: string | null;
   controller: string;
   action: string;
   template: string | null;
-  area: string | null;
+  area: AspnetDeclared;
 }
 
 const VERB_ATTRIBUTES: ReadonlyMap<string, string> = new Map([
@@ -212,7 +219,7 @@ function scanDeclarations(source: string): CsScan {
   // A preprocessor line can sit between an attribute and what it is on
   // (`#region Actions` before `[HttpGet]`, `#endif` after it) and is neither:
   // blank it, keeping every offset.
-  const safe = source.replace(DIRECTIVE_LINE, (line) => ' '.repeat(line.length));
+  const safe = source.replace(/^\uFEFF/, ' ').replace(DIRECTIVE_LINE, (line) => ' '.repeat(line.length));
   const lineStarts = [0];
   for (let i = 0; i < safe.length; i++) if (safe[i] === '\n') lineStarts.push(i + 1);
   const lineOf = (offset: number): number => {
@@ -426,14 +433,15 @@ function classAt(scan: CsScan, at: number): CsClass | null {
  * nearest templates, and the nearest `[Area]` (a base's holds for the classes
  * that derive from it). `next` is the first base declared in another file.
  */
-function classTemplates(cls: CsClass, scan: CsScan): { templates: Array<string | undefined>; area: string | null; next: string | null } {
+function classTemplates(cls: CsClass, scan: CsScan): { templates: Array<string | undefined>; area: AspnetDeclared; next: string | null } {
   let templates: Array<string | undefined> = [];
-  let area: string | null = null;
+  let area: AspnetDeclared = null;
   const seen = new Set<string>();
   for (let current = cls; !seen.has(current.name); ) {
     seen.add(current.name);
     if (templates.length === 0) templates = ownTemplates(current);
-    area ??= current.attributes.find((a) => a.name === 'Area')?.positional[0] ?? null;
+    const own = current.attributes.find((a) => a.name === 'Area');
+    if (area === null && own) area = own.positional[0];
     if (!current.base) break;
     const base = current.base;
     const next = scan.classes.find((c) => c.name === base);
@@ -460,11 +468,11 @@ export function aspnetAttributeRoutes(safe: string): AspnetRoute[] {
       if (selector.template === undefined) continue;
       for (const ct of templates.length > 0 ? templates : [null]) {
         if (ct === undefined) continue;
-        const path = aspnetRoutePath(ct, selector.template, controller, actionName, area);
+        const path = aspnetRoutePath(ct, selector.template, controller, actionName, area ?? null);
         for (const method of selector.verbs) {
           const route: AspnetRoute = { method, path, line: selector.line, length: selector.length, handler: action.method };
-          if (templates.length === 0 && next) {
-            route.inherit = { base: next, controller, action: actionName, template: selector.template, area };
+          if (next && (templates.length === 0 || (area === null && /\[area\]/i.test(path)))) {
+            route.inherit = { base: next, prefix: ct, controller, action: actionName, template: selector.template, area };
           }
           routes.push(route);
         }
@@ -475,14 +483,14 @@ export function aspnetAttributeRoutes(safe: string): AspnetRoute[] {
 }
 
 /**
- * The `[Route]` templates and `[Area]` the C# class `name` passes to its
+ * The first `[Route]` template and the `[Area]` the C# class `name` passes to its
  * subclasses, in a source with comments blanked: its own, or its nearest
  * base's in that file (`next` names a base declared elsewhere).
  */
-export function aspnetDeclaredTemplates(safe: string, name: string): { templates: string[]; area: string | null; next: string | null } | null {
+export function aspnetDeclaredTemplates(safe: string, name: string): { template: AspnetDeclared; area: AspnetDeclared; next: string | null } | null {
   const scan = scanDeclarations(safe);
   const cls = scan.classes.find((c) => c.name === name);
   if (!cls) return null;
   const { templates, area, next } = classTemplates(cls, scan);
-  return { templates: templates.filter((t): t is string => t !== undefined), area, next };
+  return { template: templates.length > 0 ? templates.find((t) => t !== undefined) : null, area, next };
 }
