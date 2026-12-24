@@ -5891,9 +5891,7 @@ export class QueryBuilder {
    * definition genuinely appeared or vanished and every reference to that name
    * repo-wide may now bind elsewhere. Keying by file makes each definition its
    * own fact, so the move is seen as one removal plus one addition.
-   *
-   * An object literal's data members are left out (#3408): no reference binds
-   * to one, so a comment above a field named `id` changes no definition.
+   * An object literal's data members are left out: no reference binds to one.
    */
   getNodeNamePairsByFiles(filePaths: string[]): Set<string> {
     const pairs = new Set<string>();

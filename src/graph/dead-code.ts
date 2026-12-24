@@ -518,8 +518,7 @@ export function buildDeadCodeReport(cg: CodeGraph, query: DeadCodeQuery = {}): D
       excluded.exportsUnknown += 1;
       continue;
     }
-    // The resolver links nothing to a documented member of an object literal
-    // (resolution/object-members.ts), so having no incoming link says nothing.
+    // The resolver links nothing to an object literal's member (object-members.ts).
     if (node.isAbstract || isObjectDataMember(node)) {
       excluded.declarations += 1;
       continue;

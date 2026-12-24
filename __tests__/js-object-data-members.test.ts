@@ -1,7 +1,6 @@
 /**
  * A documented data member of a named object literal is a `field` node, found
- * by its name and by its comment (upstream #3408). It is for search alone: the
- * resolver never sees one, so the links are what they were without it.
+ * by its name and by its comment (upstream #3408). It is for search alone.
  */
 import { afterEach, describe, expect, it } from 'vitest';
 import * as fs from 'node:fs';
