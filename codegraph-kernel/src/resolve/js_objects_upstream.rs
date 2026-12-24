@@ -484,10 +484,11 @@ impl KernelResolver {
         if self.member_call_receiver(r).is_none() { return Ok(false); }
         let Some(lines) = self.read_file(&r.file_path) else { return Ok(false) };
         let written = lines.get((r.line - 1).max(0) as usize).map(|l| names::js_slice(l, r.column.max(0) as usize)).unwrap_or("");
-        if !re!(r"^(?:this|super)(?-u:\b)").is_match(written) { return Ok(false); }
-        if target.kind != "function" { return Ok(true); }
+        // (`(this as any).m()` and `(<T>this).m()` are written on it too.)
+        if !re!(r"^(?:\(\s*|<[^<>()]*>\s*)*(?:this|super)(?-u:\b)").is_match(written) { return Ok(false); }
         let name = regex::escape(&target.name);
         if Self::cached_regex(&format!(r"\.\s*{name}\s*=\s*{name}(?:[^\w$]|$)"))?.is_match(lines.text()) { return Ok(false); }
+        if target.kind != "function" { return Ok(true); }
         // Where it starts: `function m (…)`, or the value of `const m = (…) =>`;
         // not a function assigned to a property or written as a member.
         let Some(source) = self.read_file(&target.file_path) else { return Ok(false) };

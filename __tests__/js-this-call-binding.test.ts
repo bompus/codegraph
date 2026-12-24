@@ -167,4 +167,39 @@ describe('a call written on this never links a lexical binding', () => {
     });
     expect(callsFrom(g, 'lib/user.js').map((c) => c.replace(/^L\d+ \w+ /, ''))).toEqual(['set@lib/members.js:4', 'later@lib/members.js:5']);
   });
+
+  it('reads a call on this through parentheses and type wrappers alike', async () => {
+    const g = await index({
+      'lib/validation.js': 'function validate (s) { return s }\nmodule.exports = validate\n',
+      'src/user.ts': [
+        'export class User {',
+        '  a() { return (this).validate(1); }',
+        '  b() { return (this as any).validate(1); }',
+        '  c() { return this!.validate(1); }',
+        '  d() { return (<any>this).validate(1); }',
+        '  e() { return ((this satisfies User) as any).validate(1); }',
+        '}',
+        '',
+      ].join('\n'),
+      'src/own.ts': 'export class Own {\n  cast(x: number) { return x; }\n  run() { return (this as any).cast(1); }\n}\n',
+    });
+    expect(callsFrom(g, 'src/user.ts')).toEqual([]);
+    expect(callsFrom(g, 'src/own.ts')).toEqual(['L3 method Own::cast@src/own.ts:2']);
+  });
+
+  it('reaches a constant the file hands to a property of its name, and no other', async () => {
+    const g = await index({
+      'lib/instance.js': [
+        'const ready = makeReady()',
+        'const other = makeReady()',
+        'const app = {}',
+        'app.ready = ready',
+        'app.inject = function inject () { return this.ready() }',
+        'app.close = function close () { return this.other() }',
+        'module.exports = app',
+        '',
+      ].join('\n'),
+    });
+    expect(callsFrom(g, 'lib/instance.js')).toEqual(['L5 constant ready@lib/instance.js:1']);
+  });
 });
