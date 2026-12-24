@@ -376,6 +376,11 @@ static bool scan_query_text(TSLexer *lexer) {
     bool at_newline = false;
 
     while (lexer->lookahead != '"') {
+        // advance() does not move at the end of the input: without a closing quote there is
+        // no query text, so let the parser read the string some other way.
+        if (lexer->eof(lexer)) {
+            return false;
+        }
         bool is_wspace = iswspace(lexer->lookahead);
         if (lexer->lookahead == '\n') {
             at_newline = true;
