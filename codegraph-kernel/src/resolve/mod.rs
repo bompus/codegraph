@@ -1007,6 +1007,12 @@ pub struct KernelResolver {
     python_hierarchies: HashMap<String, Rc<Vec<Arc<KNode>>>>,
     /// Whether a Python class rebinds a name as an attribute, by (class id, name).
     python_rebinds: HashMap<(String, String), bool>,
+    /// The last Python name looked up by `python_bound_in_function`: file, line, name.
+    python_local: Option<python_calls::PythonLocalLookup>,
+    /// And by `python_expression_binds`: file, line, column, name.
+    python_expression: Option<((String, i64, i64, String), bool)>,
+    /// What each Python class binds to its attributes, by class id.
+    python_attributes: HashMap<String, Rc<HashMap<String, Vec<python_calls::PythonAttributeValue>>>>,
     file_cache: FileCache,
     /// Trees the iteration and guard inference walk, by language and file.
     tree_cache: TreeCache,
@@ -1291,6 +1297,9 @@ impl KernelResolver {
             inherited_class_methods: HashMap::new(),
             python_hierarchies: HashMap::new(),
             python_rebinds: HashMap::new(),
+            python_local: None,
+            python_expression: None,
+            python_attributes: HashMap::new(),
             file_cache: FileCache::new(1024),
             ref_line: None,
             tree_cache: TreeCache::new(32),
@@ -1315,6 +1324,9 @@ impl KernelResolver {
         self.ref_line = None;
         self.bindings_cache.clear();
         self.js_objects.clear();
+        self.python_local = None;
+        self.python_expression = None;
+        self.python_attributes.clear();
         self.vb = Default::default();
     }
 
