@@ -22,8 +22,7 @@ describe('a list of member names', () => {
   it('finds a member by its whole name in any spelling, by its first words and by words inside it', () => {
     for (const term of ['apiBaseUrl', 'api_base_url', 'api base url']) expect(find(term), term).toEqual(['apiBaseUrl:2/3']);
     expect(find('max')).toEqual(['db.pool.max:7/3', 'max_idle:18/2']);
-    expect(find('pool')).toEqual(['db.pool:6-9/3']);
-    expect(find('flags')).toEqual(['flags:15-17/3#']);
+    expect([...find('pool'), ...find('flags')]).toEqual(['db.pool:6-9/3', 'flags:15-17/3#']);
     expect(find('HTTPProxyURL')).toEqual(['HTTPProxyURL:19/3']);
     expect(find('baseU')).toEqual(['apiBaseUrl:2/1']);
     expect(find('url', 1)).toEqual(['apiBaseUrl:2/1']);
