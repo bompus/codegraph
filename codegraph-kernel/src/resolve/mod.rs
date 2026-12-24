@@ -1542,6 +1542,14 @@ impl KernelResolver {
         b
     }
 
+    /// How many of `nodes` are in generated files. A file's nodes follow each other.
+    fn generated_count(&mut self, nodes: &[Arc<KNode>]) -> usize {
+        nodes.chunk_by(|a, b| a.file_path == b.file_path)
+            .filter(|run| self.is_gen_path(&run[0].file_path))
+            .map(<[_]>::len)
+            .sum()
+    }
+
     /// `SELECT generated FROM files WHERE path = ?` — the join's fallback
     /// when a ref's stored file_path was empty (see read_pending_batch).
     fn file_generated(&mut self, path: &str) -> Result<Option<bool>> {

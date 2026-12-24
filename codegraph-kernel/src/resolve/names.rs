@@ -1991,7 +1991,7 @@ impl KernelResolver {
         // at least as wide, so decline before the retain chain.
         if candidates.len() > GENERATED_NAME_POOL_CAP
             && (r.generated == Some(true)
-                || candidates.iter().filter(|n| self.is_gen_path(&n.file_path)).count() * 4
+                || self.generated_count(&candidates) * 4
                     >= candidates.len() * 3)
         {
             return Ok(None);

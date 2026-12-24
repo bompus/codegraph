@@ -219,7 +219,7 @@ impl KernelResolver {
         let call_end = call.end_byte();
         for scope in scopes {
             let bound = scala_closed_binder(&source, scope, &r.reference_name, &binder)
-                .is_some_and(|row| row + 1 < r.line)
+                .is_some_and(|line| line < r.line)
                 || super::iteration::children_on_row(scope, (r.line - 1).max(0) as usize)
                     .into_iter()
                     .any(|child| scala_binds_before(&source, child, call_end, &r.reference_name, &binder));
@@ -244,17 +244,16 @@ fn scala_supers(clause: &str) -> Vec<String> {
         .collect()
 }
 
-/// The row on which the first of a scope's finished children that binds `name`
-/// ends. Sibling blocks aren't asked: their binders cannot shadow a later call.
+/// The line on which the first of a scope's children that binds `name` ends. Sibling blocks aren't asked: their binders cannot shadow a later call.
 fn scala_closed_binder(source: &SourceFile, scope: tree_sitter::Node<'_>, name: &str, binder: &Regex) -> Option<i64> {
     let key = (name.to_string(), node_span(scope));
-    if let Some(&row) = source.scala_closed_binders.borrow().get(&key) {
-        return row;
+    if let Some(&line) = source.scala_closed_binders.borrow().get(&key) {
+        return line;
     }
     let lines = source.lines_containing(name);
     let (first, last) = (scope.start_position().row, scope.end_position().row);
     let from = lines.partition_point(|&line| (line as usize) < first);
-    let mut row = None;
+    let mut found = None;
     let mut next = 0;
     'lines: for &line in lines[from..].iter().take_while(|&&line| line as usize <= last) {
         for child in super::iteration::children_on_row(scope, line as usize) {
@@ -266,13 +265,13 @@ fn scala_closed_binder(source: &SourceFile, scope: tree_sitter::Node<'_>, name: 
             if !matches!(child.kind(), "block" | "function_definition" | "lambda_expression" | "call_expression")
                 && binder.is_match(&source.text()[child.byte_range()])
             {
-                row = Some(child.end_position().row as i64 + 1);
+                found = Some(child.end_position().row as i64 + 1);
                 break 'lines;
             }
         }
     }
-    source.scala_closed_binders.borrow_mut().insert(key, row);
-    row
+    source.scala_closed_binders.borrow_mut().insert(key, found);
+    found
 }
 
 /// Whether `node` binds `name` before `end`. Where its first binder stands is kept.
