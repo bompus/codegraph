@@ -33,6 +33,7 @@ pub(super) struct PythonLocalBinding {
     /// Whether the name is an import there, or else whether it holds a value.
     import: bool,
     value: bool,
+    param: bool,
 }
 
 /// A name looked up at a file and line, and what it is bound to there.
@@ -295,17 +296,24 @@ impl KernelResolver {
     /// file's own. A class body in between binds nothing a method sees, and
     /// the module's own binding is not this.
     pub(super) fn python_bound_in_function(&mut self, name: &str, r: &ResolveRefIn, target: &KNode) -> Res<bool> {
+        let binding = self.python_local_lookup(name, r)?;
+        Ok(binding.is_some_and(|b| !b.defs.contains(&target.id) && if b.import { target.file_path == r.file_path } else { b.value }))
+    }
+
+    /// Whether the function around `r`, or one enclosing it, has `name` as a parameter it has not bound again.
+    pub(super) fn python_bound_as_parameter(&mut self, name: &str, r: &ResolveRefIn) -> Res<bool> {
+        Ok(self.python_local_lookup(name, r)?.is_some_and(|b| b.param))
+    }
+
+    fn python_local_lookup(&mut self, name: &str, r: &ResolveRefIn) -> Res<Option<Rc<PythonLocalBinding>>> {
         // Asked for each namesake of one call.
         let key = (r.file_path.clone(), r.line, name.to_string());
-        let binding = match &self.python_local {
-            Some((at, hit)) if *at == key => hit.clone(),
-            _ => {
-                let found = self.python_local_binding(name, r)?.map(Rc::new);
-                self.python_local = Some((key, found.clone()));
-                found
-            }
-        };
-        Ok(binding.is_some_and(|b| !b.defs.contains(&target.id) && if b.import { target.file_path == r.file_path } else { b.value }))
+        if let Some((_, hit)) = self.python_local.as_ref().filter(|(at, _)| *at == key) {
+            return Ok(hit.clone());
+        }
+        let found = self.python_local_binding(name, r)?.map(Rc::new);
+        self.python_local = Some((key, found.clone()));
+        Ok(found)
     }
 
     /// None when no function around `r` binds `name`, or its binding is the module's.
@@ -331,7 +339,7 @@ impl KernelResolver {
         let binding = above.last().map_or(innermost, |b| **b);
         // `global handler` in the calling function, or in one between it and
         // the binding, makes the name the module's there.
-        let Some(source) = self.read_file(&r.file_path) else { return Ok(Some(PythonLocalBinding { defs, import: false, value: true })) };
+        let Some(source) = self.read_file(&r.file_path) else { return Ok(Some(PythonLocalBinding { defs, import: false, value: true, param: binding.kind == "param" })) };
         let file = source.python_file();
         // (A class body's holds for its own code, not for its methods'.)
         let own = file.scope.get((r.line - 1).max(0) as usize).copied().flatten();
@@ -344,7 +352,7 @@ impl KernelResolver {
             }
         }
         let value = matches!(binding.kind.as_str(), "local" | "param") || binding.node_id.is_some();
-        Ok(Some(PythonLocalBinding { defs, import: binding.kind == "import", value }))
+        Ok(Some(PythonLocalBinding { defs, import: binding.kind == "import", value, param: binding.kind == "param" }))
     }
 
     /// Whether the assignment on `line` gives `name` a call it is an argument

@@ -595,20 +595,23 @@ impl KernelResolver {
     /// another function (#3037, #3230, #3231, #3430). A fixture is what a
     /// test's parameter of its name receives.
     pub(super) fn python_name_rebound(&mut self, n: &KNode, r: &ResolveRefIn) -> Res<bool> {
-        Ok((self.python_expression_binds(&r.reference_name, r) || self.python_bound_in_function(&r.reference_name, r, n)?)
-            && !self.python_fixture_reachable(n, &r.file_path))
+        let name = &r.reference_name;
+        if self.python_expression_binds(name, r) {
+            return Ok(true);
+        }
+        Ok(self.python_bound_in_function(name, r, n)?
+            && !(self.python_fixture_reachable(n, &r.file_path) && self.python_bound_as_parameter(name, r)?))
     }
 
     /// Whether a Python name read as a value is what the code around it binds,
     /// not the function `n`. A class stays: a local named like one is that
     /// class as a rule (`BaseModel = import_cached_base_model()`). So does a
-    /// fixture the file reaches or imports, which a test's parameter of its
-    /// name receives.
+    /// fixture the file reaches or imports, for a parameter of its name.
     pub(super) fn python_value_rebound(&mut self, n: &KNode, r: &ResolveRefIn) -> Res<bool> {
         if r.language != "python" || n.kind != "function" || !self.python_name_rebound(n, r)? {
             return Ok(false);
         }
-        if !self.python_fixture_decorated(n) {
+        if !self.python_fixture_decorated(n) || self.python_expression_binds(&r.reference_name, r) || !self.python_bound_as_parameter(&r.reference_name, r)? {
             return Ok(true);
         }
         let imports = self.import_mappings(&r.file_path)?;
