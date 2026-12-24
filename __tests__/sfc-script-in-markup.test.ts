@@ -1,12 +1,17 @@
 /**
- * Which `<script>` in a Svelte file is a script (#3489): one written as an
+ * Which `<script>` in a Svelte or Astro file is a script (#3489): one written as an
  * element, not text in a template expression, an HTML comment or a quoted
  * attribute value. One whose `type` is not JavaScript is an element with a body
  * of data: not parsed, and not read as markup either.
  */
-import { describe, it, expect, beforeAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import CodeGraph from '../src/index';
 import { extractFromSource } from '../src/extraction';
 import { initGrammars, loadAllGrammars } from '../src/extraction/grammars';
+import { syntaxRegionsFor } from '../src/extraction/syntax-tokens';
 import type { ExtractionResult } from '../src/types';
 
 beforeAll(async () => {
@@ -24,7 +29,7 @@ const symbols = (r: ExtractionResult) =>
 const calls = (r: ExtractionResult) =>
   r.unresolvedReferences.filter((u) => u.referenceKind === 'calls').map((u) => `${u.referenceName}@${u.line}`);
 
-// The file of the report.
+// The three files of the report.
 const LITERAL = lines(
   '<script lang="ts">',
   '\tconst x = 1;',
@@ -35,6 +40,8 @@ const LITERAL = lines(
   '',
   '<p>{hello()}</p>',
 );
+const ESCAPED = LITERAL.replace('</script>`}', '<\\/script>`}');
+const ONLY = lines('<script lang="ts">', '\tconst x = 1;', '\tfunction hello() { return x; }', '</script>', '', '<p>{hello()}</p>');
 
 describe('a <script> written inside a Svelte template expression', () => {
   it('is not a script block: the file has no parse error (the report)', () => {
@@ -44,6 +51,15 @@ describe('a <script> written inside a Svelte template expression', () => {
     // What the expression interpolates is the component's own code, and the
     // line is read like any other line of markup.
     expect(calls(r)).toEqual(['JSON.stringify@6', 'hello@8']);
+  });
+
+  it('reads the escaped and the plain file as before', () => {
+    expect(ESCAPED).toContain('<\\/script>`}');
+    for (const source of [ESCAPED, ONLY]) {
+      const r = extractFromSource('src/routes/+page.svelte', source);
+      expect(r.errors).toEqual([]);
+      expect(symbols(r)).toEqual(['hello@3', 'x@2']);
+    }
   });
 
   it("does not run on to the component's own script when its closing tag is escaped", () => {
@@ -267,5 +283,117 @@ describe("a Svelte component's own scripts", () => {
     ));
     expect(r.errors).toEqual([]);
     expect(symbols(r)).toEqual(['first@1', 'pick@2']);
+  });
+});
+
+describe('a <script> written inside an Astro expression or frontmatter', () => {
+  it('is not a script block in a frontmatter string', () => {
+    const r = extractFromSource('src/pages/index.astro', lines(
+      '---',
+      'const schema = { a: 1 };',
+      `const tag = ${T}<script type="application/ld+json">\${JSON.stringify(schema)}</script>${T};`,
+      'function front() { return tag; }',
+      '---',
+      '<Fragment set:html={tag} />',
+      '<script>',
+      '\tfunction client() {}',
+      '</script>',
+    ));
+    expect(r.errors).toEqual([]);
+    expect(symbols(r)).toEqual(['client@8', 'front@4', 'schema@2', 'tag@3']);
+    // Read once, as frontmatter.
+    expect(calls(r).filter((c) => c === 'JSON.stringify@3')).toHaveLength(1);
+  });
+
+  it('is not a script block in a set:html template literal', () => {
+    const r = extractFromSource('src/pages/index.astro', lines(
+      '---',
+      'const schema = { a: 1 };',
+      '---',
+      `<Fragment set:html={${T}<script type="application/ld+json">\${JSON.stringify(schema)}</script>${T}} />`,
+      '<p>{fmt(schema)}</p>',
+      `<div title=${T}<script>\${fmt(schema)}</script>${T}></div>`,
+      '<!-- <script>function old() {}</script> -->',
+    ));
+    expect(r.errors).toEqual([]);
+    expect(symbols(r)).toEqual(['schema@2']);
+    expect(calls(r)).toEqual(expect.arrayContaining(['JSON.stringify@4', 'fmt@5']));
+  });
+
+  it('is still one as an element inside an expression', () => {
+    const r = extractFromSource('src/pages/index.astro', lines(
+      '---',
+      'const on = true;',
+      '---',
+      '{on && <script is:inline>function track() {}</script>}',
+      '{on ? <script>function a() {}</script> : <script>function b() {}</script>}',
+    ));
+    expect(r.errors).toEqual([]);
+    expect(symbols(r)).toEqual(['a@5', 'b@5', 'on@2', 'track@4']);
+  });
+
+  it('is data, not TypeScript, when its type is not JavaScript', () => {
+    const r = extractFromSource('src/pages/index.astro', lines(
+      '---',
+      'const a = 1;',
+      '---',
+      '<script type="text/template" id="row"><div>{{ format(name) }}</div></script>',
+      '<script type="application/ld+json">{"@context": "https://schema.org"}</script>',
+      '<p>{fmt(a)}</p>',
+    ));
+    expect(r.errors).toEqual([]);
+    expect(symbols(r)).toEqual(['a@2']);
+    expect(calls(r)).toEqual(['fmt@6']);
+  });
+});
+
+describe('the viewer highlights the scripts the extractor read', () => {
+  it('not the one inside an expression, nor one that is data', () => {
+    const body = (source: string, host: 'svelte' | 'astro') => syntaxRegionsFor(source, host)?.map((r) => source.slice(r.start, r.end));
+    expect(body(LITERAL, 'svelte')).toEqual(['\n\tconst x = 1;\n\tfunction hello() { return x; }\n']);
+    expect(body('<script type="application/ld+json">{"a": 1}</script>\n<script>\nlet x = 1;\n</script>\n', 'svelte')).toEqual(['\nlet x = 1;\n']);
+    expect(body(`---\nconst a = 1;\n---\n<Fragment set:html={${T}<script>\${a}</script>${T}} />\n<script>\nlet x = 1;\n</script>\n`, 'astro'))
+      .toEqual(['const a = 1;', '\nlet x = 1;\n']);
+  });
+});
+
+describe('an indexed project with a <script> inside {@html}', () => {
+  let root: string;
+  let cg: CodeGraph | undefined;
+
+  beforeAll(async () => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-sfc-script-in-markup-'));
+    const files: Record<string, string> = {
+      'a-literal.svelte': LITERAL,
+      'b-escaped.svelte': ESCAPED,
+      'c-only.svelte': ONLY,
+      'src/routes/+page.svelte': lines(
+        `{@html ${T}<script type="application/ld+json">\${JSON.stringify(schema)}<\\/script>${T}}`,
+        '<p>{hello()}</p>',
+        '<script lang="ts">',
+        '\tconst schema = { a: 1 };',
+        '\tfunction hello() { return schema; }',
+        '</script>',
+      ),
+    };
+    for (const [rel, content] of Object.entries(files)) {
+      fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+      fs.writeFileSync(path.join(root, rel), content);
+    }
+    cg = await CodeGraph.init(root, { index: true });
+  }, 60_000);
+
+  afterAll(() => {
+    cg?.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it('lists no file as unparsed', () => {
+    expect(cg!.getIndexHealth().parseErrors).toEqual([]);
+  });
+
+  it('has the function of every file, the one written after the markup too', () => {
+    const where = cg!.getNodesByKind('function').filter((n) => n.name === 'hello').map((n) => `${n.filePath}:${n.startLine}`).sort();
+    expect(where).toEqual(['a-literal.svelte:3', 'b-escaped.svelte:3', 'c-only.svelte:3', 'src/routes/+page.svelte:5']);
   });
 });
