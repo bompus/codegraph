@@ -22,8 +22,7 @@ impl<'t> Walker<'t> {
         }
         // Method/constructor parameters: ONLY each `parameter`'s `type` field.
         if let Some(params) = node.child_by_field_name("parameters") {
-            for i in 0..params.named_child_count() {
-                let Some(p) = params.named_child(i) else { continue };
+            for p in crate::walker::named_kids(params) {
                 if p.kind() != "parameter" {
                     continue;
                 }
@@ -40,8 +39,7 @@ impl<'t> Walker<'t> {
         let param_list = named_kids(node)
             .find(|c| c.kind() == "parameter_list");
         let Some(param_list) = param_list else { return };
-        for i in 0..param_list.named_child_count() {
-            let Some(p) = param_list.named_child(i) else { continue };
+        for p in crate::walker::named_kids(param_list) {
             if p.kind() != "parameter" {
                 continue;
             }

@@ -219,6 +219,17 @@ describe('C++ attribute-macro blanks', () => {
     expect(blankLoneMacroLines('{\nOF_X\n}\nNS_ASSUME_NONNULL_BEGIN\n@interface X\n', OBJC_LONE_MACROS)).toBe('{\nOF_X\n}\n                       \n@interface X\n');
     // Objective-C keeps a body's sole macro: once the first is blanked, the second is that.
     expect(blankLoneMacroLines('{\nOF_A\nOF_B\n}\n', OBJC_LONE_MACROS)).toBe('{\n    \nOF_B\n}\n');
+    // A comment above changes neither what is a body's only statement nor what continues.
+    for (const kept of ['{\n// note\nOF_X\n}\n', '{ // note\n/* one\n two */\nOF_X\n}\n', 'int x =\n// note\nOF_X\n}\n']) {
+      expect(blankLoneMacroLines(kept, OBJC_LONE_MACROS)).toBe(kept);
+    }
+    expect(blankLoneMacroLines('{\nOF_A // note\nOF_B\n}\n', OBJC_LONE_MACROS)).toBe('{\n     // note\nOF_B\n}\n');
+    for (const label of ['public:', 'public slots:', 'case 1:']) {
+      expect(blankLoneMacroLines(`${label}\n// note\nQ_THING\nint x;\n`)).toBe(`${label}\n// note\n       \nint x;\n`);
+    }
+    for (const kept of ['enum class Mode :\n// note\nMY_TYPE\n{ A, B };\n', 'class Derived :\n// note\nMY_BASE\n{ };\n']) {
+      expect(blankLoneMacroLines(kept)).toBe(kept);
+    }
     // Thousands of lines, a continued line among them now and then.
     const lines = Array.from({ length: 3000 }, (_, i) => (i % 500 === 7 ? `int y${i} =\n` : `PLAIN_${i}\n`));
     const want = lines.map((l, i) => (l.startsWith('PLAIN') && i % 500 !== 8 ? `${' '.repeat(l.length - 1)}\n` : l)).join('');

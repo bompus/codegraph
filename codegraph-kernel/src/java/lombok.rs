@@ -11,8 +11,7 @@ impl<'t> Walker<'t> {
     pub(super) fn lombok_annotation_names(&self, node: Node<'t>) -> Vec<String> {
         let mut names: Vec<String> = Vec::new();
         let Some(modifiers) = self.modifiers_child(node) else { return names };
-        for i in 0..modifiers.named_child_count() {
-            let Some(child) = modifiers.named_child(i) else { continue };
+        for child in crate::walker::named_kids(modifiers) {
             if matches!(child.kind(), "marker_annotation" | "annotation") {
                 if let Some(name_node) = child.child_by_field_name("name") {
                     if let Some(simple) = self.text(name_node).trim().rsplit('.').next() {
@@ -129,8 +128,7 @@ impl<'t> Walker<'t> {
             let is_boolean_primitive = type_node.map(|t| t.kind() == "boolean_type").unwrap_or(false);
             let return_type = self.normalize_java_type(type_node);
 
-            for i in 0..fd.named_child_count() {
-                let Some(vd) = fd.named_child(i) else { continue };
+            for vd in crate::walker::named_kids(*fd) {
                 if vd.kind() != "variable_declarator" {
                     continue;
                 }

@@ -126,10 +126,8 @@ impl<'t> Walker<'t> {
         stack_guard!();
         match node.kind() {
             "formal_parameters" | "object_pattern" | "array_pattern" | "rest_pattern" => {
-                for i in 0..node.named_child_count() {
-                    if let Some(child) = node.named_child(i) {
-                        self.visit_pattern_defaults(child);
-                    }
+                for child in crate::walker::named_kids(node) {
+                    self.visit_pattern_defaults(child);
                 }
             }
             "required_parameter" | "optional_parameter" => {
@@ -601,8 +599,7 @@ impl<'t> Walker<'t> {
         };
         self.extract_inheritance(node, row);
         self.stack.push(Scope { row, kind: "enum", name });
-        for i in 0..body.named_child_count() {
-            let Some(child) = body.named_child(i) else { continue };
+        for child in crate::walker::named_kids(body) {
             if matches!(child.kind(), "property_identifier" | "enum_assignment") {
                 self.extract_enum_members(child);
             } else {
@@ -706,8 +703,7 @@ impl<'t> Walker<'t> {
         let docstring = crate::docstring::preceding_docstring(node, self.src);
         let is_exported = self.is_exported(node); // `?? false` — always present
 
-        for i in 0..node.named_child_count() {
-            let Some(child) = node.named_child(i) else { continue };
+        for child in crate::walker::named_kids(node) {
             if child.kind() != "variable_declarator" {
                 continue;
             }
@@ -924,11 +920,9 @@ impl<'t> Walker<'t> {
         if !matches!(value.kind(), "object" | "object_expression") || !self.owns_object_literals() {
             return None;
         }
-        for i in 0..value.named_child_count() {
-            if let Some(member) = value.named_child(i) {
-                if self.owned_member_function(member).is_some() {
-                    return Some(value);
-                }
+        for member in crate::walker::named_kids(value) {
+            if self.owned_member_function(member).is_some() {
+                return Some(value);
             }
         }
         None
@@ -958,8 +952,7 @@ impl<'t> Walker<'t> {
         let exported = self.object_path_owners.get(&row).is_some_and(|path| path == "module.exports");
         let held = values_under_owner.then(|| self.enter_owner(row, kind, name, global));
         self.maybe_capture_fn_refs(obj);
-        for i in 0..obj.named_child_count() {
-            let Some(member) = obj.named_child(i) else { continue };
+        for member in crate::walker::named_kids(obj) {
             if let Some((func, member_name)) = self.owned_member_function(member) {
                 self.exported_member_fn = exported.then(|| func.id());
                 if values_under_owner {
@@ -1125,13 +1118,11 @@ impl<'t> Walker<'t> {
             w.emit_import_binding(&name, &spec_text, imported, n);
         };
 
-        for i in 0..clause.named_child_count() {
-            let Some(child) = clause.named_child(i) else { continue };
+        for child in crate::walker::named_kids(clause) {
             match child.kind() {
                 "identifier" => push(self, Some(child), "default"),
                 "named_imports" => {
-                    for j in 0..child.named_child_count() {
-                        let Some(spec) = child.named_child(j) else { continue };
+                    for spec in crate::walker::named_kids(child) {
                         if spec.kind() != "import_specifier" {
                             continue;
                         }
@@ -1173,8 +1164,7 @@ impl<'t> Walker<'t> {
             return;
         };
         let imports_kind = crate::buffers::EDGE_IMPORTS;
-        for i in 0..clause.named_child_count() {
-            let Some(spec) = clause.named_child(i) else { continue };
+        for spec in crate::walker::named_kids(clause) {
             if spec.kind() != "export_specifier" {
                 continue;
             }
