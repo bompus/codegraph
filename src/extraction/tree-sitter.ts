@@ -18,7 +18,7 @@ import {
   UnresolvedReference,
 } from '../types';
 import { detectLanguage, isLanguageSupported, isFileLevelOnlyLanguage } from './grammars';
-import { objectLiteralOf, walkDataMembers } from './object-data-members';
+import { MemberList, objectLiteralOf, walkDataMembers } from './object-data-members';
 import { parseSourceTreeSync } from './parse-tree';
 import { parseTimeoutResult, timedOutBudgetMs } from './parse-timeout';
 import { KernelUnavailableError } from './kernel/loader';
@@ -3632,11 +3632,13 @@ export class TreeSitterExtractor {
     return this.ownsObjects;
   }
 
-  /** The documented data members of the literal a module-scope owner is initialized with (object-data-members.ts). */
-  private extractObjectDataMembers(value: SyntaxNode | null, ownerId: string): void {
+  /** The data members of the literal a module-scope owner is initialized with (object-data-members.ts). */
+  private extractObjectDataMembers(value: SyntaxNode | null, owner: Node): void {
     const literal = objectLiteralOf(value);
     if (!literal || !this.ownsObjectLiterals()) return;
-    this.nodeStack.push(ownerId);
+    // Listed by name too, when the literal is longer than the owner's signature shows.
+    const list = literal.endIndex - literal.startIndex > 100 ? new MemberList() : null;
+    this.nodeStack.push(owner.id);
     walkDataMembers({
       source: this.source,
       isFunctionMember: (member) => this.ownedMemberFunction(member) !== null,
@@ -3646,8 +3648,10 @@ export class TreeSitterExtractor {
         return field !== null;
       },
       leave: () => { this.nodeStack.pop(); },
+      list,
     }, literal);
     this.nodeStack.pop();
+    if (list?.names) owner.objectMembers = { names: list.names, lines: list.lines };
   }
 
   /**
@@ -4391,7 +4395,7 @@ export class TreeSitterExtractor {
             // Extract type annotation references (e.g., const x: ITextModel = ...)
             if (varNode) {
               this.extractVariableTypeAnnotation(child, varNode.id);
-              this.extractObjectDataMembers(valueNode, varNode.id);
+              this.extractObjectDataMembers(valueNode, varNode);
             }
 
             const ownedObject = this.ownedObjectValue(valueNode);

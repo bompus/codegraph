@@ -57,6 +57,7 @@ export function graceful() { return SETTINGS; }
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-member-names-'));
     fs.writeFileSync(path.join(dir, 'settings.ts'), SETTINGS);
     fs.writeFileSync(path.join(dir, 'common.ts'), Array.from({ length: 9 }, (_, i) => `export function timeout${i}() {}\nexport const C${i} = { timeout: 1, text: '${'x'.repeat(100)}' };\n`).join(''));
+    fs.writeFileSync(path.join(dir, 'z.tsx'), `export const Z = { timeout: '${'😀'.repeat(45)}', afterPairs: 1 };\n`);
     return cg = await CodeGraph.init(dir, { index: true });
   };
   const search = (g: CodeGraph, query: string, options = {}) => g.searchNodes(query, { listedMembers: true, ...options }).map((r) => `${r.node.kind} ${r.node.qualifiedName}:${r.node.startLine}-${r.node.endLine}`);
@@ -68,7 +69,10 @@ export function graceful() { return SETTINGS; }
     expect(search(g, 'invoice days')).toEqual([]);
     expect(search(g, 'invoiceGraceDays', { listedMembers: false })).toEqual([]);
     expect(search(g, 'invoiceGraceDays', { kinds: ['function'] })).toEqual([]);
-    expect(search(g, 'invoiceGraceDays path:other')).toEqual([]);
+    for (const filter of ['path:other', 'lang:javascript']) expect(search(g, `invoiceGraceDays ${filter}`)).toEqual([]);
+    // A filter comes before the cut, and the signature's length is counted as it is cut.
+    expect(search(g, 'timeout lang:tsx', { limit: 4 })).toEqual(['constant Z:1-1', 'field Z::timeout:1-1']);
+    expect(search(g, 'afterPairs')).toEqual(['field Z::afterPairs:1-1']);
     expect(search(g, 'retryLimit')).toEqual(['field SETTINGS::retryLimit:36-36']);
     // Fields of a common name leave the nodes three quarters of the room.
     const common = search(g, 'timeout', { limit: 8 }).map((n) => n.split(' ')[0]);
