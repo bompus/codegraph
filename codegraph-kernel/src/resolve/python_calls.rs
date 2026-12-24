@@ -92,6 +92,12 @@ impl KernelResolver {
         }
         // (`import` before a `*` is a star import however it is laid out.)
         let star = file.text().contains('*') && re!(r"\bimport(?:[\s(]|\\\r?\n)*\*").is_match(file.text());
+        // A reference in a class body, outside its methods, is the class's own.
+        if let Some(class) = self.node_by_id(&r.from_node_id)?.filter(|n| n.kind == "class") {
+            if self.python_class_body_binds(&class, &r.reference_name)? {
+                return Ok(false);
+            }
+        }
         Ok(!star
             && !self.nodes_in_file(&r.file_path)?.iter().any(|n| n.name == r.reference_name)
             && !self.import_mappings(&r.file_path)?.iter().any(|m| m.local_name == r.reference_name)
