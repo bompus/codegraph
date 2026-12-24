@@ -98,16 +98,17 @@ export function graceful() { return SETTINGS; }
       'both.js': 'exports.late = 1;\nmodule.exports = { lateSetting: 1 };\nApp.config = {\n  pathSetting: 1 };\n',
       'cart.ts': `class Cart { static defaults = { classSetting: 1 }; }\nexport const useCart = defineStore('cart', {\n  storeSetting: '${'x'.repeat(100)}',\n});\n`,
       'api.js': `const api = { load() {},\n  apiSetting: '${'x'.repeat(100)}' };\nexport default { run() {},\n  runSetting: '${'x'.repeat(100)}' };\n`,
+      'wrapped.ts': `class S { static config = new Store({ wrappedNew: 1 }) as const; }\nexport const c = (make({\n  wrappedCall: '${'x'.repeat(100)}' })) as const;\nexport default defineConfig({\n  wrappedDefault: 1 }) satisfies T;\n`,
       'View.vue': '<script>\nexport default { componentSetting: 1 };\n</script>\n',
       'local.ts': `export function f() { return { localSetting: '${'x'.repeat(100)}' }; }\n`,
     };
     for (const [file, text] of Object.entries(files)) fs.writeFileSync(path.join(dir, file), text);
     await g.sync();
-    const places = Object.fromEntries(['cartEmpty', 'cartFull', 'strictPort', 'oldSetting', 'lateSetting', 'pathSetting', 'classSetting', 'storeSetting', 'apiSetting', 'runSetting', 'componentSetting', 'localSetting']
+    const places = Object.fromEntries(['cartEmpty', 'cartFull', 'strictPort', 'oldSetting', 'lateSetting', 'pathSetting', 'classSetting', 'storeSetting', 'apiSetting', 'runSetting', 'wrappedNew', 'wrappedCall', 'wrappedDefault', 'componentSetting', 'localSetting']
       .map((name) => [name, g.searchNodes(name, { listedMembers: true }).filter((r) => r.node.kind === 'field').map((r) => `${r.node.filePath}:${r.node.startLine}`).join()]));
     expect(places).toEqual({
       cartEmpty: 'en.ts:2', cartFull: 'en.ts:4', strictPort: 'vite.config.ts:2', oldSetting: 'old.js:2', lateSetting: 'both.js:2', pathSetting: 'both.js:4',
-      classSetting: 'cart.ts:1', storeSetting: 'cart.ts:3', apiSetting: 'api.js:2', runSetting: 'api.js:4', componentSetting: '', localSetting: '',
+      classSetting: 'cart.ts:1', storeSetting: 'cart.ts:3', apiSetting: 'api.js:2', runSetting: 'api.js:4', wrappedNew: 'wrapped.ts:1', wrappedCall: 'wrapped.ts:3', wrappedDefault: 'wrapped.ts:5', componentSetting: '', localSetting: '',
     });
   });
 

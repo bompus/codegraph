@@ -22,13 +22,18 @@ struct Holder<'t> {
     made: bool,
 }
 
-/// The object literal `value` is, through `as const`, `satisfies T` and parentheses.
-fn object_literal_of(value: Option<Node>) -> Option<Node> {
-    let mut node = value?;
+/// What `value` is, through `as const`, `satisfies T` and parentheses.
+fn unwrapped(value: Node) -> Option<Node> {
+    let mut node = value;
     while matches!(node.kind(), "as_expression" | "satisfies_expression" | "parenthesized_expression") {
         node = crate::walker::named_kids(node).into_iter().find(|child| child.kind() != "comment")?;
     }
-    matches!(node.kind(), "object" | "object_expression").then_some(node)
+    Some(node)
+}
+
+/// The object literal `value` is, the same wrappers taken off.
+fn object_literal_of(value: Option<Node>) -> Option<Node> {
+    unwrapped(value?).filter(|node| matches!(node.kind(), "object" | "object_expression"))
 }
 
 /// A key that reads as a name: `timeoutMs`, `'timeout_ms'`; not `'en-US'` or `42`.
@@ -91,7 +96,7 @@ impl<'t> Walker<'t> {
     /// always were. Row 0 is the file, which keeps one list for all its values.
     pub(super) fn extract_object_data_members(&mut self, value: Option<Node<'t>>, row: u32, kind: &'static str, name: &str, shown: usize) {
         let Some(value) = value.filter(|_| self.owns_objects) else { return };
-        let literals: Vec<Node<'t>> = match value.child_by_field_name("arguments") {
+        let literals: Vec<Node<'t>> = match unwrapped(value).and_then(|v| v.child_by_field_name("arguments")) {
             Some(arguments) => crate::walker::named_kids(arguments).filter_map(|a| object_literal_of(Some(a))).collect(),
             None => object_literal_of(Some(value)).into_iter().collect(),
         };

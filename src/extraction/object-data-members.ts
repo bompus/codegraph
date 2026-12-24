@@ -47,12 +47,18 @@ export interface DataMemberHost {
 /** A member that holds the literal being walked; `made` once it has a node. */
 interface Holder { member: SyntaxNode; name: string; made: boolean }
 
-/** The object literal `value` is, through `as const`, `satisfies T` and parentheses. */
-export function objectLiteralOf(value: SyntaxNode | null): SyntaxNode | null {
+/** What `value` is, through `as const`, `satisfies T` and parentheses. */
+export function unwrappedValue(value: SyntaxNode | null): SyntaxNode | null {
   let node = value;
   while (node && ['as_expression', 'satisfies_expression', 'parenthesized_expression'].includes(node.type)) {
     node = node.namedChildren.find((child) => child?.type !== 'comment') ?? null;
   }
+  return node;
+}
+
+/** The object literal `value` is, the same wrappers taken off. */
+export function objectLiteralOf(value: SyntaxNode | null): SyntaxNode | null {
+  const node = unwrappedValue(value);
   return node?.type === 'object' || node?.type === 'object_expression' ? node : null;
 }
 

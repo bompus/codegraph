@@ -17,6 +17,7 @@ window.App = {
   /** On a path, with functions. */
   theme: 'dark', padding: 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx',
 };
+App.wrapped = (makeConfig({ inParentheses: 1 }));
 App.config = { retries: compute(2), nested: { deep: 1 } };
 function setup() {
   return { record: 1, of: 'values', built: true };

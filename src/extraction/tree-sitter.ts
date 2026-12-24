@@ -18,7 +18,7 @@ import {
   UnresolvedReference,
 } from '../types';
 import { detectLanguage, isLanguageSupported, isFileLevelOnlyLanguage } from './grammars';
-import { MemberList, objectLiteralOf, walkDataMembers } from './object-data-members';
+import { MemberList, objectLiteralOf, unwrappedValue, walkDataMembers } from './object-data-members';
 import { parseSourceTreeSync } from './parse-tree';
 import { parseTimeoutResult, timedOutBudgetMs } from './parse-timeout';
 import { KernelUnavailableError } from './kernel/loader';
@@ -3654,7 +3654,8 @@ export class TreeSitterExtractor {
    */
   private extractObjectDataMembers(value: SyntaxNode | null, owner: Node, shown = 100): void {
     if (!value || !this.hasDataMembers()) return;
-    const args = getChildByField(value, 'arguments');
+    const call = unwrappedValue(value);
+    const args = call && getChildByField(call, 'arguments');
     const literals = (args ? args.namedChildren : [value]).map(objectLiteralOf).filter((literal) => literal !== null);
     if (literals.length === 0) return;
     const ofFile = owner.kind === 'file';
