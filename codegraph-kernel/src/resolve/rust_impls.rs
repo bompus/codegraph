@@ -191,6 +191,7 @@ impl KernelResolver {
             .map(|(s, t)| rust_at(&t, s.text(), r.line, r.column).start_byte())
             .unwrap_or(0);
         let (root, real);
+        let mut foreign = false;
         if path.is_empty() {
             let Some(bound) = self.rust_use_path_at(ty, &r.file_path, at) else {
                 return Ok(None);
@@ -201,13 +202,14 @@ impl KernelResolver {
             root = bound[0].clone();
             real = bound.last().unwrap().clone();
         } else {
-            root = self
-                .rust_use_path_at(path[0], &r.file_path, at)
-                .and_then(|p| p.first().cloned())
-                .unwrap_or_else(|| path[0].to_string());
+            let bound = self.rust_use_path_at(path[0], &r.file_path, at);
+            let head = bound.as_ref().and_then(|p| p.first()).map_or(path[0], String::as_str).to_string();
+            let from = self.rust_module_at(&r.file_path, r.line, r.column);
+            foreign = self.rust_head_is_foreign(&head, &from);
+            root = bound.and_then(|p| p.first().cloned()).unwrap_or_else(|| path[0].to_string());
             real = ty.to_string();
         }
-        Ok(self.is_rust_outside_crate(&root, r)?.then_some(real))
+        Ok((foreign || self.is_rust_outside_crate(&root, r)?).then_some(real))
     }
 
     /// `(segments, name)` of a written Rust path (`serde_json::Value` →

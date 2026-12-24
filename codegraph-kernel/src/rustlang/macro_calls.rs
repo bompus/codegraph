@@ -187,7 +187,9 @@ pub fn refs(w: &Walker, tree: &Tree) -> Vec<MacroRef> {
                 let named = node.child_by_field_name("function").is_some_and(|f| !rewrite.names.contains(&f.end_byte()));
                 named.then(|| w.call_name(node)).flatten().map(|name| (name, crate::buffers::EDGE_CALLS, node))
             } else {
-                w.static_member(node, parent).map(|(name, at)| (name, crate::buffers::EDGE_REFERENCES, at))
+                // `Mode::D { v: 1 }`: outside a macro its `instantiates` names the variant.
+                let built = node.kind() == "scoped_type_identifier" && parent.is_some_and(|p: Node| p.kind() == "struct_expression");
+                if built { w.variant_owner(node) } else { w.static_member(node, parent) }.map(|(name, at)| (name, crate::buffers::EDGE_REFERENCES, at))
             };
             if let Some((name, kind, at)) = found {
                 out.push(MacroRef { macro_start: *macro_start, start: at.start_byte(), name, kind });
