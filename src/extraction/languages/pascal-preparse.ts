@@ -32,9 +32,14 @@
  *   opens too: `{$IFDEF FOLDING} Index: Integer; begin … {$ELSE} begin
  *   {$ENDIF}`. Read together, the branches open one block more than the code
  *   closes, so every routine after it was lost. The other branch's `begin`
- *   stays. An assembler version that opens the body beside a Pascal one,
- *   `{$IFDEF WIN32_ASM} asm … {$ELSE} begin … {$ENDIF} end;`, is blanked
- *   whole, so the Pascal version is the body.
+ *   stays, as does a `case` or a `try` that one branch leaves for the same
+ *   `end` where the others leave a `begin`: `{$IFDEF ABIX86} case R of …
+ *   else {$ELSE} if V = nil then begin {$ENDIF} … end;` (there the routine
+ *   around it never closed, and took in the routines after it). An assembler
+ *   version that opens the body beside a Pascal one, `{$IFDEF WIN32_ASM} asm
+ *   … {$ELSE} begin … {$ENDIF} end;`, is blanked whole, so the Pascal version
+ *   is the body. A branch may hold conditionals of its own, read as these
+ *   fixes leave them.
  * - A field, variable or typed constant of an anonymous record type:
  *   `AlgData: record case … end`, `Stack: array[1..32] of record First, Last:
  *   LongInt; end;`. The grammar knows a record only as a named type, so the
@@ -611,14 +616,78 @@ function blankConditionalsAfterHeader(s: string, i: number, groupAt: ReadonlyMap
   }
 }
 
+/** The `[from, to)` spans in `ranges`, sorted and with overlapping ones joined, for `spanEnd`. */
+function joinSpans(ranges: readonly number[]): number[] {
+  const pairs: Array<[number, number]> = [];
+  for (let r = 0; r < ranges.length; r += 2) pairs.push([ranges[r]!, ranges[r + 1]!]);
+  pairs.sort((a, b) => a[0] - b[0]);
+  const spans: number[] = [];
+  for (const [from, to] of pairs) {
+    if (spans.length > 0 && from < spans[spans.length - 1]!) spans[spans.length - 1] = Math.max(spans[spans.length - 1]!, to);
+    else spans.push(from, to);
+  }
+  return spans;
+}
+
+/** The end of the last span in `spans` (from `joinSpans`) that overlaps `[from, to)`, or -1 when none does. */
+function spanEnd(spans: readonly number[], from: number, to = from + 1): number {
+  let low = 0;
+  let high = spans.length / 2;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (spans[2 * middle]! < to) low = middle + 1;
+    else high = middle;
+  }
+  return low > 0 && spans[2 * low - 1]! > from ? spans[2 * low - 1]! : -1;
+}
+
+/**
+ * Once the bodies are settled, from `i`, the index after a routine header's
+ * `;` whose conditional had its directives blanked: blank the directives of
+ * each conditional with branches that open the body for the code after it
+ * (one `resolved` by `blankDuplicateBegins`) that the blanking left right
+ * after the header, past what reads as spaces now. One nested at the start
+ * of a body comes there (`{$IFNDEF WIN32_ASM} {$IFNDEF CPUX64} … begin …
+ * {$ELSE} begin …`), as does one at the start of a Pascal body whose
+ * assembler branch before it was blanked whole (`{$IFDEF WIN32_ASM} asm …
+ * {$ELSE} {$IFDEF WIN64_ASM} asm … {$ELSE} begin …`). The grammar reads a
+ * conditional there as alternative bodies, which these branches aren't. As in
+ * the first look (`blankConditionalsAfterHeader`), hints are passed over, and
+ * a conditional that holds no block, only locals, loses its directives too.
+ */
+function blankConditionalsLeftAfterHeader(
+  s: string,
+  i: number,
+  groupAt: ReadonlyMap<number, ConditionalGroup>,
+  resolved: ReadonlySet<ConditionalGroup>,
+  spans: readonly number[],
+  ranges: number[],
+): void {
+  let at = i;
+  for (;;) {
+    for (;;) {
+      at = skipTriviaToGroup(s, at, groupAt);
+      const end = spanEnd(spans, at);
+      if (end >= 0) at = end;
+      else if (groupAt.has(at) || !ROUTINE_HINTS.has(lowerWordAt(s, at))) break;
+      else if ((at = semicolonEnd(s, at, MAX_HEADER_PART_LENGTH)) < 0) return;
+    }
+    const group = groupAt.get(at);
+    if (!group || (!resolved.has(group) && holdsBlock(s, group.bounds[1]!, group.bounds[group.bounds.length - 2]!))) return;
+    ranges.push(...group.bounds);
+    at = group.bounds[1]!;
+  }
+}
+
 const OPEN_BEGIN = 0, OPEN_ASM = 1, OPEN_OTHER = 2;
 
 /**
  * The blocks the code from `from` to `to` leaves open, in order, each as its
  * opener's offset and kind (OPEN_BEGIN, OPEN_ASM, or OPEN_OTHER for `try`,
- * `case` and `record`), or null when it closes a block it didn't open.
+ * `case` and `record`), or null when it closes a block it didn't open. A
+ * word starting in one of the spans in `blanked` (from `joinSpans`) doesn't count.
  */
-function openBlocks(s: string, from: number, to: number): Array<[number, number]> | null {
+function openBlocks(s: string, from: number, to: number, blanked: readonly number[] = []): Array<[number, number]> | null {
   const open: Array<[number, number]> = [];
   let i = from;
   while (i < to) {
@@ -629,7 +698,7 @@ function openBlocks(s: string, from: number, to: number): Array<[number, number]
     }
     if (isIdentStart(s.charCodeAt(i))) {
       const e = wordEnd(s, i + 1);
-      if (e - i >= 3 && e - i <= 6) {
+      if (e - i >= 3 && e - i <= 6 && !(blanked.length > 0 && spanEnd(blanked, i) >= 0)) {
         const word = s.slice(i, e).toLowerCase();
         if (word === 'end') {
           if (open.pop() === undefined) return null;
@@ -646,39 +715,64 @@ function openBlocks(s: string, from: number, to: number): Array<[number, number]
 }
 
 /**
- * In every conditional (holding no conditional of its own) whose branches
- * each leave blocks open for the code after it to close. When they all leave
- * the same number of `begin`s open, the `begin`s each branch after the first
- * leaves open are blanked: read together, they would open that many blocks
- * more than the code closes, and a branch's statements can sit in the first
- * branch's block, as the graph doesn't read nesting. When each opens one
- * body, some with `asm` and some with `begin` (an assembler and a Pascal
- * version of a routine sharing one `end`), each assembler branch is blanked
- * whole, so the Pascal one is the body; the graph reads nothing in assembler.
+ * In every conditional whose branches each leave blocks open for the code
+ * after it to close. When they all leave the same number of blocks open, all
+ * of them `begin`s but for at most one branch's (a `case` whose `else` the
+ * shared code ends, `{$IFDEF X86} case R of … else {$ELSE} if V = nil then
+ * begin {$ENDIF} … end;`, or a `try`, `{$IFDEF HASFASTTRYFINALLY} try
+ * {$ELSE} begin {$ENDIF}`), the `begin`s are blanked in every branch but
+ * that one, or but the first: read together, the branches would open that
+ * many blocks more than the code closes, and a branch's statements can sit
+ * in the kept branch's block, as the graph doesn't read nesting. When each
+ * opens one body, some with `asm` and some with `begin` (an assembler and a
+ * Pascal version of a routine sharing one `end`), each assembler branch is
+ * blanked whole, so the Pascal one is the body; the graph reads nothing in
+ * assembler. A conditional inside a branch reads as this left it (one
+ * `begin` of its two, say): `groups` come innermost first. Returns the
+ * conditionals it blanked something in.
  */
-function blankDuplicateBegins(s: string, groups: readonly ConditionalGroup[], ranges: number[]): void {
-  for (const { bounds, nested } of groups) {
-    if (nested.length < 2 || nested.includes(true)) continue;
+function blankDuplicateBegins(s: string, groups: readonly ConditionalGroup[], ranges: number[]): Set<ConditionalGroup> {
+  const resolved = new Set<ConditionalGroup>();
+  const blanked: number[] = []; // the spans blanked here, `[from, to)` each, in the order blanked
+  const blank = (from: number, to: number) => {
+    blanked.push(from, to);
+    ranges.push(from, to);
+  };
+  for (const group of groups) {
+    const { bounds, nested } = group;
+    if (nested.length < 2) continue;
+    let inside: number[] = [];
+    if (nested.includes(true)) {
+      for (let r = 0; r < blanked.length; r += 2) {
+        if (blanked[r]! >= bounds[0]! && blanked[r + 1]! <= bounds[bounds.length - 1]!) inside.push(blanked[r]!, blanked[r + 1]!);
+      }
+      inside = joinSpans(inside);
+    }
     const open: Array<Array<[number, number]>> = [];
     for (let b = 0; b < nested.length; b++) {
-      const blocks = openBlocks(s, bounds[2 * b + 1]!, bounds[2 * b + 2]!);
+      const blocks = openBlocks(s, bounds[2 * b + 1]!, bounds[2 * b + 2]!, inside);
       if (!blocks || blocks.length === 0) break;
       open.push(blocks);
     }
     if (open.length < nested.length) continue;
     const kinds = (kind: number) => open.filter((o) => o.every(([, k]) => k === kind)).length;
-    if (kinds(OPEN_BEGIN) === open.length && open.every((o) => o.length === open[0]!.length)) {
-      for (let b = 1; b < open.length; b++) for (const [at] of open[b]!) ranges.push(at, at + 5);
-    } else if (open.every((o) => o.length === 1) && kinds(OPEN_ASM) > 0 && kinds(OPEN_BEGIN) > 0 && kinds(OPEN_BEGIN) + kinds(OPEN_ASM) === open.length) {
+    const begins = kinds(OPEN_BEGIN);
+    if (begins >= open.length - 1 && open.every((o) => o.length === open[0]!.length && o.every(([, k]) => k !== OPEN_ASM))) {
+      const kept = begins === open.length ? 0 : open.findIndex((o) => o.some(([, k]) => k !== OPEN_BEGIN));
+      for (let b = 0; b < open.length; b++) if (b !== kept) for (const [at] of open[b]!) blank(at, at + 5);
+      resolved.add(group);
+    } else if (open.every((o) => o.length === 1) && kinds(OPEN_ASM) > 0 && begins > 0 && begins + kinds(OPEN_ASM) === open.length) {
       let kept = false;
       for (let b = 0; b < open.length; b++) {
         const [at, kind] = open[b]![0]!;
-        if (kind === OPEN_ASM) ranges.push(bounds[2 * b + 1]!, bounds[2 * b + 2]!);
-        else if (kept) ranges.push(at, at + 5);
+        if (kind === OPEN_ASM) blank(bounds[2 * b + 1]!, bounds[2 * b + 2]!);
+        else if (kept) blank(at, at + 5);
         else kept = true;
       }
+      resolved.add(group);
     }
   }
+  return resolved;
 }
 
 const SHAPE_NONE = -1, SHAPE_STATEMENTS = 0, SHAPE_STATEMENTS_SEMI = 1, SHAPE_EMPTY = 2;
@@ -772,12 +866,6 @@ function statementsShape(s: string, from: number, to: number, bare: boolean): nu
   return last === ';' ? SHAPE_STATEMENTS_SEMI : SHAPE_STATEMENTS;
 }
 
-/** Whether a blank range in `ranges` overlaps `[from, to)`. */
-function overlapsRange(ranges: readonly number[], from: number, to: number): boolean {
-  for (let r = 0; r < ranges.length; r += 2) if (ranges[r]! < to && ranges[r + 1]! > from) return true;
-  return false;
-}
-
 /** Whether `[at, at + length)` holds no line break, so a word written there keeps every line where it is. */
 function onOneLine(s: string, at: number, length: number): boolean {
   for (let i = at; i < at + length; i++) {
@@ -804,6 +892,7 @@ function wrapAlternativeStatements(
   ranges: readonly number[],
   words: Array<[number, number, string]>,
 ): void {
+  const spans = joinSpans(ranges);
   for (const { bounds, nested } of groups) {
     const afterLabel = label.get(bounds[0]!);
     if (afterLabel === undefined || nested.length < 2 || nested.includes(true)) continue;
@@ -821,7 +910,7 @@ function wrapAlternativeStatements(
     }
     if (!ok || filled < 2 || !breaks || !onOneLine(s, bounds[0]!, 5)) continue;
     let clear = true;
-    for (let d = 0; d < bounds.length && clear; d += 2) clear = !overlapsRange(ranges, bounds[d]!, bounds[d + 1]!);
+    for (let d = 0; d < bounds.length && clear; d += 2) clear = spanEnd(spans, bounds[d]!, bounds[d + 1]!) < 0;
     if (!clear) continue;
     words.push([bounds[0]!, bounds[1]!, 'begin']);
     for (let d = 2; d < bounds.length - 2; d += 2) words.push([bounds[d]!, bounds[d + 1]!, ';']);
@@ -1000,6 +1089,8 @@ export function preParsePascal(source: string): string {
   for (const group of groups) groupAt.set(group.bounds[0]!, group);
   // Each conditional's opening directive that comes where one statement goes: whether a case label is before it.
   const label = new Map<number, boolean>();
+  // The end of each routine header whose conditional after it had its directives blanked.
+  const blankedAfterHeader: number[] = [];
   // The last token read, start and end, for that; -1 right after a declaration the scan read past.
   let lastAt = -1;
   let lastEnd = -1;
@@ -1030,7 +1121,11 @@ export function preParsePascal(source: string): string {
         const next = source.charCodeAt(open) === CH_LPAREN ? scanParameterList(source, open, ranges) : e;
         if (groupAt.size > 0) {
           const headerEnd = semicolonEnd(source, next, MAX_HEADER_PART_LENGTH);
-          if (headerEnd >= 0) blankConditionalsAfterHeader(source, headerEnd, groupAt, ranges);
+          if (headerEnd >= 0) {
+            const before = ranges.length;
+            blankConditionalsAfterHeader(source, headerEnd, groupAt, ranges);
+            if (ranges.length > before) blankedAfterHeader.push(headerEnd);
+          }
         }
         i = next;
         lastAt = -1;
@@ -1076,7 +1171,11 @@ export function preParsePascal(source: string): string {
     }
   }
   if (groups.length > 0) {
-    blankDuplicateBegins(source, groups, ranges);
+    const resolved = blankDuplicateBegins(source, groups, ranges);
+    if (resolved.size > 0) {
+      const spans = joinSpans(ranges);
+      for (const headerEnd of blankedAfterHeader) blankConditionalsLeftAfterHeader(source, headerEnd, groupAt, resolved, spans, ranges);
+    }
     if (label.size > 0) wrapAlternativeStatements(source, groups, label, ranges, words);
   }
   return applyEdits(source, ranges, words);

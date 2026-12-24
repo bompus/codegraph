@@ -323,9 +323,11 @@ if site.language == "dart" && site.reference_kind == "calls" {
         // Specializations of the class's own member template, none the call's: what C++ finds is
         // the template, which has no body here, not a base's namesake (`IntCodec::Put` hides
         // `Codec::Put`).
-        if site.language == "cpp" && site.reference_kind == "calls" {
+        if matches!(site.language.as_str(), "cpp" | "objc") && site.reference_kind == "calls" {
             let family = self.nodes_by_qualified_name(&format!("{}::{}", owner.qualified_name, method))?;
             let family: Vec<_> = family.iter().filter(|n| n.kind == "method" && n.language == "cpp").cloned().collect();
+            let as_cpp = as_cpp_site(site, &family);
+            let site = as_cpp.as_ref().unwrap_or(site);
             if !family.is_empty() && self.cpp_specialization_pool(family, site).is_empty() { return Ok(None); }
         }
         // A db that may lack supertype edges (a pool worker's snapshot taken
@@ -804,6 +806,9 @@ if site.language == "dart" && site.reference_kind == "calls" {
             })
             .cloned()
             .collect();
+        // Objective-C code in a `.mm` file calls them as C++ code does.
+        let as_cpp = as_cpp_site(site, &members);
+        let site = as_cpp.as_ref().unwrap_or(site);
         // Of a member template's explicit specializations, the one the call's template arguments
         // name (cpp_specialization_pool).
         let members = self.cpp_specialization_pool(members, site);
@@ -909,7 +914,8 @@ if site.language == "dart" && site.reference_kind == "calls" {
             .iter()
             // Scala singletons can inherit members even though they cannot be parents.
             .filter(|n| {
-                n.language == r.language
+                // (Objective-C code in a `.mm` file has C++ types too.)
+                (n.language == r.language || (r.language == "objc" && objcpp_reaches(n, r)))
                     && (is_supertype_bearing_kind(&n.kind) || (n.language == "scala" && n.kind == "module"))
             })
             .cloned()
@@ -1403,6 +1409,9 @@ Ok(self.dart_member_of(type_name, method, r, false)?
             }
             return Ok(None);
         }
+        // Objective-C code in a `.mm` file calls them as C++ code does.
+        let as_cpp = as_cpp_site(r, &matches);
+        let r = as_cpp.as_ref().unwrap_or(r);
         // Of a member template's explicit specializations, the one the call's template arguments
         // name; none of them when it names another (cpp_specialization_pool).
         let matches = self.cpp_specialization_pool(matches, r);

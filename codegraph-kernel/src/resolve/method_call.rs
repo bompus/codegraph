@@ -702,6 +702,14 @@ impl KernelResolver {
         Ok(in_hand.then(|| KCand { node: method.clone(), confidence: 0.7, resolved_by: "instance-method" }))
     }
 
+    /// A method a JS constructor function owns (`Ctor.prototype.m = function ()
+    /// {…}`, `Ctor.m = …`): its owner is a function declared in its file.
+    fn is_constructor_function_method(&mut self, method: &KNode) -> Res<bool> {
+        let Some((owner, _)) = method.qualified_name.rsplit_once("::") else { return Ok(false) };
+        Ok(method.kind == "method"
+            && self.nodes_by_qualified_name(owner)?.iter().any(|n| n.kind == "function" && n.file_path == method.file_path))
+    }
+
     /// Whether a JS file gives an object a function member of that name itself,
     /// `Sha256.prototype.update = function…`, inside the bundle's closure where
     /// the index holds no node for it.
@@ -1069,7 +1077,7 @@ if inferred.is_none() && r.language == "dart" {
             && !object_or_class.contains('.')
             && !local_inferred
         {
-            match self.kotlin_receiver_declared_type(&object_or_class, r, 0)? {
+            match self.kotlin_receiver_declared_type(&object_or_class, r)? {
                 Some(super::kotlin_property_type::KotlinDeclared::External) => return Ok(None),
                 Some(super::kotlin_property_type::KotlinDeclared::Type(declared)) => {
                     if let Some(hit) = self.resolve_method_on_type(
@@ -1638,7 +1646,7 @@ if inferred.is_none() && r.language == "dart" {
             && !object_or_class.contains('.')
             && !local_inferred
         {
-            match self.kotlin_receiver_declared_type(&object_or_class, r, 0)? {
+            match self.kotlin_receiver_declared_type(&object_or_class, r)? {
                 Some(super::kotlin_property_type::KotlinDeclared::External) => return Ok(None),
                 Some(super::kotlin_property_type::KotlinDeclared::Type(declared)) => {
                     if let Some(hit) = self.resolve_method_on_type(
@@ -1884,6 +1892,14 @@ if inferred.is_none() && r.language == "dart" {
                     for n in target { if !self.is_react_lifecycle_method(&n)? { kept.push(n); } }
                     target = kept;
                 }
+                // A test file's own constructor (`function Server () {}`,
+                // `Server.prototype.close = …`) is that file's helper, never
+                // another file's `server.close()`.
+                let mut kept = Vec::with_capacity(target.len());
+                for n in target {
+                    if n.file_path == r.file_path || !is_test_path(&n.file_path) || !self.is_constructor_function_method(&n)? { kept.push(n); }
+                }
+                target = kept;
                 narrowed |= target.len() != before;
             }
             if super::call_shape::is_std_method(&r.language, &method_name)
@@ -1917,6 +1933,14 @@ if inferred.is_none() && r.language == "dart" {
                         && !shares_receiver_word(&object_or_class, m)
                         && !(r.language == "objc" && self.objc_receiver_reaches(&object_or_class, m)?)
                         && !(r.language == "php" && self.php_receiver_reaches(&object_or_class, m)?)
+                }
+                // A JS constructor function's method is the one of that name
+                // only for a receiver that names its constructor: an example's
+                // `User.all` is no `app.all()`.
+                Some(m) if target.len() == 1 && is_js_family(&r.language) && m.file_path != r.file_path => {
+                    !matches!(object_or_class.as_str(), "this" | "self" | "super")
+                        && !shares_receiver_word(&object_or_class, m)
+                        && self.is_constructor_function_method(m)?
                 }
                 _ => false,
             };
@@ -2491,6 +2515,17 @@ if inferred.is_none() && r.language == "dart" {
         // initializer's value: the factory must not revive that type.
         if is_esm_family(&r.language) && self.infer_esm_awaited_call_type(root, r)?.is_some_and(|a| a.rebound) {
             return Ok(None);
+        }
+        // `Model.insertMany()` beside `Model.insertMany = function () {…}`: the
+        // constructor function's own static method.
+        if binding.kind == "decl" && is_js_family(&r.language) {
+            if let Some(owner) = self.node_by_opt_id(binding.node_id.as_deref())?.filter(|n| n.kind == "function") {
+                let own = self.nodes_by_qualified_name(&format!("{}::{method}", owner.qualified_name))?.iter()
+                    .find(|m| m.kind == "method" && m.is_static && m.file_path == owner.file_path).cloned();
+                if let Some(node) = own {
+                    return Ok(Some(KCand { node, confidence: 0.85, resolved_by: "qualified-name" }));
+                }
+            }
         }
         if let Some(hit) = probe!(r, "brc:factory-tail", self.esm_factory_tail(&binding, root, method, r)?) {
             return Ok(Some(hit));

@@ -220,6 +220,9 @@ impl KernelResolver {
     /// call. A function hides a class of its name, so a call is to the function when `chosen` is
     /// that class. `chosen` itself for anything but a C or C++ call, or when no function is in sight.
     pub(super) fn cpp_function_overload(&mut self, chosen: Arc<KNode>, candidates: &[Arc<KNode>], r: &ResolveRefIn) -> Res<Arc<KNode>> {
+        // Objective-C code in a `.mm` file calls a C++ function as C++ code does.
+        let as_cpp = as_cpp_site(r, std::slice::from_ref(&chosen));
+        let r = as_cpp.as_ref().unwrap_or(r);
         if !matches!(r.language.as_str(), "c" | "cpp") || r.reference_kind != "calls" { return Ok(chosen); }
         let mut overloads = Vec::new();
         for n in candidates {

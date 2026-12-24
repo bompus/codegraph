@@ -48,9 +48,8 @@ tree-sitter-rust = "=0.24.2"
 # table-identical to this crate's tarball (ABI 15, STATE_COUNT 8053, node-kind
 # and field tables — csharp checklist header). Bump crate + wasm together.
 tree-sitter-c-sharp = "=0.23.5"
-# ruby: content bump, ABI stays 14 (the v0.23.1 tag predates the ABI-15
-# generator) — kernel-grammar-parity asserts same-revision, not same-ABI.
-tree-sitter-ruby = "=0.23.1"
+# ruby: not a crate dep. build.rs compiles 0.23.1's src/ with a scanner fix no
+# release carries (grammars/ruby, docs/grammars/tree-sitter-ruby.patch).
 # php: the walker calls LANGUAGE_PHP (the full HTML-interleaving variant the
 # wasm ships) — NEVER LANGUAGE_PHP_ONLY, which errors on leading HTML.
 tree-sitter-php = "=0.24.2"
