@@ -36,6 +36,9 @@ type
     procedure CalledFree;
     procedure Fill;
     procedure Filled;
+    procedure Flush(log: TBar);
+    procedure FlushLocal;
+    procedure FlushField;
   end;
 procedure Free(log: TBar);
 implementation
@@ -95,6 +98,31 @@ procedure TForm.Filled;
 begin
   FAny.Log();
 end;
+procedure TForm.Flush(log: TBar);
+procedure Inner(log: TFoo);
+begin
+end;
+begin
+  log.Log();
+end;
+procedure TForm.FlushLocal;
+var
+  log: TBar;
+procedure InnerLocal;
+var
+  log: TFoo;
+begin
+end;
+begin
+  log.Log();
+end;
+procedure TForm.FlushField;
+procedure InnerField(log: TBar);
+begin
+end;
+begin
+  log.Log();
+end;
 end.
 `;
 
@@ -123,6 +151,10 @@ describe('the receiver of a Pascal call', () => {
     ['Called', 'TFoo'],
     ['CalledFree', 'TFoo'],
     ['Filled', 'TFoo'],
+    // (After a nested routine written at the margin.)
+    ['Flush', 'TBar'],
+    ['FlushLocal', 'TBar'],
+    ['FlushField', 'TFoo'],
   ])('in %s is a %s', (routine, owner) => {
     const from = cg!.getNodesInFile('Form.pas').find((n) => n.name === routine)!;
     const logs = cg!.getOutgoingEdges(from.id).filter((e) => e.kind === 'calls').map((e) => cg!.getNode(e.target)!.qualifiedName).filter((n) => n.endsWith('::Log'));

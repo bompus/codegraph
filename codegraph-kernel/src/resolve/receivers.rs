@@ -546,6 +546,17 @@ impl KernelResolver {
                 found.bodies.push(span);
             }
         }
+        // (A nested routine can stand at the margin like the one around it, which goes on after it.)
+        let PascalRoutineLines { headers, nested, .. } = &mut found;
+        nested.sort_unstable();
+        let (mut next, mut past) = (0, 0);
+        headers.retain(|&line| {
+            while nested.get(next).is_some_and(|&(start, _)| start <= line) {
+                past = past.max(nested[next].1 + 1);
+                next += 1;
+            }
+            line >= past
+        });
         let mut lower = String::new();
         for (_, word) in lines.iter().flat_map(|line| pascal_declared_words(line)) {
             lower.clear();
