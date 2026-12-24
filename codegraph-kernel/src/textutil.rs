@@ -259,7 +259,8 @@ pub fn object_key_name(s: &str) -> String {
 /// hit the cap).
 pub fn init_signature(value_text: &str) -> String {
     let sliced = slice_utf16(value_text, 100);
-    if utf16_len(&sliced) >= 100 {
+    // A cut that stopped a unit short, before a surrogate pair, is still a cut.
+    if sliced.len() < value_text.len() || utf16_len(&sliced) >= 100 {
         format!("= {sliced}...")
     } else {
         format!("= {sliced}")
@@ -432,6 +433,14 @@ mod tests {
         assert!(sig.starts_with("= "));
         assert!(sig.ends_with("..."));
         assert_eq!(utf16_len(&sig[2..sig.len() - 3]), 100);
+    }
+
+    #[test]
+    fn init_sig_never_splits_a_pair() {
+        // The hundredth unit is the first half of the pair: the cut is before it, and marked.
+        assert_eq!(init_signature(&format!("{}😀 more", "x".repeat(99))), format!("= {}...", "x".repeat(99)));
+        assert_eq!(init_signature(&format!("{}😀 more", "x".repeat(98))), format!("= {}😀...", "x".repeat(98)));
+        assert_eq!(init_signature(&"x".repeat(99)), format!("= {}", "x".repeat(99)));
     }
 
     #[test]

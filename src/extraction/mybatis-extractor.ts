@@ -1,5 +1,5 @@
 import { Edge, ExtractionError, ExtractionResult, Node, UnresolvedReference } from '../types';
-import { generateNodeId } from './tree-sitter-helpers';
+import { generateNodeId, sliceUnits } from './tree-sitter-helpers';
 
 /**
  * MyBatisExtractor — parses MyBatis mapper XML files.
@@ -295,7 +295,7 @@ export class MyBatisExtractor {
   }
 
   private previewSql(body: string): string {
-    return body.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200);
+    return sliceUnits(body.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(), 200);
   }
 
   private computeLineStarts(): void {
