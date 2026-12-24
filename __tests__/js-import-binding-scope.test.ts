@@ -189,4 +189,26 @@ describe('a local shadows a project import in the functions around the call too 
     expect(callsFrom('outside')).toEqual(['function each (lib.ts:1)']);
     expect(callsFrom('unpacked')).toEqual([]);
   });
+
+  it("reads a call on the first or last line of the parameter's function by where it is written", async () => {
+    await index({
+      'lib.ts': 'export function stream(c: unknown, cb: () => void) { return cb; }\n',
+      'use.ts':
+        "import { stream } from './lib';\n" +
+        'export function closing(c: unknown) {\n' +
+        '  register((stream: any) => {\n' +
+        "    stream('x');\n" +
+        "  stream('y'); }, stream(c, () => {}));\n" +
+        '}\n' +
+        'export function opening(c: unknown) {\n' +
+        '  register(stream(c, () => {}), (\n' +
+        '    stream: any,\n' +
+        "  ) => { stream('z'); });\n" +
+        '}\n',
+    });
+    const linked = (name: string) => cg!.getOutgoingEdges(cg!.getNodesByKind('function').find((n) => n.name === name)!.id)
+      .filter((e) => e.kind === 'calls').map((e) => `${cg!.getNode(e.target)!.name} from ${e.line}`);
+    expect(linked('closing')).toEqual(['stream from 5']);
+    expect(linked('opening')).toEqual(['stream from 8']);
+  });
 });
