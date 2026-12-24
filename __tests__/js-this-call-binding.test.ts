@@ -137,4 +137,32 @@ describe('a call written on this never links a lexical binding', () => {
     expect(callsFrom(g, 'lib/app.js')).toEqual(['L4 function set@lib/app.js:3', 'L7 method Settings::get@lib/app.js:6']);
     expect(callsFrom(g, 'lib/instance.js')).toEqual(['L6 function build::ready@lib/instance.js:5']);
   });
+
+  it('reads a binding by what comes before it, on its line or the lines above', async () => {
+    const calls = (names: string[]) => `class User {\n${names.map((n) => `  ${n}Call () { return this.${n}(1) }\n`).join('')}}\nmodule.exports = User\n`;
+    const g = await index({
+      // Declarations: after another statement, after a comma, and with the value on the next line.
+      'lib/bindings.js': [
+        'const one = 1; function validate (s) { return s }',
+        'const two = { a: 1, b: [2] }, helper = (v) => v',
+        'const wrapped =',
+        '  (v) => v',
+        'if (one) { } function trailing (v) { return v }',
+        'module.exports = 1',
+        '',
+      ].join('\n'),
+      // Members: the assignment and its value on lines of their own.
+      'lib/members.js': [
+        'const app = { }',
+        'const early = 1',
+        'app.set =',
+        '  function set (v) { return v }',
+        'app.later = function later (v) { return v }',
+        'module.exports = app',
+        '',
+      ].join('\n'),
+      'lib/user.js': calls(['validate', 'helper', 'wrapped', 'trailing', 'set', 'later']),
+    });
+    expect(callsFrom(g, 'lib/user.js').map((c) => c.replace(/^L\d+ \w+ /, ''))).toEqual(['set@lib/members.js:4', 'later@lib/members.js:5']);
+  });
 });

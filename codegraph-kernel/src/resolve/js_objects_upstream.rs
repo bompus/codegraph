@@ -491,13 +491,50 @@ impl KernelResolver {
         // Where it starts: `function m (…)`, or the value of `const m = (…) =>`;
         // not a function assigned to a property or written as a member.
         let Some(source) = self.read_file(&target.file_path) else { return Ok(false) };
-        let Some(line) = source.get((target.start_line - 1).max(0) as usize) else { return Ok(false) };
+        let at = (target.start_line - 1).max(0) as usize;
+        let Some(line) = source.get(at) else { return Ok(false) };
         let column = target.start_column.max(0) as usize;
-        let head = names::js_slice(names::js_prefix(line, column), column.saturating_sub(200));
-        let declared = re!(r"^\s*(?:export\s+(?:default\s+)?)?(?:declare\s+)?(?:async\s+)?$").is_match(head)
-            && re!(r"^(?:export\s+(?:default\s+)?)?(?:declare\s+)?(?:async\s+)?function(?-u:\b)").is_match(names::js_slice(line, column));
-        Ok(declared || re!(r"(?:^|[^\w$.])(?:const|let|var)\s+[\w$]+\s*(?::[^=]*)?=\s*(?:async\s*)?$").is_match(head))
+        let above = source.lines[at.saturating_sub(20)..at].join("\n");
+        let before = awaited::blank_string_contents(&awaited::strip_ts_comments(&format!("{above}\n{}", names::js_prefix(line, column))));
+        let own = names::js_slice(line, column);
+        Ok(is_function_statement(&before, own) || is_declarator_value(&before))
     }
+}
+
+/// Whether a function starts a statement, given the code before it and its own:
+/// `function m () {…}`, not the `function` of a value (`x = function`,
+/// `run(function`, `return function`).
+fn is_function_statement(before: &str, own: &str) -> bool {
+    if !re!(r"^(?:export\s+(?:default\s+)?)?(?:declare\s+)?(?:async\s+)?function(?-u:\b)").is_match(own) { return false; }
+    let before = re!(r"(?:^|[^\w$.])(?:export\s+(?:default\s+)?)?(?:declare\s+)?(?:async\s+)?$").find(before)
+        .map_or(before, |m| &before[..m.start() + m.as_str().chars().next().filter(|c| !c.is_alphabetic()).map_or(0, char::len_utf8)]);
+    let before = before.trim_end();
+    !before.ends_with(['=', '(', ',', ':', '?', '[', '&', '|', '!', '+', '-', '*', '/', '%', '<', '>', '~', '^'])
+        && !re!(r"(?:^|[^\w$.])(?:return|typeof|new|void|delete|await|yield|throw|in|of|instanceof|case)$").is_match(before)
+}
+
+/// Whether what follows `before` is the value a `const`, `let` or `var` gives a
+/// name: the first of its declarators or a later one, on its line or its own.
+fn is_declarator_value(before: &str) -> bool {
+    let bytes = before.as_bytes();
+    // Back to the declarator's keyword or the comma before it, over whole brackets.
+    let (mut depth, mut start) = (0i32, None);
+    for at in (0..bytes.len()).rev() {
+        match bytes[at] {
+            b')' | b']' | b'}' => depth += 1,
+            b'(' | b'[' | b'{' if depth == 0 => break,
+            b'(' | b'[' | b'{' => depth -= 1,
+            b';' if depth == 0 => break,
+            b',' if depth == 0 && start.is_none() => start = Some(at + 1),
+            b'c' | b'l' | b'v' if depth == 0 && (at == 0 || !(bytes[at - 1].is_ascii_alphanumeric() || matches!(bytes[at - 1], b'_' | b'$' | b'.'))) => {
+                let Some(keyword) = re!(r"^(?:const|let|var)\s+").find(&before[at..]) else { continue };
+                let declarator = &before[start.unwrap_or(at + keyword.end())..];
+                return re!(r"^\s*[\w$]+\s*(?::(?:[^=]|=>)*)?=\s*(?:async\s*)?$").is_match(declarator);
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 /// matchJsSuperCall (js-super-calls.ts): a TS/JS call written `super.name(…)`
