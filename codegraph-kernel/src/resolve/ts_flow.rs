@@ -281,9 +281,11 @@ impl FlowFile {
             .min_by_key(|b| (b.scope.1 - b.scope.0, b.kind != BindKind::Function)).copied()
     }
 
-    /// How many functions of `name` the scope of `bind` declares: more than one is an overload.
-    fn functions_beside(&self, name: &str, bind: Bind) -> usize {
-        self.binds.get(name).map_or(0, |all| all.iter().filter(|b| b.scope == bind.scope && b.kind == BindKind::Function).count())
+    /// Whether a call of `name` runs the function `bind` declares: no other of
+    /// the name beside it, an overload, and nothing assigned to the name.
+    fn is_one_function(&self, name: &str, bind: Bind) -> bool {
+        bind.kind == BindKind::Function && !self.given.contains_key(&bind.node.0)
+            && self.binds[name].iter().filter(|b| b.scope == bind.scope && b.kind == BindKind::Function).count() == 1
     }
 
     /// Whether something else gives the variable a value before `to`, from
@@ -359,7 +361,7 @@ impl KernelResolver {
     /// whose signature for the call can't be told, or any other binding.
     fn called_function(&mut self, file: &Rc<FlowFile>, name: &str, at: usize, r: &ResolveRefIn) -> Res<Option<(Rc<FlowFile>, Span)>> {
         if let Some(bind) = file.bind_at(name, at) {
-            return Ok((bind.kind == BindKind::Function && file.functions_beside(name, bind) == 1).then(|| (file.clone(), bind.node)));
+            return Ok(file.is_one_function(name, bind).then(|| (file.clone(), bind.node)));
         }
         if !self.import_mappings(&file.path)?.iter().any(|m| m.local_name == name) {
             return Ok(None);
@@ -376,8 +378,7 @@ impl KernelResolver {
         let Some(named) = target.binds.get(&hit.node.name) else { return Ok(None) };
         let line = |b: &Bind| target.node(b.node).map(|n| n.start_position().row as i64 + 1);
         let Some(bind) = named.iter().find(|b| b.kind == BindKind::Function && line(b) == Some(hit.node.start_line)).copied() else { return Ok(None) };
-        let only = target.functions_beside(&hit.node.name, bind) == 1;
-        Ok(only.then(|| (target.clone(), bind.node)))
+        Ok(target.is_one_function(&hit.node.name, bind).then(|| (target.clone(), bind.node)))
     }
 
     /// What a project function returns: the type it writes, or, with none
@@ -495,6 +496,11 @@ impl KernelResolver {
             Some(value) => self.value_type(file, value, r, 0, true)?,
             None => None,
         };
+        // The type's own file too: an edit there can change what it extends.
+        let read = match read {
+            Some(mut read) => { read.from.extend(self.read_type_node(&read, r)?.map(|n| n.file_path.clone())); Some(read) }
+            None => None,
+        };
         self.ts_flow_reads.insert(key, read.clone());
         Ok(read)
     }
@@ -537,7 +543,7 @@ impl KernelResolver {
         let Some(file) = self.flow_file(&function.file_path, &function.language, r) else { return false };
         let at = file.line_start(function.start_line) + function.start_column.max(0) as usize;
         let Some(bind) = file.bind_at(&function.name, at) else { return false };
-        bind.kind == BindKind::Function && file.functions_beside(&function.name, bind) > 1
+        bind.kind == BindKind::Function && !file.is_one_function(&function.name, bind)
     }
 }
 
