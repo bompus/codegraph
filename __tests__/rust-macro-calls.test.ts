@@ -4,12 +4,14 @@
  * outside one, and a variant path in a `matches!` pattern references its enum
  * (#3251). A macro with a syntax of its own is left alone.
  */
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { CodeGraph } from '../src';
 import { tryKernelExtract } from '../src/extraction/kernel';
+import { getKernel } from '../src/extraction/kernel/loader';
+import { TreeSitterExtractor } from '../src/extraction/tree-sitter';
 
 let root = '';
 let cg: CodeGraph | undefined;
@@ -152,6 +154,45 @@ fn main() { let _ = guarded(None); untouched(); }
     expect(outOf(graph, 'untouched')).toEqual([]);
   });
 
+  it('calls and variant paths in expression macros are named as they are outside one', () => {
+    const source = `
+impl Code {
+    fn is_known(self) -> bool { matches!(self, Code::Bad | Code::Good(_) | m::Code::Odd { .. }) }
+}
+fn shapes(f: &mut Formatter, v: &Vis, x: Option<u8>) {
+    write!(f, "{} {}", self.code.as_str(), v.a.b().c.d());
+    let _ = "ü"; println!("{e} {}", label(), crate::util::take::<u8>(3), ::std::mem::take(&mut y));
+    assert_eq!(Foo::new().a().b(), u8::max(1, 2), "{}", (j).k());
+    let _ = vec![false; size()]; let _ = vec![a(), b.c()];
+    let _ = serde_json::json!({"k": v(), "n": [w(), x?.y()], "z": Mode::A});
+    assert!(matches!(x, Some(n) if n.ok()), "{}", format!("{}", inner()).len());
+    debug_assert!(v.get::<u8>(1).put(2) && z.await.h() && "s".len() > 0 && 1.5.s() == 0.0);
+    dsl!(hidden() => other()); println!("{}", dsl!(hidden2()));
+    let _ = format!("{}", |q| q.r(), );
+    let _ = format!("{:?}", Foo { a: t(), ..Default::default() });
+    let _ = format!("{:?} {:?} {:?}", a.union(b), x.default(), gen());
+}
+`;
+    // Each where its expression starts, and the expression macros' only.
+    const viaKernel = tryKernelExtract('macros.rs', source, 'rust')!;
+    const lines = source.split('\n');
+    const got = viaKernel.unresolvedReferences
+      .filter((r) => r.referenceKind === 'calls' || r.referenceKind === 'references')
+      .map((r) => `${r.referenceKind === 'calls' ? 'C' : 'R'} ${r.referenceName}@${lines[r.line - 1]!.slice(r.column).match(/^(?:::)?\w+/)?.[0]}`);
+    for (const ref of [
+      'R Code@Code', 'C self.code.as_str@self', 'C v.a.b().c.d@v', 'C label@label', 'C crate::util::take@crate',
+      'C ::std::mem::take@::std', 'C Foo::new().a@Foo', 'C b@Foo', 'C u8::max@u8', 'C size@size', 'C a@a', 'C b.c@b',
+      'C v@v', 'C w@w', 'C y@x', 'R Mode@Mode', 'C n.ok@n', 'C inner@inner', 'C len@format', 'C v.get@v',
+      'C v.get().put@v', 'C h@z', 'C q.r@q', 'C t@t', 'C Default::default@Default', 'C a.union@a', 'C x.default@x',
+      'C gen@gen',
+    ]) {
+      expect(got, ref).toContain(ref);
+    }
+    for (const ref of ['C hidden@hidden', 'C other@other', 'C hidden2@hidden2', 'C Some@Some', 'C len@undefined', 'C s@1']) {
+      expect(got, ref).not.toContain(ref);
+    }
+  });
+
   it('names a qualified path and a parenthesized callee as outside a macro', () => {
     const calls = (body: string) => tryKernelExtract('a.rs', `fn f() { ${body} }`, 'rust')!.unresolvedReferences.map((r) => r.referenceName);
     for (const call of ['<Foo as Bar>::make()', '(helper)()', '(*helper)(1)']) {
@@ -174,6 +215,20 @@ fn main() { let _ = guarded(None); untouched(); }
     // What a cast or an await ends is an operand: the `|` or `<` after it opens nothing.
     expect(calls('assert_eq!(flags as u32 | build_mask(), 9);')).toEqual(['build_mask']);
     expect(calls('assert!(ready().await < limit && limit > ::std::cmp::min(a, b));')).toEqual(['ready', '::std::cmp::min']);
+  });
+
+  it('leaves the generic extractor its own references when the kernel can\'t read the macros', () => {
+    const source = 'fn f() { ready(); println!("{}", label()); }\nfn g() { done(); }\n';
+    const refs = () => new TreeSitterExtractor('a.rs', source, 'rust').extract().unresolvedReferences.map((r) => r.referenceName);
+    expect(refs()).toEqual(['ready', 'label', 'done']);
+    const kernel = getKernel()!;
+    expect(() => kernel.rustMacroRefs!(source, 0)).toThrow(/timeout/);
+    const read = vi.spyOn(kernel, 'rustMacroRefs').mockImplementation(() => { throw new Error('timeout'); });
+    try {
+      expect(refs()).toEqual(['ready', 'done']);
+    } finally {
+      read.mockRestore();
+    }
   });
 
   it('links a macro in a trait constant to the trait', async () => {
