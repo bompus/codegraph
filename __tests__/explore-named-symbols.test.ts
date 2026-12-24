@@ -156,7 +156,7 @@ Found 9 symbols across 4 files.
   it('keeps a line the query gave, and a guessed link to a name', () => {
     const text = TEXT.replace('- (+5 more', '- line :10\n- (+5 more').replace('- other → another', '- other → getNodeById [name match, unverified]');
     const sized = sizeToNamed(text, byId(6), NONE, false);
-    expect(sized).toContain('- line :10\n');
+    expect(sized).toContain('**`src/db.ts`**\n- `other` (function) :9\n- `getNodeById` (function) :4 — (id: string): Node\n- line :10\n- (+5 more symbols in this file)\n');
     expect(sized).toContain('- other → getNodeById [name match, unverified]');
   });
 });
@@ -170,6 +170,7 @@ describe('codegraph_explore', () => {
     const busy = Array.from({ length: 60 }, (_, i) => `export function auditTrailStep${i}(entry: string, options: Record<string, unknown>): string { return entry + ${i}; }`);
     fs.writeFileSync(path.join(dir, 'audit.ts'), `${busy.join('\n')}\nexport function flushAuditTrail(): void { ${Array.from({ length: 60 }, (_, i) => `auditTrailStep${i}('', {});`).join(' ')} }\n`);
     fs.writeFileSync(path.join(dir, 'wait.ts'), 'export function timeout(): void {}\n');
+    fs.writeFileSync(path.join(dir, 'moved.ts'), 'export function movedFirst(): number {\n  return 1;\n}\nexport function movedSecond(): number {\n  return 2;\n}\n');
     cg = await CodeGraph.init(dir, { index: true });
   });
   afterAll(() => { cg.close(); fs.rmSync(dir, { recursive: true, force: true }); });
@@ -196,6 +197,15 @@ describe('codegraph_explore', () => {
     expect(map).toMatch(/> Only what you named is shown\. The search also found \d+ other symbols/);
     expect(await explore('wait.ts auditTrailStep3 auditTrailStep7', 'map')).toContain('**`wait.ts`**\n- `timeout` (function) :1');
     expect(map.length).toBeLessThan((await explore('auditTrailStep3 auditTrailStep7 entries', 'map')).length);
+  });
+
+  it('keeps the full map when a file it shows changed since it was indexed', async () => {
+    const file = path.join(dir, 'moved.ts');
+    fs.writeFileSync(file, `// a line more\n${fs.readFileSync(file, 'utf8')}`);
+    const map = await explore('movedFirst movedSecond', 'map');
+    expect(map).toContain('⚠');
+    expect(map).not.toMatch(/^\d+\t/m);
+    expect(map).not.toContain('Only what you named');
   });
 
   it('does not call source shown that a map leaves out', async () => {

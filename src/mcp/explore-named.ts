@@ -141,26 +141,26 @@ export function sizeToNamed(text: string, named: readonly NamedSymbol[], pinned:
   const out: string[] = [];
   let section = '';
   let fence = '';
-  let file = { path: '', header: '', rows: [] as { line: string; def?: Node }[], others: [] as string[], source: new Map<number, string>(), other: 0 };
+  let file = { path: '', header: '', rows: [] as { line: string; def?: Node }[], source: new Map<number, string>(), other: 0 };
   let symbols = 0;
   let files = 0;
   const endFile = () => {
     if (!file.path) return;
-    if (pinned.has(file.path) && !file.rows.some((r) => r.def)) {
-      out.push(file.header, ...file.others);
-    } else if (file.rows.length > 0) {
-      symbols += file.other;
-      out.push(file.header, ...file.rows.flatMap(({ line: row, def }) => {
+    const defined = file.rows.filter((r) => r.def);
+    // A line the query gave asks for the symbols around it too.
+    const whole = file.rows.some((r) => r.line.startsWith('- line :')) || (defined.length === 0 && pinned.has(file.path));
+    if (!whole) symbols += file.other;
+    if (whole || defined.length > 0) {
+      out.push(file.header, ...(whole ? file.rows : defined).flatMap(({ line: row, def }) => {
         if (!def) return [row];
         const { startLine, endLine } = def;
         const lines = Array.from({ length: Math.max(1, endLine - startLine + 1) }, (_, k) => file.source.get(startLine + k));
         return bodies && lines.length <= SHORT_BODY && lines.every((l) => l !== undefined) ? [row, ...lines as string[]] : [row];
       }));
     } else {
-      symbols += file.other;
       files++;
     }
-    file = { path: '', header: '', rows: [], others: [], source: new Map(), other: 0 };
+    file = { path: '', header: '', rows: [], source: new Map(), other: 0 };
   };
   for (const line of text.split('\n')) {
     if (fence) {
@@ -176,7 +176,7 @@ export function sizeToNamed(text: string, named: readonly NamedSymbol[], pinned:
     const header = section === 'source' ? /^\*\*`([^`]+)`\*\*/.exec(line) : null;
     if (header) {
       endFile();
-      file = { path: header[1]!, header: header[0], rows: [], others: [], source: new Map(), other: 0 };
+      file = { path: header[1]!, header: header[0], rows: [], source: new Map(), other: 0 };
       continue;
     }
     if (line.startsWith('**') && !/^\*\*[^*]+:\*\*$/.test(line)) {
@@ -192,9 +192,8 @@ export function sizeToNamed(text: string, named: readonly NamedSymbol[], pinned:
     } else if (section === 'source' && file.path) {
       const row = /^- `([^`]+)` \([^)]*\) :(\d+)/.exec(line);
       const definition = row && at.get(`${row[1]} ${file.path}:${row[2]}`);
-      if (entry) file.others.push(line);
-      if (definition || line.startsWith('- line :')) file.rows.push({ line, def: definition || undefined });
-      else if (row) file.other++;
+      if (entry) file.rows.push({ line, def: definition || undefined });
+      if (row && !definition) file.other++;
       else if (entry) file.other += Number(/^- \(\+(\d+) more/.exec(line)?.[1] ?? 0);
     } else if (section === 'blast' && entry) {
       const caller = /^- `([^`]+)` \((.+?):(\d+)\)/.exec(line);
