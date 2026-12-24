@@ -39,6 +39,7 @@ import {
 import type { PendingFile } from '../sync';
 import type { Node, Edge, SearchResult, Subgraph, NodeKind, GraphStats, Language } from '../types';
 import type { NodeSpan } from '../db/queries';
+import { cutKeepingNamed, namedSymbols, type NamedSymbol } from './explore-named';
 import { isDistinctiveIdentifier, isQueryNameToken, isTestFile, isTestPath, normalizeNameToken, splitAtCjkSwitches, STOP_WORDS } from '../search/query-utils';
 import { groupDefinitions, isQualifiedSymbol, lastQualifierPart, matchesSymbol, qualifiedSymbolMatches } from '../graph/symbol-lookup';
 import { goPackageReaderFor } from '../graph/go-package';
@@ -621,6 +622,7 @@ export function compactExploreText(
   text: string,
   mode: Exclude<ExploreMode, 'source'>,
   nodeServed = true,
+  named: readonly NamedSymbol[] = [],
 ): string {
   type Section = 'preamble' | 'blast' | 'discussed' | 'relationships' | 'source' | 'pointers';
   let section: Section = 'preamble';
@@ -861,14 +863,14 @@ export function compactExploreText(
   }
   flushOmissions();
 
-  let body = out.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd();
   const maxChars = mode === 'map' ? EXPLORE_MAP_MAX_CHARS : EXPLORE_SNIPPETS_MAX_CHARS;
-  if (body.length > maxChars) {
-    const cut = body.slice(0, maxChars - 160);
+  const body = cutKeepingNamed(out.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd(), named, (text) => {
+    if (text.length <= maxChars) return text;
+    const cut = text.slice(0, maxChars - 160);
     const at = cut.lastIndexOf('\n');
-    body = (at > 0 ? cut.slice(0, at) : cut)
+    return (at > 0 ? cut.slice(0, at) : cut)
       + '\n\n... (compact response truncated; narrow the query or name the symbols you need)';
-  }
+  });
   const followUp = nodeServed
     ? 'For one symbol\'s body, call codegraph_node with its name and `includeCode: true` (a container returns its member outline).'
     : 'For the full source, call codegraph_explore with mode: "source".';
@@ -9912,7 +9914,8 @@ export class ToolHandler {
         if (rows.length > 0) tables.set(fp, rows);
       }
       finalText = injectCompactSymbolTables(finalText, tables);
-      finalText = compactExploreText(finalText, mode, nodeServed);
+      const named = mode === 'map' ? namedSymbols(matchQuery, (name) => cg.getNodesByName(name)) : [];
+      finalText = compactExploreText(finalText, mode, nodeServed, named);
     }
 
     // Emit the allocation diagnostic from the FINAL text, so per-file bytes and
