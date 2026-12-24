@@ -1572,6 +1572,8 @@ function opensCDeclaration(source: string, lineStart: number): boolean {
  */
 const LONE_MACRO_LINE_RE = /^[ \t]*([A-Z][A-Z0-9_]{3,})[ \t]*(?:\/\/[^\n\r]*|\/\*[^\n\r]*\*\/[ \t]*)?\r?$/;
 const LONE_MACRO_CONTINUATION_END_RE = /[=+\-*/%&|^<>?:,(\\]$/;
+/** A label alone on its line: `public:`, `public slots:`, `case 1:`. */
+const LABEL_LINE_RE = /^(?:case\b.*[^:]|(?:public|private|protected)\s+\w+|\w+)\s*:$/;
 
 /** How a language's code reads around a macro alone on its line. */
 interface LoneMacroRules {
@@ -1611,8 +1613,9 @@ export function blankLoneMacroLines(source: string, rules: LoneMacroRules = C_LO
     if (i > 0) {
       const above = (codeLines[i - 1] ?? '').trim();
       if (above !== '') prevCode = above;
-      // Below `public:` and a comment, a macro starts a declaration.
-      else if (prevCode.endsWith(':') && content(lines[i - 1] as string) !== '') prevCode = '';
+      // Below `public:` and a comment, a macro starts a declaration; below
+      // `enum class Mode :` it is the type.
+      else if (LABEL_LINE_RE.test(prevCode) && content(lines[i - 1] as string) !== '') prevCode = '';
     }
     const m = LONE_MACRO_LINE_RE.exec(line);
     if (!m) continue;
