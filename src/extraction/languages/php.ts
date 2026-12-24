@@ -13,24 +13,117 @@ const PHP_INCLUDE_TYPES = new Set([
 ]);
 
 /**
- * Extract a static string-literal path from a PHP include/require expression.
- *
- * Returns null for dynamic forms (`include $var`, `require __DIR__ . '/x'`,
- * interpolated strings) — they have no resolvable compile-time path, which
- * matches the issue's "static string literals (the common case)" scope.
+ * Extract the path a PHP include/require names without running code: a string
+ * literal, or literals appended to the including file's own directory (#3298).
+ * Null for `include $var`, an interpolated string or
+ * `$_SERVER['DOCUMENT_ROOT'] . '/x'`. Mirrored in the kernel's php/imports.rs.
  */
 function phpStaticIncludePath(node: SyntaxNode, source: string): string | null {
   // The path argument is the expression's first named child; the call-style
   // form `require("x")` wraps it in a parenthesized_expression.
   let arg: SyntaxNode | null = node.namedChild(0);
   if (arg?.type === 'parenthesized_expression') arg = arg.namedChild(0);
-  if (!arg || (arg.type !== 'string' && arg.type !== 'encapsed_string')) return null;
-  // Pure literal only: any non-`string_content` child (interpolated variable,
-  // escape sequence, …) means the value isn't a static path.
+  if (!arg) return null;
+  return arg.type === 'binary_expression' ? phpDirectoryIncludePath(arg, source) : phpLiteralText(arg, source);
+}
+
+/** A string's text, or null when it holds an interpolation or an escape. */
+function phpLiteralText(arg: SyntaxNode, source: string): string | null {
+  if (arg.type !== 'string' && arg.type !== 'encapsed_string') return null;
   const parts = arg.namedChildren;
-  if (parts.some((c: SyntaxNode) => c.type !== 'string_content')) return null;
-  const content = parts.find((c: SyntaxNode) => c.type === 'string_content');
-  return content ? getNodeText(content, source) : null;
+  if (parts.some((c) => c.type !== 'string_content')) return null;
+  return parts[0] ? getNodeText(parts[0], source) : '';
+}
+
+/**
+ * `__DIR__ . '/inc/' . 'a.php'` or `dirname(__FILE__, 2) . '/a.php'`, with
+ * `DIRECTORY_SEPARATOR` read as `/`, written relative to the including file: `./inc/a.php`. The appended text must
+ * start with `/`, or the two run together, and name a file.
+ */
+function phpDirectoryIncludePath(expr: SyntaxNode, source: string): string | null {
+  // `a . b . c` nests to the left.
+  const parts: SyntaxNode[] = [];
+  let head: SyntaxNode | null = expr;
+  while (head?.type === 'binary_expression') {
+    const operator = getChildByField(head, 'operator');
+    const right = getChildByField(head, 'right');
+    if (!operator || getNodeText(operator, source) !== '.' || !right) return null;
+    parts.unshift(right);
+    head = getChildByField(head, 'left');
+  }
+  const up = head ? phpOwnDirectory(head, source) : null;
+  if (up === null) return null;
+  let appended = '';
+  for (const part of parts) {
+    const literal = phpLiteralText(part, source);
+    if (literal !== null) appended += literal;
+    else if (getNodeText(part, source).replace(/^\\+/, '') === 'DIRECTORY_SEPARATOR') appended += '/';
+    else return null;
+  }
+  if (!appended.startsWith('/') || appended.endsWith('/')) return null;
+  // PHP reads `//` as `/`.
+  return (up === 0 ? './' : '../'.repeat(up)) + appended.split('/').filter(Boolean).join('/');
+}
+
+/**
+ * The including file's directory, or one above it: `__DIR__`, `dirname(__FILE__)`,
+ * `\dirname(__DIR__)`, `dirname(__FILE__, 2)`. The levels are a plain decimal of
+ * at least 1 (`010` is octal in PHP), and a trailing comma is allowed.
+ */
+const PHP_OWN_DIRECTORY = /^(?:__DIR__|(\\?)dirname\((__FILE__|__DIR__)(?:,([1-9]\d*))?,?\))$/i;
+
+/** How many directories above the including file's own `head` names, or null. */
+function phpOwnDirectory(head: SyntaxNode, source: string): number | null {
+  const dir = PHP_OWN_DIRECTORY.exec(getNodeText(head, source).replace(/\s+/g, ''));
+  if (!dir) return null;
+  if (dir[2] === undefined) return 0;
+  if (dir[1] === '' && phpShadowsDirname(head, source)) return null;
+  const up = Number(dir[3] ?? 1) - 1 + (dir[2].toUpperCase() === '__DIR__' ? 1 : 0);
+  return up < 16 ? up : null;
+}
+
+const PHP_DIRNAME_SHADOWED = new WeakMap<SyntaxNode, boolean>();
+
+/**
+ * Whether an unqualified `dirname(…)` in the file reaches a function other than
+ * PHP's: one a `use function` imports, or one declared in a namespace (in none,
+ * that would redeclare the built-in, which PHP refuses). Read once per file.
+ */
+function phpShadowsDirname(node: SyntaxNode, source: string): boolean {
+  let root = node;
+  while (root.parent) root = root.parent;
+  let shadowed = PHP_DIRNAME_SHADOWED.get(root);
+  if (shadowed === undefined) {
+    shadowed = root.descendantsOfType('namespace_use_declaration').some((use) => phpUseShadowsDirname(getNodeText(use, source))) ||
+      (root.descendantsOfType('namespace_definition').length > 0 &&
+        root.descendantsOfType('function_definition').some((fn) => {
+          const name = getChildByField(fn, 'name');
+          return !!name && getNodeText(name, source).toLowerCase() === 'dirname';
+        }));
+    PHP_DIRNAME_SHADOWED.set(root, shadowed);
+  }
+  return shadowed;
+}
+
+/**
+ * Whether a `use` declaration binds the name `dirname` to a function other than
+ * the global one: `use function A\b, Foo\dirname;`, `use Foo\{B, function
+ * dirname};`, `use function Foo\x as dirname;`.
+ */
+function phpUseShadowsDirname(text: string): boolean {
+  const parts = /^use\s+(function\s)?(.*?);?$/is.exec(text.trim());
+  if (!parts) return false;
+  const names = parts[2]!.trim();
+  const group = /^([\w\\\s]*)\{(.*)\}$/s.exec(names);
+  return (group ? group[2]! : names).split(',').some((raw) => {
+    // In a mixed group, `function` marks each function on its own.
+    const marked = /^function\s+(.*)$/is.exec(raw.trim());
+    if (!parts[1] && !marked) return false;
+    const [name = '', alias] = (marked ? marked[1]! : raw.trim()).split(/\s+as\s+/i);
+    const path = `${group ? group[1]! : ''}${name}`.replace(/\s+/g, '').replace(/^\\+/, '');
+    const local = alias ?? path.split('\\').pop()!;
+    return local.trim().toLowerCase() === 'dirname' && path.toLowerCase() !== 'dirname';
+  });
 }
 
 /** PHP built-in return types that can't be a method receiver (so no class to chain on). */

@@ -183,4 +183,14 @@ mod tests {
     expect(callsOf(graph, 'src/store/mod.rs', 'run')).toEqual([]);
     expect(callsOf(graph, 'src/store/mod.rs', 'nothing')).toEqual([]);
   });
+
+  it('links nothing when two globs bring in a module of that name', async () => {
+    const graph = await index({
+      'src/lib.rs': 'pub mod a;\npub mod b;\nuse crate::a::*;\nuse crate::b::*;\n\npub fn both() { gzip::write(); }\npub fn one() { tar::pack(); }\n',
+      'src/a.rs': 'pub mod gzip { pub fn write() {} }\npub mod tar { pub fn pack() {} }\n',
+      'src/b.rs': 'pub mod gzip { pub fn write() {} }\n',
+    });
+    expect(callsOf(graph, 'src/lib.rs', 'both')).toEqual([]);
+    expect(callsOf(graph, 'src/lib.rs', 'one')).toEqual(['src/a.rs:pack']);
+  });
 });

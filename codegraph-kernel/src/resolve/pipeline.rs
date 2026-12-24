@@ -1135,6 +1135,9 @@ if super::lang_scope::is_dart_member_read(r) {
         {
             return Ok(ResolveOutcome::unresolved());
         }
+        if let Some(result) = self.match_go_builtin_receiver_call(r)? {
+            return match result { Some(candidate) => self.finish_pre_framework(r, candidate), None => Ok(ResolveOutcome::unresolved()) };
+        }
         if self.python_receiver_uncertain(r)? { return Ok(ResolveOutcome::unresolved()); }
         if let Some(outcome) = self.resolve_dart_written(r)? { return Ok(outcome); }
         if let Some(outcome) = self.resolve_vb_explicit(r)? { return Ok(outcome); }
@@ -1467,6 +1470,7 @@ if r.language == "dart" && r.reference_kind == "references"
             return Ok(ResolveOutcome::unresolved());
         }
         winner=self.retarget_overload(winner,r)?;
+        winner.node = self.python_implementation(winner.node, r)?;
         if r.reference_kind == "calls" {
             // memberName = the last `.` segment — `Cls::member` and bare
             // names carry none (no '.' → bare arm); `a.b::c` yields `b::c`,

@@ -733,8 +733,13 @@ impl KernelResolver {
                     .into_iter()
                     .filter(|n| n.kind == "function" || n.kind == "method")
                     .collect();
-                if callable.len() == 1 && !self.is_python_property(&callable[0]) {
-                    result.target_node_id = Some(callable[0].id.clone());
+                // An overload set is one method: the def its stubs stand above.
+                let one = match callable.as_slice() {
+                    [only] => Some(only.clone()),
+                    several => self.python_overload_set(several, r)?,
+                };
+                if let Some(one) = one.filter(|n| !self.is_python_property(n)) {
+                    result.target_node_id = Some(one.id.clone());
                 }
             }
             _ => {}
