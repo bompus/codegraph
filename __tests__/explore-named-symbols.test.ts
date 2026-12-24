@@ -15,7 +15,7 @@ const node = (name: string, filePath: string, startLine: number, over: Partial<N
   ({ id: `${filePath}:${startLine}`, kind: 'function', name, qualifiedName: name, filePath, startLine, endLine: startLine, language: 'typescript', ...over }) as Node;
 const INDEX = [
   node('getNodeById', 'src/db.ts', 4), node('getNodeById', '__tests__/db.test.ts', 9), node('makeMock', '__tests__/db.test.ts', 2),
-  node('timeout', 'src/wait.ts', 1), node('col16', 'src/text.ts', 7), node('v2', 'src/v.ts', 1), node('exact', 'src/match.ts', 1), node('Node', 'src/types.ts', 1),
+  node('timeout', 'src/wait.ts', 1), node('open', 'src/s.ts', 2, { qualifiedName: 'Store::open' }), node('open', 'src/t.ts', 3), node('col16', 'src/text.ts', 7), node('v2', 'src/v.ts', 1), node('exact', 'src/match.ts', 1), node('Node', 'src/types.ts', 1),
   node('openStore', 'src/a.ts', 1, { qualifiedName: 'FileStore::openStore', kind: 'method' }), node('openStore', 'src/b.ts', 2), node('openStore', 'src/c.ts', 3, { kind: 'import' }),
 ];
 const named = (query: string) => namedSymbols(query, (name) => INDEX.filter((n) => n.name === name)).map((s) => `${s.name}: ${s.definitions.map((d) => `${d.filePath}:${d.startLine}`).join(' ')}`);
@@ -40,6 +40,9 @@ describe('the symbols a query names', () => {
     expect(named('openStore')).toEqual(['openStore: src/a.ts:1 src/b.ts:2']);
     expect(named('FileStore.openStore')).toEqual(['openStore: src/a.ts:1']);
     expect(named('FileStore::openStore')).toEqual(['openStore: src/a.ts:1']);
+    // An owner makes a plain word a name, when the word is a member of it.
+    expect(named('Store.open')).toEqual(['open: src/s.ts:2']);
+    expect(named('Other.open, open')).toEqual([]);
   });
 });
 
@@ -63,6 +66,20 @@ describe('the cut', () => {
   it('puts the rows above a section that comes before the headline, not inside it', () => {
     const body = '**Dynamic boundaries**\n\n- a site\n\n**Exploration: q**\n\nFound 1 symbol';
     expect(cutKeepingNamed(body, symbols('getNodeById'), (t) => t)).toBe(`**Named in the query**\n- \`getNodeById\` (function) src/db.ts:4\n\n${body}`);
+  });
+
+  it('does not take another file whose path ends the same for the definition\'s', () => {
+    const both = namedSymbols('runAll', () => [node('runAll', 'a.ts', 2), node('runAll', 'data.ts', 2)]);
+    expect(cutKeepingNamed('head\n\n- `runAll` (data.ts:2) — 1 caller', both, (t) => t)).toContain('- `runAll` (function) a.ts:2, data.ts:2');
+  });
+
+  it('shortens the rows when they are too long for the cut themselves', () => {
+    const short = (text: string) => (text.length <= 4000 ? text : text.slice(0, text.lastIndexOf('\n', 3840)));
+    const many = Array.from({ length: 60 }, (_, i) => `handleRequest${i}`);
+    const found = namedSymbols(many.join(' '), (name) => [node(name, 'src/server.ts', 100 + Number(name.slice(13)), { signature: `(${'argument: string, '.repeat(6)})` })]);
+    const text = cutKeepingNamed(`**Exploration: q**\n\n${'filler line\n'.repeat(400)}`, found, short);
+    expect(text.length).toBeLessThanOrEqual(4000);
+    many.forEach((name, i) => expect(text).toContain(`\`${name}\` (function) src/server.ts:${100 + i}`));
   });
 
   it('puts the rows after a body of one line', () => {

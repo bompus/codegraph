@@ -84,6 +84,18 @@ describe('named definitions', () => {
     }
   });
 
+  it('takes a plain member the query names with its owner, and only that owner\'s', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'named-definitions-'));
+    try {
+      writeFileSync(join(dir, 'a.ts'), 'export class Store { open() {} }\nexport class Door { open() {} }\n');
+      (await CodeGraph.init(dir, { index: true })).close();
+      expect(namedDefinitions(join(dir, '.codegraph', 'codegraph.db'), ['Store.open', 'open', 'Window.open']))
+        .toEqual([[{ name: 'open', file: 'a.ts', line: 1 }], [], []]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('matches a file by whole path segments', () => {
     const file = 'src/mcp/server-instructions.ts';
     for (const query of [file, 'server-instructions.ts SERVER_INSTRUCTIONS', 'see mcp/server-instructions.ts:12', `./${file}, please`]) expect(namesFile(query, file), query).toBe(true);
