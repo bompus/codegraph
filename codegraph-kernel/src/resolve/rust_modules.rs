@@ -163,6 +163,42 @@ impl KernelResolver {
         }))
     }
 
+    /// A Rust function passed through its path (`map(Graph::counts)`) names
+    /// what `call`, the same path's call, reaches: a function, an inherent
+    /// method or a trait's own. Never a method of an `impl Trait for T`,
+    /// because which impl a value takes (a derived one, the argument's) is
+    /// not in the index, nor another project type's method of the name.
+    pub(super) fn rust_path_value(&mut self, r: &ResolveRefIn, call: ResolveOutcome) -> Res<ResolveOutcome> {
+        let best = call.candidates.iter().flatten().max_by(|a, b| a.confidence.total_cmp(&b.confidence));
+        let Some((id, confidence)) = call
+            .target_node_id
+            .clone()
+            .zip(call.confidence)
+            .or_else(|| best.map(|c| (c.target_node_id.clone(), c.confidence)))
+        else {
+            return Ok(ResolveOutcome::unresolved());
+        };
+        let Some(node) = self.node_by_id(&id)? else { return Ok(ResolveOutcome::unresolved()) };
+        if node.kind == "method" {
+            if self.is_rust_trait_impl_method(&node)? {
+                return Ok(ResolveOutcome::unresolved());
+            }
+            let owner = r.reference_name.rsplit("::").nth(1).unwrap_or("").trim_start_matches("r#");
+            if owner != "Self"
+                && node.qualified_name.rsplit("::").nth(1) != Some(owner)
+                && self.rust_trait_of(&node)?.is_none()
+                && self.nodes_by_name(owner)?.iter().any(|n| {
+                    n.language == "rust" && matches!(n.kind.as_str(), "struct" | "enum" | "union")
+                })
+            {
+                return Ok(ResolveOutcome::unresolved());
+            }
+        } else if node.kind != "function" {
+            return Ok(ResolveOutcome::unresolved());
+        }
+        self.finish_pre_framework(r, KCand { node, confidence, resolved_by: "function-ref" })
+    }
+
     /// The stdlib-shadowing arm of upstream's `resolveRustPathReference`:
     /// a path head that a `use` binds from the standard library makes the
     /// whole path std's. `crate`/`self`/`super` are always project roots.

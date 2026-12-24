@@ -159,6 +159,16 @@ fn rust_named_call<'a>(
         cursor = cursor.parent()?;
     }
 }
+/// The path a function is passed through (`map(Graph::counts)`), at its name.
+fn rust_path_value_at<'a>(
+    at: tree_sitter::Node<'a>,
+    text: &str,
+    reference: &str,
+) -> Option<tree_sitter::Node<'a>> {
+    let path = at.parent().filter(|p| p.kind() == "scoped_identifier")?;
+    let called = path.parent().is_some_and(|p| p.child_by_field_name("function") == Some(path));
+    (!called && rust_text(path, text).split_whitespace().collect::<String>() == reference).then_some(path)
+}
 
 impl KernelResolver {
     pub(in super::super) fn rust_generic_traits(
@@ -232,6 +242,37 @@ impl KernelResolver {
             cursor = cursor.parent()?;
         }
     }
+    /// Whether a path's written head (`anyhow` of `anyhow::Error`) is no module
+    /// or crate of the project's: a dependency's, whether or not a manifest or
+    /// a `use` says so. False when the build chooses the module.
+    pub(super) fn rust_head_is_foreign(&mut self, head: &str, from: &RustModule) -> bool {
+        if matches!(head, "crate" | "self" | "super") || !head.starts_with(|c: char| c.is_ascii_lowercase()) {
+            return false;
+        }
+        let ambiguous = std::mem::replace(&mut self.rust_ambiguous_module, false);
+        let module = self.rust_walk_module(&[head.to_string()], from, 0);
+        let unread = std::mem::replace(&mut self.rust_ambiguous_module, ambiguous);
+        module.is_none() && !unread
+    }
+    fn rust_written_foreign(&mut self, w: &Written, leaf: &str, head: &str) -> Res<bool> {
+        if self.rust_written_outside(w, leaf, head)? {
+            return Ok(true);
+        }
+        let Some((first, _)) = head.split_once("::") else { return Ok(false) };
+        if self.rust_visible_uses(&w.file, w.at).iter().any(|(local, _, _)| local == first) {
+            return Ok(false);
+        }
+        let Some((source, tree)) = self.rust_tree_for(&w.file) else { return Ok(false) };
+        let at = w.at.min(source.text().len());
+        let node = tree.root_node().named_descendant_for_byte_range(at, at).unwrap_or(tree.root_node());
+        let from = RustModule {
+            file: w.file.clone(),
+            inline: rust_inline_at(node, source.text()),
+            parent: None,
+            choices: Vec::new(),
+        };
+        Ok(self.rust_head_is_foreign(first, &from))
+    }
     pub(super) fn rust_type_decls(&mut self, w: &Written) -> Res<Vec<Arc<KNode>>> {
         let (head, _, _) = type_head(&w.text);
         let leaf = head.rsplit("::").next().unwrap_or(&head);
@@ -283,6 +324,9 @@ impl KernelResolver {
             && (matches!(path[0].as_str(), "std" | "core" | "alloc")
                 || facts.external.contains(&path[0]))
         {
+            return Ok(Vec::new());
+        }
+        if path.len() > 1 && self.rust_head_is_foreign(&path[0], &from) {
             return Ok(Vec::new());
         }
         let candidates: Vec<_> = self
@@ -1460,6 +1504,8 @@ impl KernelResolver {
         }
         let mut inherent = Vec::new();
         let mut impl_methods = Vec::new();
+        // For a type the project doesn't hold, whether each impl is for a project namesake.
+        let mut impl_of_namesake = Vec::new();
         // The call's first argument is the same for every impl. Typing it can come
         // back here for the same call, so typing it per impl multiplies at each level.
         let mut actual: Option<Option<Written>> = None;
@@ -1543,10 +1589,24 @@ impl KernelResolver {
                 if !self.rust_trait_in_scope_for_type(&tr, r, &method)? {
                     continue;
                 }
+                if is_std {
+                    let owner = Written { text: rust_text(ty, source.text()).into(), file: method.file_path.clone(), at: imp.start_byte() };
+                    impl_of_namesake.push(!self.rust_type_decls(&owner)?.is_empty());
+                }
                 impl_methods.push(method);
             } else {
                 inherent.push(method);
             }
+        }
+        // A dependency's type (`walkdir::DirEntry`) has no inherent method here,
+        // and of the project's trait impls only those written for it.
+        if is_std
+            && (!inherent.is_empty() || impl_of_namesake.contains(&true))
+            && self.rust_written_foreign(w, leaf, &head)?
+        {
+            inherent.clear();
+            let mut namesake = impl_of_namesake.iter();
+            impl_methods.retain(|_| !namesake.next().copied().unwrap_or(false));
         }
         if inherent.len() == 1 {
             return Ok(inherent.pop());
@@ -1823,11 +1883,16 @@ impl KernelResolver {
             return Ok(None);
         }
         let at = rust_at(&tree, text, r.line, r.column);
-        let Some(call) = rust_named_call(at, text, &r.reference_name) else {
-            return Ok(None);
-        };
-        let Some(mut function) = call.child_by_field_name("function") else {
-            return Ok(None);
+        let (call, mut function) = if let Some(path) = rust_path_value_at(at, text, &r.reference_name) {
+            (path, path)
+        } else {
+            let Some(call) = rust_named_call(at, text, &r.reference_name) else {
+                return Ok(None);
+            };
+            let Some(function) = call.child_by_field_name("function") else {
+                return Ok(None);
+            };
+            (call, function)
         };
         if function.kind() == "generic_function" {
             function = function.child_by_field_name("function").unwrap_or(function);
