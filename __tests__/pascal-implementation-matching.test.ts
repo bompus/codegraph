@@ -307,6 +307,59 @@ end.`;
     ]);
   });
 
+  it('tells result-only overloads apart when an implementation writes the result another way', () => {
+    const source = `unit Demo;
+interface
+type
+  TValue = record
+    class operator Implicit(const A: TValue): Boolean;
+    class operator Implicit(const A: TValue): Longint;
+  end;
+implementation
+class operator TValue.Implicit(const A: TValue): Integer;
+begin
+  Result := ToInt(A);
+end;
+class operator TValue.Implicit(const A: TValue): Boolean;
+begin
+  Result := ToBool(A);
+end;
+end.`;
+    const operators = routines(source).filter((n) => n.name === 'Implicit');
+    expect(operators).toHaveLength(2);
+    expect(body(source, operators[1]!)).toContain('ToInt(A)');
+    expect(callerOf(source, 'ToInt')).toBe('TValue::Implicit');
+  });
+
+  it('gives a second {$IFDEF} body to the implemented overload it fits best', () => {
+    const source = `unit Demo;
+interface
+function F(N: Longint; M: Double): Integer; overload;
+function F(N: Integer; M: Double): string; overload;
+implementation
+function F(N: Longint; M: Double): Integer;
+begin
+  One();
+end;
+{$IFDEF ASM}
+function F(N: Integer; M: Double): string;
+begin
+  Two();
+end;
+{$ELSE}
+function F(N: Longint; M: Double): string;
+begin
+  Three();
+end;
+{$ENDIF}
+end.`;
+    const result = extract(source);
+    const from = result.unresolvedReferences.find((r) => r.referenceName === 'Three')?.fromNodeId;
+    const all = routines(source).filter((n) => n.name === 'F');
+    expect(all).toHaveLength(2);
+    expect(from).toBe(all[1]!.id);
+  });
+
   it('does not give an implemented overload the body of a private one with half its types', () => {
     const source = `unit Demo;
 interface

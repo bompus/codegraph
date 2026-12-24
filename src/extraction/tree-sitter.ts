@@ -9570,17 +9570,15 @@ export class TreeSitterExtractor {
     // An unmatched, non-overloaded declaration is unique even when the body
     // qualifies a type differently.
     if (candidates.length === 1 && open.length === 1 && !open[0]!.overloaded) return open[0];
-    const typeOf = (param: string): string => {
-      const type = param.slice(param.indexOf(':') + 1);
-      return PASCAL_TYPE_SYNONYMS.get(type) ?? type;
-    };
+    const plainType = (type: string): string => PASCAL_TYPE_SYNONYMS.get(type) ?? type;
+    const typeOf = (param: string): string => plainType(param.slice(param.indexOf(':') + 1));
     const modifierOf = (param: string): string => param.slice(0, param.indexOf(':'));
     let best: PascalRoutineCandidate | undefined;
     let bestScore = -1;
     let tied = false;
     // One not yet implemented first; a second {$IFDEF} body only where every type is alike.
     for (const c of [...open, ...candidates.filter((c) => c.implemented)]) {
-      if (c.params.length !== params.length || (c.implemented && best)) continue;
+      if (c.params.length !== params.length || (c.implemented && best && !best.implemented)) continue;
       let types = 0;
       let modifiers = 0;
       for (let i = 0; i < params.length; i++) {
@@ -9588,7 +9586,7 @@ export class TreeSitterExtractor {
         if (modifierOf(params[i]!) === modifierOf(c.params[i]!)) modifiers++;
       }
       if (c.implemented ? types < params.length : types * 2 < params.length) continue;
-      const score = types * 4 + modifiers * 2 + (c.result === result ? 1 : 0);
+      const score = types * 4 + modifiers * 2 + (plainType(c.result) === plainType(result) ? 1 : 0);
       if (score > bestScore) {
         best = c;
         bestScore = score;
