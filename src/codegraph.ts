@@ -35,6 +35,7 @@ import {
 } from './types';
 import { DatabaseConnection, getDatabasePath, removeDatabaseFiles } from './db';
 import { WalCheckpointValve, resolveWalValveMb } from './db/wal-valve';
+import { withoutObjectDataMembers } from './resolution/object-members';
 import { QueryBuilder, type NodeSpan } from './db/queries';
 import { importPathKeys, moduleReferenceKeys } from './db/reference-tail';
 import {
@@ -71,6 +72,7 @@ import { CodeGraphPackageVersion } from './mcp/version';
 import { extractSegmentSearchWords, segmentLookupVariants, splitIdentifierSegments } from './search/identifier-segments';
 import { seedLiteralsInQuery, seedRouteNamesInQuery } from './extraction/literal-capture';
 import { createYielder } from './resolution/cooperative-yield';
+import { phpWebRootsMoved } from './resolution/php-web-root';
 import { createImportReader, reopenNameMatchedImports, reopenReferencesThroughAddedFiles, reopenReferencesThroughBarrels, reopenReferencesThroughChangedDefaults, reopenReferencesThroughDeclaredPackages, reopenReferencesThroughObjectMembers, reopenReferencesThroughRetargetedModules } from './resolution/module-importers';
 import { ESM_IMPORT_LANGUAGES } from './resolution/import-resolver';
 import { manifestStamp, parseManifestStamp, trustedManifestList, type ManifestEvidence } from './resolution/workspace-packages';
@@ -155,6 +157,8 @@ export interface IndexOptions {
  */
 /** project_metadata key for the Python package-root digest (see sync). */
 const PYTHON_ROOTS_METADATA_KEY = 'python_root_fingerprint';
+/** project_metadata key for the PHP web roots the index placed `$_SERVER['DOCUMENT_ROOT']` includes under (#3298, see sync). */
+const PHP_WEB_ROOTS_METADATA_KEY = 'php_web_roots';
 const WORKSPACE_METADATA_KEY = 'js_workspace_fingerprint';
 /** Metadata key: where the walk that read those packages found their manifests (see ManifestStamp); '' for none. */
 const WORKSPACE_MANIFESTS_METADATA_KEY = 'js_workspace_manifests';
@@ -969,6 +973,7 @@ export class CodeGraph {
         // real full index — a sync touches a subset, so it must NOT advance the
         // extraction stamp (the bulk would still be stale). See extraction-version.ts.
         if (result.success) this.stampPythonRootFingerprint();
+        if (result.success) this.stampPhpWebRoots();
         if (result.success) this.stampWorkspaceFingerprint();
         if (result.success) this.stampWorkspaceManifests(this.orchestrator.takeManifestEvidence());
         if (result.success) this.stampModuleConfigSnapshot();
@@ -1120,6 +1125,13 @@ export class CodeGraph {
   private stampPythonRootFingerprint(fingerprint = this.resolver.getPythonRootFingerprint()): void {
     try {
       this.queries.setMetadata(PYTHON_ROOTS_METADATA_KEY, fingerprint);
+    } catch { /* metadata is advisory */ }
+  }
+
+  /** Record the PHP web roots the index placed `$_SERVER['DOCUMENT_ROOT']` includes under (#3298), for a later sync to compare against. */
+  private stampPhpWebRoots(snapshot = this.resolver.getPhpWebRootSnapshot()): void {
+    try {
+      this.queries.setMetadata(PHP_WEB_ROOTS_METADATA_KEY, snapshot);
     } catch { /* metadata is advisory */ }
   }
 
@@ -1547,7 +1559,7 @@ export class CodeGraph {
             const seeds = new Map<string, Language>(added.map((file) => [file.path, file.language]));
             const modified = (result.changedFilePaths ?? []).filter((filePath) => !seeds.has(filePath));
             if (delta.size > 0 && modified.length > 0) {
-              for (const node of this.queries.getNodesByFiles(modified)) {
+              for (const node of withoutObjectDataMembers(this.queries.getNodesByFiles(modified))) {
                 if (delta.has(node.name)) seeds.set(node.filePath, node.language);
               }
             }
@@ -1804,6 +1816,34 @@ export class CodeGraph {
           }
         }
 
+        // PHP's web root, which an include of `$_SERVER['DOCUMENT_ROOT'] .
+        // '/x.php'` goes under when codegraph.json names none, is read from
+        // every such include in the project and the files their paths name
+        // (#3298). Files that come or go, or an include edited, can move it
+        // for a folder whose files this sync never touched: then re-open PHP's
+        // references for the sweep below, as a moved Python root set re-opens
+        // Python's. A folder that only appears or goes holds files this sync
+        // resolves anyway, and a `webRoot`'s own edits are the module-config
+        // snapshot's. An index stamped by an older engine has no snapshot:
+        // record one rather than re-resolving on upgrade.
+        {
+          const before = this.queries.getMetadata(PHP_WEB_ROOTS_METADATA_KEY);
+          const now = this.resolver.getPhpWebRootSnapshot();
+          if (before !== null && phpWebRootsMoved(before, now)) {
+            if (walValve) { walValve.stop(); await walValve.drain(); }
+            try {
+              this.resolver.clearCaches();
+              // The kernel resolver takes the web roots at construction.
+              this.resolver.closeKernel();
+              this.orchestrator.resurrectResolutionEdgesForLanguage('php');
+              this.queries.setSynthesisPending(true);
+            } finally {
+              walValve?.start();
+            }
+          }
+          if (before !== now) this.stampPhpWebRoots(now);
+        }
+
         // tsconfig / jsconfig `paths` and `baseUrl`, and go.mod's module path
         // (#2977). The resolver reads them once and keeps the maps for its
         // lifetime, and the watcher follows source files only, so an edit to
@@ -1918,7 +1958,7 @@ export class CodeGraph {
           // = fns.join` links to the `join` this sync adds.
           if (result.definitionDelta && result.changedFilePaths) {
             const delta = new Set(result.definitionDelta);
-            const defined = this.queries.getNodesByFiles(result.changedFilePaths).filter((n) => delta.has(n.name));
+            const defined = withoutObjectDataMembers(this.queries.getNodesByFiles(result.changedFilePaths)).filter((n) => delta.has(n.name));
             if (defined.some((n) => resolution().isJsxChildCandidate(n)) || resolution().aliasMayName(this.queries, defined)) {
               for (const p of result.changedFilePaths) this.synthesisDirty.add(p);
             }

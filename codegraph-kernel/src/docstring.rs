@@ -163,6 +163,12 @@ pub fn preceding_docstring_stepping_over(
     preceding_docstring_with(node, src, step_over, false, false, false)
 }
 
+/// getPrecedingDocstring's `skipTrailing` alone: the comments above the node,
+/// without one written after code on the line before.
+pub fn preceding_docstring_skipping_trailing(node: Node, src: &str) -> Option<String> {
+    preceding_docstring_with(node, src, &[], true, false, false)
+}
+
 /// getPrecedingDocstring's `skipTrailing`, `skipDetached` and `skipDirectives`,
 /// which Go turns on together for the doc comment go doc shows. The comments
 /// the run opens with that belong to the line above are left out: one written

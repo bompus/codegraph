@@ -5,6 +5,8 @@
  */
 
 import { loadWebRoot, PROJECT_CONFIG_FILENAME } from '../project-config';
+import { inferPhpWebRoots, phpWebRootSnapshot } from './php-web-root';
+import { PHP_DOCUMENT_ROOT } from '../extraction/languages/php';
 import * as fs from 'fs';
 import * as path from 'path';
 import { createHash } from 'node:crypto';
@@ -52,6 +54,7 @@ import { builtinModules } from 'module';
 import { parse as parseJsonc } from 'jsonc-parser';
 const NODE_BUILTINS = new Set(builtinModules);
 import { getKernel, type KernelResolverLike, type ResolveRefIn, type ResolveOutcome } from '../extraction/kernel/loader';
+import { iterateWithoutObjectDataMembers, withoutObjectDataMembers } from './object-members';
 import { LRUCache } from './lru-cache';
 import { SynthSkips, SYNTH_SKIPS_VERSION } from './synth-skips';
 import { readDirEntries } from '../directory';
@@ -323,6 +326,12 @@ export class ReferenceResolver {
   // go.mod module path. Same lazy/immutable convention as projectAliases.
   private goModuleByDir = new Map<string, GoModule | null>();
   private goModules: GoModule[] | null = null;
+  /**
+   * Per folder holding a `$_SERVER['DOCUMENT_ROOT']` include: the PHP web root the
+   * project's includes agree on, or null. Read from the graph, so it lives for
+   * one pass: clearCaches drops it.
+   */
+  private phpWebRoots: Map<string, string | null> | null = null;
   private goPackageDirs = new Map<string, string | null>();
   // Monorepo workspace member packages. Same lazy/immutable convention.
   private workspacePackages: WorkspacePackages | null | undefined = undefined;
@@ -603,6 +612,7 @@ export class ReferenceResolver {
    * Clear internal caches
    */
   clearCaches(): void {
+    this.phpWebRoots = null;
     this.kernelResolver?.clearPythonModuleCaches();
     this.nodeCache.clear();
     this.fileCache.clear();
@@ -841,7 +851,7 @@ export class ReferenceResolver {
       isIndexedFile: (filePath) => this.isIndexedFile(filePath),
       getNodesInFile: (filePath: string) => {
         if (!this.nodeCache.has(filePath)) {
-          this.nodeCache.set(filePath, this.queries.getNodesByFile(filePath));
+          this.nodeCache.set(filePath, withoutObjectDataMembers(this.queries.getNodesByFile(filePath)));
         }
         return this.nodeCache.get(filePath)!;
       },
@@ -849,7 +859,7 @@ export class ReferenceResolver {
       getNodesByName: (name: string) => {
         const cached = this.nameCache.get(name);
         if (cached !== undefined) return cached;
-        const result = this.queries.getNodesByName(name);
+        const result = withoutObjectDataMembers(this.queries.getNodesByName(name));
         this.nameCache.set(name, result);
         return result;
       },
@@ -857,7 +867,7 @@ export class ReferenceResolver {
       getNodesByQualifiedName: (qualifiedName: string) => {
         const cached = this.qualifiedNameCache.get(qualifiedName);
         if (cached !== undefined) return cached;
-        const result = this.queries.getNodesByQualifiedNameExact(qualifiedName);
+        const result = withoutObjectDataMembers(this.queries.getNodesByQualifiedNameExact(qualifiedName));
         this.qualifiedNameCache.set(qualifiedName, result);
         return result;
       },
@@ -872,7 +882,7 @@ export class ReferenceResolver {
         if (cached !== undefined) return cached;
         let candidates = this.nameCache.get(methodName);
         if (candidates === undefined) {
-          candidates = this.queries.getNodesByName(methodName);
+          candidates = withoutObjectDataMembers(this.queries.getNodesByName(methodName));
           this.nameCache.set(methodName, candidates);
         }
         const want = `${typeName}::${methodName}`;
@@ -930,7 +940,7 @@ export class ReferenceResolver {
       getNodesByLowerName: (lowerName: string) => {
         const cached = this.lowerNameCache.get(lowerName);
         if (cached !== undefined) return cached;
-        const result = this.queries.getNodesByLowerName(lowerName);
+        const result = withoutObjectDataMembers(this.queries.getNodesByLowerName(lowerName));
         this.lowerNameCache.set(lowerName, result);
         return result;
       },
@@ -962,7 +972,7 @@ export class ReferenceResolver {
       getNodesByKind: (kind: Node['kind']) => {
         const cached = this.nodesByKindCache.get(kind);
         if (cached !== undefined) return cached;
-        const result = this.queries.getNodesByKind(kind);
+        const result = withoutObjectDataMembers(this.queries.getNodesByKind(kind));
         this.nodesByKindCache.set(kind, result);
         return result;
       },
@@ -971,7 +981,8 @@ export class ReferenceResolver {
       // both the materialized array AND the per-kind cache retention are
       // O(nodes) memory (#1212). Per-ref resolvers keep the cached array
       // variant above.
-      iterateNodesByKind: (kind: Node['kind']) => this.queries.iterateNodesByKind(kind),
+      iterateNodesByKind: (kind: Node['kind']) =>
+        kind === 'field' ? iterateWithoutObjectDataMembers(this.queries.iterateNodesByKind(kind)) : this.queries.iterateNodesByKind(kind),
 
       fileExists: (filePath: string) => {
         // Check pre-built known files set first (O(1))
@@ -1227,6 +1238,30 @@ export class ReferenceResolver {
       const roots = kernel.pythonPackageRoots();
       return roots === '' ? '' : createHash('sha1').update(roots).digest('hex');
     });
+  }
+
+  /** Every folder holding a `$_SERVER['DOCUMENT_ROOT']` include → the web root inferred for it (php-web-root.ts), read once a pass. */
+  private inferredPhpWebRoots(): Map<string, string | null> {
+    if (this.phpWebRoots === null) {
+      const prefix = `${PHP_DOCUMENT_ROOT}/`;
+      const includes = this.queries.getPhpDocumentRootIncludes(prefix)
+        .map((row) => ({ filePath: row.filePath, written: row.name.slice(prefix.length) }));
+      this.phpWebRoots = includes.length === 0
+        ? new Map()
+        : inferPhpWebRoots(includes, (relPath) => this.context.fileExists(relPath));
+    }
+    return this.phpWebRoots;
+  }
+
+  /**
+   * The web roots PHP's `$_SERVER['DOCUMENT_ROOT']` includes go under now,
+   * for a sync to compare with the index's (#3298; see phpWebRootSnapshot).
+   * Read again: `indexFiles` can have stored files since the last reading.
+   */
+  getPhpWebRootSnapshot(): string {
+    this.phpWebRoots = null;
+    this.fileExistsMemo.clear();
+    return phpWebRootSnapshot(loadWebRoot(this.projectRoot), this.inferredPhpWebRoots());
   }
 
   /**
@@ -1720,6 +1755,7 @@ export class ReferenceResolver {
         : undefined,
       goModules: this.getGoModules().map(m => ({ modulePath: m.modulePath, dir: path.relative(this.projectRoot, m.rootDir).split(path.sep).join('/') })),
       phpWebRoot: loadWebRoot(this.projectRoot) ?? undefined,
+      phpWebRoots: [...this.inferredPhpWebRoots()].flatMap(([folder, root]) => (root === null ? [] : [{ folder, root }])),
       cppIncludeDirs: this.context.getCppIncludeDirs?.() ?? [],
       nodeBuiltinSpecifiers: [...builtinModules],
       frameworksActive: this.frameworks.length > 0,

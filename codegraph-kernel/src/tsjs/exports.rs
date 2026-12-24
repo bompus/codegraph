@@ -192,9 +192,10 @@ impl<'t> Walker<'t> {
     /// A `decl` row for a module-scope declaration, a `local` row for one nested
     /// in a function/class body. `export_statement` ancestry is `esm`; a
     /// declaration exported by a later statement takes that statement's form;
-    /// an exported flag with neither is the CommonJS assignment path.
+    /// an exported flag with neither is the CommonJS assignment path. An object
+    /// literal's member (`field`) declares no name of the scope.
     pub(super) fn emit_decl_binding(&mut self, kind: &'static str, name: &str, row: u32, node: Node<'t>, exported_flag: bool) {
-        if matches!(kind, "file" | "import") {
+        if matches!(kind, "file" | "import" | "field") {
             return;
         }
         let line = self.line_of(node);

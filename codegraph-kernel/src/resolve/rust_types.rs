@@ -617,6 +617,11 @@ impl KernelResolver {
             .root_node()
             .named_descendant_for_byte_range(at.min(text.len()), at.min(text.len()))
             .unwrap_or(tree.root_node());
+        // (In a macro, what its arguments bind is in the tree that reads them.)
+        let code = self.rust_macro_tree(file, scope);
+        if let Some(code) = &code {
+            scope = code.root_node().named_descendant_for_byte_range(at.min(text.len()), at.min(text.len())).unwrap_or(scope);
+        }
         loop {
             if matches!(scope.kind(), "block" | "source_file") {
                 for decl in rust_children(scope)
@@ -1961,7 +1966,18 @@ impl KernelResolver {
     }
 
     /// Some(None) stops name guessing once a grammar binding or explicit receiver owns the call.
-    pub(in super::super) fn rust_written_call(
+    /// A call in a macro's arguments keeps the guess when its type says nothing.
+    pub(in super::super) fn rust_written_call(&mut self, r: &ResolveRefIn) -> Res<Option<Option<KCand>>> {
+        let answer = self.rust_typed_call(r)?;
+        if !matches!(answer, Some(None)) {
+            return Ok(answer);
+        }
+        let Some((source, tree)) = self.rust_tree_for(&r.file_path) else { return Ok(answer) };
+        let in_macro = rust_ancestor(rust_at(&tree, source.text(), r.line, r.column), &["token_tree"]).is_some();
+        Ok(answer.filter(|_| !in_macro))
+    }
+
+    fn rust_typed_call(
         &mut self,
         r: &ResolveRefIn,
     ) -> Res<Option<Option<KCand>>> {
@@ -1985,7 +2001,16 @@ impl KernelResolver {
         if r.reference_name.starts_with("Self::") || r.reference_name.contains("Self::") {
             return Ok(None);
         }
-        let at = rust_at(&tree, text, r.line, r.column);
+        let mut at = rust_at(&tree, text, r.line, r.column);
+        let code;
+        if rust_ancestor(at, &["token_tree"]).is_some() {
+            // (A bare name has no receiver to type.)
+            if at.kind() == "identifier" && rust_text(at, text) == r.reference_name && text[at.end_byte()..].starts_with('(') {
+                return Ok(None);
+            }
+            code = self.rust_macro_tree(&r.file_path, at);
+            at = code.as_ref().map_or(at, |code| rust_at(code, text, r.line, r.column));
+        }
         let (call, mut function) = if let Some(path) = rust_path_value_at(at, text, &r.reference_name) {
             (path, path)
         } else {
