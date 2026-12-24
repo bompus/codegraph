@@ -304,6 +304,7 @@ const PICKS: Record<string, string> = {
   ordinary: 'return tracker->bump(1);',
   unseen: 'return own->bump(1L);',
   bare: 'return app::twice(1);',
+  inherited: 'return derived->grow(1);',
 };
 const pickMethods = (body: (name: string, code: string) => string) => Object.entries(PICKS).map(([name, code]) => body(name, code)).join('\n');
 const PICK_FILES: Record<string, string> = {
@@ -319,6 +320,12 @@ class Own {
  public:
   int bump(int by);
 };
+class Base {
+ public:
+  int grow() { return 0; }
+  int grow(int by) { return by; }
+};
+class Derived : public Base {};
 int twice(const char *by);
 int twice(int by);
 }
@@ -330,10 +337,10 @@ int twice(int by);
 @interface Greeter : NSObject
 @end
 @implementation Greeter
-${pickMethods((name, code) => `- (int)${name}:(app::Tracker *)tracker own:(app::Own *)own { ${code} }`)}
+${pickMethods((name, code) => `- (int)${name}:(app::Tracker *)tracker own:(app::Own *)own derived:(app::Derived *)derived { ${code} }`)}
 @end
 `,
-  'Plain.cpp': `#include "Tracker.h"\n${pickMethods((name, code) => `int ${name}(app::Tracker *tracker, app::Own *own) { ${code} }`)}\n`,
+  'Plain.cpp': `#include "Tracker.h"\n${pickMethods((name, code) => `int ${name}(app::Tracker *tracker, app::Own *own, app::Derived *derived) { ${code} }`)}\n`,
 };
 
 /** Namespaces opened or closed in the branches of an `#if`, and plain C after them. */
@@ -607,8 +614,8 @@ describe('C++ in an Objective-C++ file', () => {
     const targets = (file: string, from: string) => cg.getNodesInFile(file).filter((n) => n.name === from).flatMap((n) =>
       cg.getOutgoingEdges(n.id).filter((e) => e.kind === 'calls').map((e) => cg.getNode(e.target)!).map((t) => `${t.filePath}:${t.startLine}`));
     const plain = targets('Plain.cpp', name);
-    expect(plain).toEqual({ ordinary: ['Tracker.h:7'], unseen: ['Tracker.cpp:3'], bare: ['Tracker.cpp:5'] }[name]);
-    expect(targets('Greeter.mm', `${name}:own:`)).toEqual(plain);
+    expect(plain).toEqual({ ordinary: ['Tracker.h:7'], unseen: ['Tracker.cpp:3'], bare: ['Tracker.cpp:5'], inherited: ['Tracker.h:16'] }[name]);
+    expect(targets('Greeter.mm', `${name}:own:derived:`)).toEqual(plain);
   });
 
   describe('conditional compilation', () => {

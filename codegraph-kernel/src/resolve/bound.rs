@@ -914,7 +914,8 @@ if site.language == "dart" && site.reference_kind == "calls" {
             .iter()
             // Scala singletons can inherit members even though they cannot be parents.
             .filter(|n| {
-                n.language == r.language
+                // (Objective-C code in a `.mm` file has C++ types too.)
+                (n.language == r.language || (r.language == "objc" && objcpp_reaches(n, r)))
                     && (is_supertype_bearing_kind(&n.kind) || (n.language == "scala" && n.kind == "module"))
             })
             .cloned()
