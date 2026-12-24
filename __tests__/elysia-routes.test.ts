@@ -214,6 +214,8 @@ const doc = \`new Elysia().get('/in-a-string', h)\`
     }
     expect(one("new Elysia().group(prefix, (app) => app.get('/x', h)).get('/after', h)")).toEqual(['GET /after']);
     expect(one("new Elysia({ name: 'prefix', nested: { prefix: X }, prefix: '/v1', list: [...all] }).get('/kept', h)")).toEqual(['GET /v1/kept']);
+    expect(one("new Elysia({ 'prefix': '/v1', 'tagged': 1 }).get('/kept', h)")).toEqual(['GET /v1/kept']);
+    expect(one('new Elysia({ "prefix": WEBROOT }).get(\'/kept\', h)')).toEqual([]);
   });
 
   it('records each call of an inline handler where it is written, repeats included', () => {
@@ -298,14 +300,15 @@ export const users = new Elysia({ prefix: '/users' })
       'src/service.ts': SERVICE,
       'src/users.ts': `${USERS}export const routes = users\n`,
       'src/made.ts': "import { Elysia } from 'elysia'\nconst create = () => new Elysia({ prefix: '/made' }).get('/:id', h)\nexport const made = create()\n",
+      'src/long.ts': "import { Elysia } from 'elysia'\nconst create = (db, cache) => new Elysia({ prefix: '/long' }).get('/:id', h)\nexport const long = create(\n  connect(url),\n  cache,\n)\n",
       // Two names that hold each other end at nothing.
       'src/loop.ts': "import { Elysia } from 'elysia'\nexport const a = b\nexport const b = a\nexport const own = new Elysia().get('/own', h)\n",
       'src/index.ts':
-        "import { Elysia } from 'elysia'\nimport { routes } from './users'\nimport { made } from './made'\nimport { a } from './loop'\n" +
-        "const again = routes\nexport const app = new Elysia({ prefix: '/api' }).use(again).use(made).use(a)\n",
+        "import { Elysia } from 'elysia'\nimport { routes } from './users'\nimport { made } from './made'\nimport { long } from './long'\nimport { a } from './loop'\n" +
+        "const again = routes\nexport const app = new Elysia({ prefix: '/api' }).use(again).use(made).use(long).use(a)\n",
     }), { index: true });
     try {
-      expect(cg.getNodesByKind('route').map((n) => n.name).sort()).toEqual(['GET /api/made/:id', 'GET /api/users/:id', 'GET /own', 'POST /api/users']);
+      expect(cg.getNodesByKind('route').map((n) => n.name).sort()).toEqual(['GET /api/long/:id', 'GET /api/made/:id', 'GET /api/users/:id', 'GET /own', 'POST /api/users']);
     } finally {
       cg.close();
     }

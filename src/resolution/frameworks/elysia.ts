@@ -205,7 +205,7 @@ function constructorPrefix(safe: string, open: number, structure: string): strin
   const objectAt = inner.search(/\S/);
   if (objectAt < 0) return '';
   if (inner[objectAt] !== '{') return null;
-  const key = /(?<![\w$.])prefix\s*(?::\s*|(?=[,}]))|\.\.\.|(?<=[{,]\s*)\[/g;
+  const key = /(?<![\w$.])prefix\s*(?::\s*|(?=[,}]))|(?<=[{,]\s*)(['"])\s*\1\s*:\s*|\.\.\.|(?<=[{,]\s*)\[/g;
   let prefix = '';
   let m: RegExpExecArray | null;
   // Every entry counts: a spread after the prefix can hold another.
@@ -217,6 +217,8 @@ function constructorPrefix(safe: string, open: number, structure: string): strin
       else if (c === '}' || c === ')' || c === ']') depth--;
     }
     if (depth !== 1) continue;
+    // A quoted key's text is blank in `structure`.
+    if (m[1] && !safe.startsWith(`${m[1]}prefix${m[1]}`, open + 1 + m.index)) continue;
     if (!m[0].endsWith(':') && !/:\s*$/.test(m[0])) return null;
     const valueAt = m.index + m[0].length;
     const value = /^(['"`])[^'"`]*\1(?=\s*[,}])/.exec(inner.slice(valueAt));
@@ -259,10 +261,22 @@ function topLevelOwners(search: string): { at: number[]; names: string[] } {
   return { at, names };
 }
 
-/** `const routes = users` and `const app = createApp()` at the top of a module: name → the name it holds. */
+/** `const routes = users` and `const app = createApp(…)` at the top of a module: name → the name it holds. */
 function aliasesOf(search: string): Map<string, string> {
-  const alias = /^(?:export[ \t]+)?(?:const|let|var)[ \t]+([A-Za-z_$][\w$]*)[ \t]*(?::[^=;\n]*)?=[ \t]*(?:await[ \t]+)?([A-Za-z_$][\w$]*)[ \t]*(?:\([^()\n]*\))?[ \t]*;?[ \t]*$/gm;
-  return new Map([...search.matchAll(alias)].filter((m) => !KEYWORDS.has(m[2]!)).map((m) => [m[1]!, m[2]!]));
+  const out = new Map<string, string>();
+  const alias = /^(?:export[ \t]+)?(?:const|let|var)[ \t]+([A-Za-z_$][\w$]*)[ \t]*(?::[^=;\n]*)?=[ \t]*(?:await[ \t]+)?([A-Za-z_$][\w$]*)[ \t]*(\()?/gm;
+  for (const m of search.matchAll(alias)) {
+    if (KEYWORDS.has(m[2]!)) continue;
+    let end = m.index + m[0].length;
+    if (m[3]) {
+      // The arguments can hold calls and run over lines.
+      const call = scanCall(search, end - 1);
+      if (!call) continue;
+      end = call.close + 1;
+    }
+    if (/^[ \t]*(?:;|\r?$|(?:as|satisfies)\b)/m.test(search.slice(end, end + 80))) out.set(m[1]!, m[2]!);
+  }
+  return out;
 }
 
 /** Exported name → binding, for the forms that name a binding other than their own name. */
