@@ -274,6 +274,30 @@ describe('a sync follows a module-config change (#2977)', () => {
     expect(callTargets(graph, 'stay')).toEqual(['lib/index.js::a']);
   }, 120_000);
 
+  it('and one that had no main when it was met, or that an import binding no name met', async () => {
+    const { root, graph, touch } = await scopedOnly();
+    write(root, { 'lib/package.json': JSON.stringify({ private: true }) });
+    await touch(1);
+    write(root, { ...MAIN_B, 'note.js': 'function note () {}\n' });
+    await graph.sync({ paths: ['note.js'] });
+    expect(callTargets(graph, 'go')).toEqual(['lib/b.js::b']);
+    expect(callTargets(graph, 'stay')).toEqual(['lib/b.js::b']);
+
+    // An import that binds no name is known by the file it reaches.
+    const bare = tempRoot();
+    const load = "async function go () { await import('./lib') }\n";
+    write(bare, { ...FOLDER, 'app.js': load });
+    const other = await index(bare);
+    const reached = (): string[] => other.getNodesInFile('app.js').flatMap((n) => other.getOutgoingEdges(n.id))
+      .filter((e) => e.kind === 'imports').map((e) => other.getNode(e.target)!.filePath);
+    write(bare, { ...MAIN_B, 'app.js': `${load}// 1\n` });
+    await other.sync({ paths: ['app.js'] });
+    expect(new Set(reached())).toEqual(new Set(['lib/b.js']));
+    write(bare, { 'lib/package.json': JSON.stringify({ main: 'index.js' }), 'note.js': 'function note () {}\n' });
+    await other.sync({ paths: ['note.js'] });
+    expect(new Set(reached())).toEqual(new Set(['lib/index.js']));
+  }, 120_000);
+
   it('a full sync still re-opens the importers no scoped sync has read since', async () => {
     const { root, graph, touch } = await scopedOnly();
     write(root, MAIN_B);

@@ -1172,15 +1172,15 @@ export class CodeGraph {
    * changed, or resolution read one the index had not recorded. `checked` is
    * what the sync compared with the index's, and so has acted on: it is stamped
    * as it was then, so that an edit made since is a change to the next sync.
-   * `metManifests`: this sync resolved scripts without looking for the folder
-   * manifests the index doesn't know, as a scoped one does.
+   * `scripts`: those this sync resolved without looking for the folder manifests
+   * the index doesn't know, as a scoped one does.
    */
-  private stampModuleConfigSnapshotIfMoved(checked: ModuleConfigSnapshot, metManifests: boolean): void {
+  private stampModuleConfigSnapshotIfMoved(checked: ModuleConfigSnapshot, scripts: readonly string[]): void {
     try {
       const stored = this.queries.getMetadata(MODULE_CONFIG_METADATA_KEY);
       const known = { ...resolution().parseModuleConfigSnapshot(stored), ...checked };
       let snapshot = { ...this.resolver.getModuleConfigSnapshot(JSON.stringify(known)), ...checked };
-      if (metManifests) snapshot = this.resolver.withPartlyFollowedManifests(snapshot);
+      if (scripts.length > 0) snapshot = this.resolver.withPartlyFollowedManifests(snapshot, scripts);
       const now = JSON.stringify(snapshot);
       if (now !== stored) this.queries.setMetadata(MODULE_CONFIG_METADATA_KEY, now);
     } catch { /* metadata is advisory */ }
@@ -2141,7 +2141,7 @@ export class CodeGraph {
         if (fullReconcile && result.filesChecked > 0) this.pendingFullReconcile = false;
         // The config files this sync's resolution read join the snapshot, and
         // a changed one is recorded as it is now (#2977).
-        this.stampModuleConfigSnapshotIfMoved(checkedConfigs, !fullReconcile && (result.changedFilePaths ?? []).some(resolution().isModuleScript));
+        this.stampModuleConfigSnapshotIfMoved(checkedConfigs, fullReconcile ? [] : (result.changedFilePaths ?? []).filter(resolution().isModuleScript));
         result.durationMs = Date.now() - startedAt;
         return result;
       } finally {
