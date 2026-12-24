@@ -43,6 +43,8 @@ struct Bind {
     scope: Span,
     /// The parameter, declarator or function declaration.
     node: Span,
+    /// The innermost function around it, or the file.
+    function: Span,
     kind: BindKind,
 }
 
@@ -53,7 +55,10 @@ pub(super) struct FlowFile {
     source: Rc<SourceFile>,
     tree: Rc<tree_sitter::Tree>,
     binds: HashMap<String, Vec<Bind>>,
-    assigns: HashMap<String, Vec<usize>>,
+    /// Where each name is assigned, and the innermost function around that; `build` sorts them out into `given`.
+    assigns: HashMap<String, Vec<(usize, Span)>>,
+    /// The same by the declaration each means, by where that starts.
+    given: HashMap<usize, Vec<(usize, Span)>>,
     /// Where each line starts.
     lines: Vec<usize>,
 }
@@ -149,7 +154,7 @@ impl FlowFile {
         let mut file = FlowFile {
             lines,
             path, language, source, tree: tree.clone(),
-            binds: HashMap::new(), assigns: HashMap::new(),
+            binds: HashMap::new(), assigns: HashMap::new(), given: HashMap::new(),
         };
         let root = tree.root_node();
         // (node, the innermost block around it, the innermost function's extent)
@@ -158,23 +163,29 @@ impl FlowFile {
             let (inner, body) = file.visit(node, block, function);
             stack.extend(children(node).into_iter().rev().map(|child| (child, inner, body)));
         }
+        for (name, all) in std::mem::take(&mut file.assigns) {
+            for (at, function) in all {
+                let Some(bind) = file.bind_at(&name, at) else { continue };
+                file.given.entry(bind.node.0).or_default().push((at, function));
+            }
+        }
         file
     }
 
-    fn bind(&mut self, name: &str, scope: Span, node: Node, kind: BindKind) {
-        self.binds.entry(name.to_string()).or_default().push(Bind { scope, node: span(node), kind });
+    fn bind(&mut self, name: &str, scope: Span, node: Node, kind: BindKind, function: Span) {
+        self.binds.entry(name.to_string()).or_default().push(Bind { scope, node: span(node), kind, function });
     }
 
-    fn bind_pattern(&mut self, pattern: Node, scope: Span, node: Node, plain: BindKind) {
+    fn bind_pattern(&mut self, pattern: Node, scope: Span, node: Node, plain: BindKind, function: Span) {
         let source = self.source.clone();
         if pattern.kind() == "identifier" {
-            self.bind(&source.text()[pattern.byte_range()], scope, node, plain);
+            self.bind(&source.text()[pattern.byte_range()], scope, node, plain, function);
             return;
         }
         let mut names = Vec::new();
         pattern_names(pattern, source.text(), &mut names);
         for name in names {
-            self.bind(&name, scope, node, BindKind::Other);
+            self.bind(&name, scope, node, BindKind::Other, function);
         }
     }
 
@@ -186,18 +197,18 @@ impl FlowFile {
         let kind = node.kind();
         if matches!(kind, "function_declaration" | "generator_function_declaration" | "function_signature") {
             if let Some(name) = node.child_by_field_name("name") {
-                self.bind(&text[name.byte_range()], block, node, BindKind::Function);
+                self.bind(&text[name.byte_range()], block, node, BindKind::Function, function);
             }
         }
         if is_function(kind) {
             if kind == "function_expression" {
                 if let Some(name) = node.child_by_field_name("name") {
-                    self.bind(&text[name.byte_range()], here, node, BindKind::Other);
+                    self.bind(&text[name.byte_range()], here, node, BindKind::Other, here);
                 }
             }
             for param in parameters(node, text) {
                 let pattern = param.child_by_field_name("pattern").unwrap_or(param);
-                self.bind_pattern(pattern, here, param, BindKind::Param);
+                self.bind_pattern(pattern, here, param, BindKind::Param, here);
             }
             return (here, here);
         }
@@ -205,7 +216,7 @@ impl FlowFile {
             "statement_block" | "for_statement" | "switch_body" | "class_static_block" => return (here, function),
             "catch_clause" => {
                 if let Some(parameter) = node.child_by_field_name("parameter") {
-                    self.bind_pattern(parameter, here, node, BindKind::Other);
+                    self.bind_pattern(parameter, here, node, BindKind::Other, function);
                 }
                 return (here, function);
             }
@@ -214,9 +225,9 @@ impl FlowFile {
                     match node.child_by_field_name("kind") {
                         Some(word) => {
                             let scope = if word.kind() == "var" { function } else { here };
-                            self.bind_pattern(left, scope, node, BindKind::Other);
+                            self.bind_pattern(left, scope, node, BindKind::Other, function);
                         }
-                        None => self.assign(left),
+                        None => self.assign(left, function),
                     }
                 }
                 return (here, function);
@@ -224,26 +235,26 @@ impl FlowFile {
             "variable_declarator" => {
                 if let Some(name) = node.child_by_field_name("name") {
                     let var = node.parent().is_some_and(|p| p.kind() == "variable_declaration");
-                    self.bind_pattern(name, if var { function } else { block }, node, BindKind::Variable);
+                    self.bind_pattern(name, if var { function } else { block }, node, BindKind::Variable, function);
                 }
             }
             "class_declaration" | "abstract_class_declaration" | "enum_declaration" | "internal_module" => {
                 if let Some(name) = node.child_by_field_name("name") {
-                    self.bind(&text[name.byte_range()], block, node, BindKind::Other);
+                    self.bind(&text[name.byte_range()], block, node, BindKind::Other, function);
                 }
             }
             "assignment_expression" | "augmented_assignment_expression" => {
-                if let Some(left) = node.child_by_field_name("left") { self.assign(left); }
+                if let Some(left) = node.child_by_field_name("left") { self.assign(left, function); }
             }
             "update_expression" => {
-                if let Some(argument) = node.child_by_field_name("argument") { self.assign(argument); }
+                if let Some(argument) = node.child_by_field_name("argument") { self.assign(argument, function); }
             }
             _ => {}
         }
         (block, function)
     }
 
-    fn assign(&mut self, target: Node) {
+    fn assign(&mut self, target: Node, function: Span) {
         if matches!(target.kind(), "member_expression" | "subscript_expression") {
             return;
         }
@@ -251,7 +262,7 @@ impl FlowFile {
         let mut names = Vec::new();
         pattern_names(target, source.text(), &mut names);
         for name in names {
-            self.assigns.entry(name).or_default().push(target.start_byte());
+            self.assigns.entry(name).or_default().push((target.start_byte(), function));
         }
     }
 
@@ -264,12 +275,23 @@ impl FlowFile {
         Some(node)
     }
 
+    /// The declaration `name` means at `at`; of a function and a namespace merged with it, the function.
     fn bind_at(&self, name: &str, at: usize) -> Option<Bind> {
-        self.binds.get(name)?.iter().filter(|b| holds(b.scope, at)).min_by_key(|b| b.scope.1 - b.scope.0).copied()
+        self.binds.get(name)?.iter().filter(|b| holds(b.scope, at))
+            .min_by_key(|b| (b.scope.1 - b.scope.0, b.kind != BindKind::Function)).copied()
     }
 
-    fn assigned_between(&self, name: &str, from: usize, to: usize) -> bool {
-        self.assigns.get(name).is_some_and(|at| at.iter().any(|a| *a >= from && *a < to))
+    /// How many functions of `name` the scope of `bind` declares: more than one is an overload.
+    fn functions_beside(&self, name: &str, bind: Bind) -> usize {
+        self.binds.get(name).map_or(0, |all| all.iter().filter(|b| b.scope == bind.scope && b.kind == BindKind::Function).count())
+    }
+
+    /// Whether something else gives the variable a value before `to`, from
+    /// `from` on: a second `var` of its name, an assignment in between, or one
+    /// in another function, which may run at any time.
+    fn given_between(&self, name: &str, bind: Bind, from: usize, to: usize) -> bool {
+        self.binds[name].iter().any(|b| b.scope == bind.scope && b.node != bind.node)
+            || self.given.get(&bind.node.0).is_some_and(|all| all.iter().any(|(at, function)| *function != bind.function || (*at >= from && *at < to)))
     }
 
     fn read(&self, raw: String, at: Node, from: Vec<String>) -> TsRead {
@@ -293,7 +315,12 @@ impl FlowFile {
         let name: String = self.source.text()[class.byte_range()].split_whitespace().collect();
         let named = re!(r"^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$").is_match(&name);
         let held = self.bind_at(name.split('.').next().unwrap_or(""), class.start_byte())
-            .is_some_and(|b| matches!(b.kind, BindKind::Param | BindKind::Variable));
+            .is_some_and(|b| match b.kind {
+                BindKind::Param | BindKind::Variable => true,
+                BindKind::Function => false,
+                // A class, an enum or a namespace is what the name means; a destructured value isn't.
+                BindKind::Other => !self.node(b.node).is_some_and(|n| n.kind().ends_with("class_declaration") || matches!(n.kind(), "enum_declaration" | "internal_module")),
+            });
         (named && !held).then_some(name)
     }
 }
@@ -321,8 +348,7 @@ impl KernelResolver {
     /// whose signature for the call can't be told, or any other binding.
     fn called_function(&mut self, file: &Rc<FlowFile>, name: &str, at: usize, r: &ResolveRefIn) -> Res<Option<(Rc<FlowFile>, Span)>> {
         if let Some(bind) = file.bind_at(name, at) {
-            let same = file.binds[name].iter().filter(|b| b.scope == bind.scope).count();
-            return Ok((bind.kind == BindKind::Function && same == 1).then(|| (file.clone(), bind.node)));
+            return Ok((bind.kind == BindKind::Function && file.functions_beside(name, bind) == 1).then(|| (file.clone(), bind.node)));
         }
         if !self.import_mappings(&file.path)?.iter().any(|m| m.local_name == name) {
             return Ok(None);
@@ -339,7 +365,7 @@ impl KernelResolver {
         let Some(named) = target.binds.get(&hit.node.name) else { return Ok(None) };
         let line = |b: &Bind| target.node(b.node).map(|n| n.start_position().row as i64 + 1);
         let Some(bind) = named.iter().find(|b| b.kind == BindKind::Function && line(b) == Some(hit.node.start_line)).copied() else { return Ok(None) };
-        let only = named.iter().filter(|b| b.scope == bind.scope).count() == 1;
+        let only = target.functions_beside(&hit.node.name, bind) == 1;
         Ok(only.then(|| (target.clone(), bind.node)))
     }
 
@@ -443,7 +469,7 @@ impl KernelResolver {
         let Some(line) = file.source.get((r.line - 1).max(0) as usize) else { return Ok(None) };
         let at = file.line_start(r.line) + names::js_unit_to_byte(line, r.column.max(0) as usize);
         let Some(bind) = file.bind_at(receiver, at) else { return Ok(None) };
-        if bind.kind != BindKind::Variable || file.own_type(bind).is_some() || file.assigned_between(receiver, bind.node.1, at) { return Ok(None); }
+        if bind.kind != BindKind::Variable || file.own_type(bind).is_some() || file.given_between(receiver, bind, bind.node.1, at) { return Ok(None); }
         let Some(read) = self.read_elsewhere(&file, bind, r)? else { return Ok(None) };
         self.ts_type_from = read.from.iter().filter(|f| **f != r.file_path).cloned().collect::<std::collections::BTreeSet<_>>().into_iter().collect();
         self.member_of_read(&read, method, r)
@@ -500,7 +526,7 @@ impl KernelResolver {
         let Some(file) = self.flow_file(&function.file_path, &function.language, r) else { return false };
         let at = file.line_start(function.start_line) + function.start_column.max(0) as usize;
         let Some(bind) = file.bind_at(&function.name, at) else { return false };
-        bind.kind == BindKind::Function && file.binds[&function.name].iter().filter(|b| b.scope == bind.scope).count() > 1
+        bind.kind == BindKind::Function && file.functions_beside(&function.name, bind) > 1
     }
 }
 
