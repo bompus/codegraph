@@ -57,6 +57,9 @@ export function graceful() { return SETTINGS; }
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-member-names-'));
     fs.writeFileSync(path.join(dir, 'settings.ts'), SETTINGS);
     fs.writeFileSync(path.join(dir, 'common.ts'), Array.from({ length: 9 }, (_, i) => `export function timeout${i}() {}\nexport const C${i} = { timeout: 1, text: '${'x'.repeat(100)}' };\n`).join(''));
+    const script = `const INNER = { text: '${'x'.repeat(100)}',\n  inComponent: 1 };\n`;
+    for (const file of ['a.vue', 'b.svelte']) fs.writeFileSync(path.join(dir, file), `<!-- one -->\n<p>two</p>\n<script>\n${script}</script>\n`);
+    fs.writeFileSync(path.join(dir, 'c.astro'), `---\n// two\n// three\n${script}---\n<p>x</p>\n`);
     fs.writeFileSync(path.join(dir, 'z.tsx'), `export const Z = { timeout: '${'😀'.repeat(45)}', afterPairs: 1 };\n`);
     return cg = await CodeGraph.init(dir, { index: true });
   };
@@ -73,6 +76,9 @@ export function graceful() { return SETTINGS; }
     // A filter comes before the cut, and the signature's length is counted as it is cut.
     expect(search(g, 'timeout lang:tsx', { limit: 4 })).toEqual(['constant Z:1-1', 'field Z::timeout:1-1']);
     expect(search(g, 'afterPairs')).toEqual(['field Z::afterPairs:1-1']);
+    expect(search(g, 'padding name:29', { limit: 4 }).filter((n) => n.startsWith('field'))).toEqual(['field SETTINGS::padding29:31-31']);
+    // A component's lines are the file's, not its script's.
+    for (const file of ['a.vue', 'b.svelte', 'c.astro']) expect(search(g, `inComponent path:${file}`), file).toEqual(['field INNER::inComponent:5-5']);
     expect(search(g, 'retryLimit')).toEqual(['field SETTINGS::retryLimit:36-36']);
     // Fields of a common name leave the nodes three quarters of the room.
     const common = search(g, 'timeout', { limit: 8 }).map((n) => n.split(' ')[0]);
