@@ -31,6 +31,12 @@ type
     procedure Paint;
     procedure Trace;
   end;
+  TText = class
+    function Append(const S: string): TText; overload;
+    function Append(const S: string; Count: Integer): TText; overload;
+    procedure Fill;
+    procedure Spaced;
+  end;
 implementation
 procedure TWin.SetRedraw(const Value: Boolean);
 begin
@@ -68,6 +74,24 @@ var
 begin
   log := Self;
   log.Log('a', 'b');
+end;
+function TText.Append(const S: string): TText;
+begin
+end;
+function TText.Append(const S: string; Count: Integer): TText;
+begin
+end;
+procedure TText.Fill;
+var
+  Text: TText;
+begin
+  Text.Append('a').Append('b', 2);
+  Text.Append('a', 2).Append('b');
+  Append('a').Append('b', 2);
+end;
+procedure TText.Spaced;
+begin
+  Append { a comment } ('a');
 end;
 end.
 `,
@@ -111,6 +135,16 @@ describe('a Pascal call reaches the overload its arguments fit', () => {
 
   it('counts the arguments of the call, not of a receiver named like it', () => {
     expect(reached('Log', 'Trace')).toEqual(['(const Text, Detail: string)']);
+  });
+
+  it('counts the arguments of each call of a chain that repeats a name', () => {
+    const [one, two] = ['(const S: string): TText', '(const S: string; Count: Integer): TText'];
+    const byLine = reached('Append', 'Fill').reduce((all, s, i) => ((all[i >> 1] ??= []).push(s), all), [] as string[][]);
+    expect(byLine.map((s) => s.sort())).toEqual([[two, one], [two, one], [two, one]].map((s) => s.sort()));
+  });
+
+  it('counts arguments that a comment stands before', () => {
+    expect(reached('Append', 'Spaced')).toEqual(['(const S: string): TText']);
   });
 
   it('counts a parameter with a default as one an argument may leave out', () => {

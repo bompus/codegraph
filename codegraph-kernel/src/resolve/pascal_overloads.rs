@@ -16,6 +16,18 @@ fn past_text(code: &[u8], at: usize) -> Option<usize> {
     }
 }
 
+/// The first character from `at` on that is neither blank nor in a comment.
+fn past_blanks(code: &[u8], mut at: usize) -> Option<usize> {
+    while at < code.len() && code[at] != b'\'' {
+        let past = if code[at].is_ascii_whitespace() { at + 1 } else { past_text(code, at)? };
+        if past == at {
+            break;
+        }
+        at = past;
+    }
+    Some(at)
+}
+
 /// The parts of the bracketed list that opens at `open`, split at `separator`;
 /// strings are kept, comments are left out. None when the list never closes.
 fn list_parts(text: &str, open: usize, separator: u8) -> Option<Vec<String>> {
@@ -102,8 +114,12 @@ impl KernelResolver {
         let from = (r.line - 1).max(0) as usize;
         let start = super::names::js_unit_to_byte(source.get(from)?, r.column.max(0) as usize);
         let text = (from..(from + 40).min(source.len())).filter_map(|i| source.get(i).map(|l| l.as_str())).collect::<Vec<_>>().join("\n");
-        // The name outside the receiver's own brackets and strings, and not a
-        // receiver itself: `log.Log(…)` calls the second one.
+        // The name outside the receiver's own brackets and strings. In a chain
+        // that repeats it, `A.Add('a').Add('b')`, the reference's own segments
+        // say which one; the first word is the receiver's: `log.Log(…)`.
+        let path = r.reference_name.rsplit('}').next()?.trim_start_matches('.');
+        let member = path.contains('.');
+        let mut nth = path.split('.').skip(member as usize).filter(|s| s.eq_ignore_ascii_case(name)).count();
         let code = text.as_bytes();
         let (mut at, mut depth) = (start, 0usize);
         let called = loop {
@@ -119,8 +135,11 @@ impl KernelResolver {
                 b';' if depth == 0 => return None,
                 c if c.is_ascii_alphabetic() || c == b'_' => {
                     let end = at + code[at..].iter().take_while(|c| c.is_ascii_alphanumeric() || **c == b'_').count();
-                    if depth == 0 && text[at..end].eq_ignore_ascii_case(name) && !re!(r"^\s*(?:\^\s*)?\.").is_match(&text[end..]) {
-                        break end;
+                    if depth == 0 && !(member && at == start) && text[at..end].eq_ignore_ascii_case(name) {
+                        nth = nth.saturating_sub(1);
+                        if nth == 0 {
+                            break end;
+                        }
                     }
                     at = end;
                     continue;
@@ -130,7 +149,8 @@ impl KernelResolver {
             at += text[at..].chars().next()?.len_utf8();
         };
         // (Explicit type arguments may stand between: `Make<TFoo>(…)`.)
-        let list = called + re!(r"^\s*(?:<[^<>]*(?:<[^<>]*>[^<>]*)*>\s*)?").find(&text[called..]).map_or(0, |m| m.end());
+        let typed = past_blanks(code, called)?;
+        let list = past_blanks(code, typed + re!(r"^<[^<>]*(?:<[^<>]*>[^<>]*)*>").find(&text[typed..]).map_or(0, |m| m.end()))?;
         match text[list..].chars().next() {
             Some('[') => None,
             Some('(') => list_parts(&text, list, b',').map(|parts| parts.len()),
