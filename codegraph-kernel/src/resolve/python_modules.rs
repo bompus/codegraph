@@ -217,15 +217,8 @@ impl PythonModules {
 
 /// Literal package-directory declarations from supported build backends.
 fn declared_roots(content: &str, cfg: bool) -> Vec<String> {
-    let header = re!(r"(?m)^[ \t]*\[([^\[\]\n]+)\][ \t]*(?:#.*)?$");
-    let sections: Vec<_> = header.captures_iter(content).collect();
     let mut out = Vec::new();
-    for (i, section) in sections.iter().enumerate() {
-        let table = section[1].trim().replace(['\'', '"'], "");
-        let body = &content[section.get(0).unwrap().end()
-            ..sections
-                .get(i + 1)
-                .map_or(content.len(), |m| m.get(0).unwrap().start())];
+    for (table, body) in super::python_import_paths::tables(content) {
         let mut add = |raw: &str| {
             let clean = raw
                 .trim()
@@ -330,12 +323,30 @@ impl KernelResolver {
                 index.add_local(parent(top).to_string(), parent(top).to_string());
             }
         }
+        let with_subdirs: HashSet<String> = index.dirs.iter().filter(|d| !d.is_empty()).map(|d| parent(d).to_string()).collect();
         for service in index.dirs.clone() {
-            if !service.is_empty()
-                && !["setup.py", "pyproject.toml", "setup.cfg"].iter().any(|f| {
-                    std::path::Path::new(&pos_resolve(&self.root_abs, &join(&service, f))).is_file()
-                })
-            {
+            let is_service = service.is_empty() || ["setup.py", "pyproject.toml", "setup.cfg"].iter().any(|f| {
+                std::path::Path::new(&pos_resolve(&self.root_abs, &join(&service, f))).is_file()
+            });
+            // A tool's own config (`pytest.ini`) may stand where no build config
+            // does: looked for only where it can name a folder below it, outside
+            // packages.
+            let in_package = || std::iter::successors(Some(service.as_str()), |d| Some(parent(d))).take_while(|d| !d.is_empty()).any(|d| index.packages.contains(d));
+            if is_service || with_subdirs.contains(&service) && !in_package() {
+                let root_abs = &self.root_abs;
+                let declared = super::python_import_paths::declared_import_paths(&mut |file| super::query::read_source(pos_resolve(root_abs, &join(&service, file))));
+                for (root, reach) in declared.iter().filter_map(|written| super::python_import_paths::import_root_at(&service, written, non_project)) {
+                    if !index.dirs.contains(&root) {
+                        continue;
+                    }
+                    if reach.is_empty() {
+                        index.project.insert(root);
+                    } else {
+                        index.add_local(root, reach);
+                    }
+                }
+            }
+            if !is_service {
                 continue;
             }
             let mut reach = None;
