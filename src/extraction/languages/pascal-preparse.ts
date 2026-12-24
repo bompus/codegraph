@@ -633,7 +633,9 @@ function blankedEnd(ranges: readonly number[], i: number): number {
  * {$ELSE} begin …`), as does one at the start of a Pascal body whose
  * assembler branch before it was blanked whole (`{$IFDEF WIN32_ASM} asm …
  * {$ELSE} {$IFDEF WIN64_ASM} asm … {$ELSE} begin …`). The grammar reads a
- * conditional there as alternative bodies, which these branches aren't.
+ * conditional there as alternative bodies, which these branches aren't. As in
+ * the first look (`blankConditionalsAfterHeader`), hints are passed over, and
+ * a conditional that holds no block, only locals, loses its directives too.
  */
 function blankConditionalsLeftAfterHeader(
   s: string,
@@ -647,11 +649,12 @@ function blankConditionalsLeftAfterHeader(
     for (;;) {
       at = skipTriviaToGroup(s, at, groupAt);
       const end = blankedEnd(ranges, at);
-      if (end < 0) break;
-      at = end;
+      if (end >= 0) at = end;
+      else if (groupAt.has(at) || !ROUTINE_HINTS.has(lowerWordAt(s, at))) break;
+      else if ((at = semicolonEnd(s, at, MAX_HEADER_PART_LENGTH)) < 0) return;
     }
     const group = groupAt.get(at);
-    if (!group || !resolved.has(group)) return;
+    if (!group || (!resolved.has(group) && holdsBlock(s, group.bounds[1]!, group.bounds[group.bounds.length - 2]!))) return;
     ranges.push(...group.bounds);
   }
 }
