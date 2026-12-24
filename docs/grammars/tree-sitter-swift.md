@@ -12,7 +12,7 @@ the patched scanner.
 | file | upstream sha256 | patched sha256 |
 |---|---|---|
 | `src/parser.c` | `1d332e60ec28e6b398db36e06bf05414061dfbbd3e981b33ff1edfd5159e3e08` | unchanged |
-| `src/scanner.c` | `b0abca0bb8d9e34da210ef0fac14f67c4fb40cb2625c4e51bd42ea80ac59d1b1` | `2b78cad2a49da126388acfa67fdac585226f89cd2feaf4326e98289bc253bf87` |
+| `src/scanner.c` | `b0abca0bb8d9e34da210ef0fac14f67c4fb40cb2625c4e51bd42ea80ac59d1b1` | `c4f30429af024fbb1f5641bf98c1dfcf1857f390a9699634e4d4baba80c222c5` |
 
 (sha256 of the files as the tarball ships them, LF line endings.)
 
@@ -40,6 +40,11 @@ with `fprintf(stderr, …)` and `exit(1)`. A wasm parser has no stdio, and
 tree-sitter-cli refuses to build a scanner that imports `fwrite`, `exit` or
 `stderr`. The patch returns `calloc`'s result, as 0.7.3 did. The kernel's
 copy carries the same patch so that both are built from one scanner.
+
+It also carries upstream's commit `0c5444e4` ("Fix out-of-bounds read when a
+compiler directive ends the input"), which is in no release yet. A directive
+such as `#endif` followed by a NUL or the end of the file was matched on, past
+the end of its string.
 
 ## Rebuild
 
