@@ -148,12 +148,34 @@ public class Child : Middle, IRun
     public void Close() { }
 }
 
-namespace One { public class Twin : Base { public override void Run() { } public void Wire() { Action a = base.Run; } } }
-namespace Two { public class Twin : Worker { public void Wire() { Action a = base.Run; } } }
+public class Stream { public void Close() { } }
+
+public class Line : Base { public class In : Worker { public void Oneline() { Action a = base.Run; } } }
+
+public partial class Split : IRun { public void Half() { Action a = base.Run; } public void Close() { } }
+public partial class Split : Base { }
 
 public class Outside : System.IO.Stream, IRun
 {
     public override void Close() { Action a = base.Close; }
+}
+`;
+
+/** An alias that shares its name with the last name of a type written in full. */
+const SHADOW = `using System;
+using Worker = Other.Worker;
+
+namespace Other { public class Worker { public void Run() { } } }
+
+namespace Shadow
+{
+    public class User : App.Worker
+    {
+        public void Parameter(App.Worker b) { Task.Run(b.Run); }
+        public void Local() { var b = new App.Worker(); Task.Run(b.Run); }
+        public void OnBase() { Action a = base.Run; }
+        public void Aliased(Worker b) { Task.Run(b.Run); }
+    }
 }
 `;
 
@@ -164,6 +186,10 @@ describe('C# method groups through a type path, an alias or base', () => {
   beforeAll(async () => {
     root = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-cs-group-paths-'));
     fs.writeFileSync(path.join(root, 'Paths.cs'), PATHS);
+    fs.writeFileSync(path.join(root, 'Shadow.cs'), SHADOW);
+    fs.writeFileSync(path.join(root, 'Twins.cs'), `namespace App.One { public class Twin : Base { public override void Run() { } public void Wire() { Action a = base.Run; } } }
+namespace App.Two { public class Twin : Worker { public void Wire() { Action a = base.Run; } } }
+`);
     cg = await CodeGraph.init(root, { index: true });
   }, 60_000);
 
@@ -191,9 +217,25 @@ describe('C# method groups through a type path, an alias or base', () => {
     expect(cg!.getOutgoingEdges(from.id).filter((e) => e.kind === 'references').map((e) => cg!.getNode(e.target)!.qualifiedName)).toEqual([]);
   });
 
-  it('links no base method of a class whose name another class with other bases shares', () => {
-    const wires = cg!.getNodesInFile('Paths.cs').filter((n) => n.name === 'Wire');
-    expect(wires).toHaveLength(2);
-    expect(wires.flatMap((n) => cg!.getOutgoingEdges(n.id)).filter((e) => e.kind === 'references' && cg!.getNode(e.target)!.kind === 'method')).toEqual([]);
+  it.each([
+    ['App::One::Twin::Wire', 'App::Base::Run'],
+    ['App::Two::Twin::Wire', 'App::Worker::Run'],
+    ['App::Line::In::Oneline', 'App::Worker::Run'],
+    ['App::Split::Half', 'App::Base::Run'],
+  ])("base in %s is that class's own base: %s", (name, expected) => {
+    const from = [...cg!.getNodesInFile('Paths.cs'), ...cg!.getNodesInFile('Twins.cs')].find((n) => n.qualifiedName.replace('App.', 'App::') === name)!;
+    const methods = cg!.getOutgoingEdges(from.id).filter((e) => e.kind === 'references').map((e) => cg!.getNode(e.target)!).filter((t) => t.kind === 'method');
+    expect(methods.map((t) => t.qualifiedName)).toEqual([expected]);
+  });
+
+  it('never reads a type written with its namespace as an alias of its last name', () => {
+    const calls = (name: string) => {
+      const from = cg!.getNodesInFile('Shadow.cs').find((n) => n.name === name)!;
+      return cg!.getOutgoingEdges(from.id).filter((e) => e.kind === 'references').map((e) => cg!.getNode(e.target)!).filter((t) => t.kind === 'method').map((t) => t.qualifiedName);
+    };
+    expect(calls('Parameter')).toEqual(['App::Worker::Run']);
+    expect(calls('Local')).toEqual(['App::Worker::Run']);
+    expect(calls('OnBase')).toEqual(['App::Worker::Run']);
+    expect(calls('Aliased')).toEqual(['Other::Worker::Run']);
   });
 });

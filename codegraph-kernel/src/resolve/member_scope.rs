@@ -301,34 +301,40 @@ impl KernelResolver {
             .filter(|d| d.language == "csharp" && is_csharp_type_kind(&d.kind))
             .cloned()
             .collect();
-        let bases = Self::cached_regex(&format!(r"(?-u:\b){}\s*:\s*(.*?)(?:(?-u:\b)where(?-u:\b)|;|$)", regex::escape(type_name)))?;
         let mut names = Vec::new();
         for decl in decls {
-            let Some(lines) = self.read_file(&decl.file_path) else { continue };
-            let from = ((decl.start_line - 1).max(0) as usize).min(lines.len());
-            let to = ((decl.start_line + 8).max(0) as usize).min(lines.len());
-            let joined = lines[from..to.max(from)].join(" ");
-            let head = joined.split('{').next().unwrap_or("");
-            // Blank nested `<…>` and `(…)` (type arguments, primary constructors).
-            let mut depth = 0usize;
-            let mut flat = String::new();
-            for ch in head.chars() {
-                match ch {
-                    '<' | '(' => depth += 1,
-                    '>' | ')' => depth = depth.saturating_sub(1),
-                    _ if depth == 0 => flat.push(ch),
-                    _ => {}
-                }
-            }
-            if let Some(m) = bases.captures(&flat) {
-                for t in re!(r"[A-Za-z_][A-Za-z0-9_.]*").find_iter(&m[1]) {
-                    names.push(t.as_str().rsplit('.').next().unwrap_or("").to_string());
-                }
-            }
+            names.extend(self.csharp_written_bases(&decl)?.iter().map(|base| base.rsplit('.').next().unwrap_or("").to_string()));
         }
         let names = Rc::new(names);
         self.csharp_supers_memo.insert(type_name.to_string(), names.clone());
         Ok(names)
+    }
+
+    /// The types one declaration derives from, as its head writes them.
+    pub(super) fn csharp_written_bases(&mut self, decl: &KNode) -> Res<Vec<String>> {
+        let Some(lines) = self.read_file(&decl.file_path) else { return Ok(Vec::new()) };
+        let from = ((decl.start_line - 1).max(0) as usize).min(lines.len());
+        let to = ((decl.start_line + 8).max(0) as usize).min(lines.len());
+        let mut head = lines[from..to.max(from)].to_vec();
+        if let Some(first) = head.first_mut() {
+            *first = super::names::js_slice(first, decl.start_column.max(0) as usize).to_string();
+        }
+        let joined = head.join(" ");
+        let bases = Self::cached_regex(&format!(r"(?-u:\b){}\s*:\s*(.*?)(?:(?-u:\b)where(?-u:\b)|;|$)", regex::escape(&decl.name)))?;
+        let head = joined.split('{').next().unwrap_or("");
+        // Blank nested `<…>` and `(…)` (type arguments, primary constructors).
+        let mut depth = 0usize;
+        let mut flat = String::new();
+        for ch in head.chars() {
+            match ch {
+                '<' | '(' => depth += 1,
+                '>' | ')' => depth = depth.saturating_sub(1),
+                _ if depth == 0 => flat.push(ch),
+                _ => {}
+            }
+        }
+        let Some(m) = bases.captures(&flat) else { return Ok(Vec::new()) };
+        Ok(re!(r"[A-Za-z_][A-Za-z0-9_.]*").find_iter(&m[1]).map(|t| t.as_str().to_string()).collect())
     }
 
     /// csharpStaticUsings: the types a C# file sees through static usings:

@@ -26,64 +26,92 @@ impl KernelResolver {
         if !self.nodes_by_name(member)?.iter().any(|n| n.kind == "method" && n.language == "csharp") {
             return Ok(None);
         }
-        let mut ty = None;
         if receiver == "base" {
-            ty = self.csharp_base_class(r)?;
-        } else if !receiver.contains('.') {
-            ty = self.infer_local_receiver_type(receiver, r, false)?;
+            let Some(owner) = self.csharp_base_class(r)? else { return Ok(None) };
+            return self.csharp_group_on(&owner, member, r);
+        }
+        let mut ty = None;
+        if !receiver.contains('.') {
+            ty = self.infer_local_receiver_type(receiver, r, true)?;
             if ty.is_none() {
                 ty = self.infer_declared_member_receiver_type(receiver, r)?;
             }
         }
-        let named = ty.is_none() && receiver != "base";
-        let path = if named { receiver } else { ty.as_deref().unwrap_or("") };
-        let (first, rest) = path.split_once('.').map_or((path, None), |(first, rest)| (first, Some(rest)));
-        let alias = self.csharp_alias_at(first, r).map(|to| rest.map_or(to.clone(), |rest| format!("{to}.{rest}")));
-        let found = if alias.is_some() || (named && rest.is_some()) {
-            let Some(owner) = self.csharp_type_at_path(alias.as_deref().unwrap_or(path), alias.is_some())? else { return Ok(None) };
-            self.resolve_method_on_qualified_type(&owner, member, r, 0.9, "function-ref")?
-        } else {
-            if named && !self.nodes_by_name(receiver)?.iter().any(|n| n.language == "csharp" && super::member_scope::is_csharp_type_kind(&n.kind)) {
-                return Ok(None);
-            }
-            if !path.starts_with(|c: char| c.is_ascii_uppercase()) {
-                return Ok(None);
-            }
-            self.resolve_method_on_type(path, member, r, 0.9, "function-ref", None)?
-        };
+        let named = ty.is_none();
+        let written = ty.as_deref().unwrap_or(receiver);
+        if written.contains('.') || self.csharp_alias_at(written, r).is_some() {
+            let Some(owner) = self.csharp_type_written(written, r)? else { return Ok(None) };
+            return self.csharp_group_on(&owner.qualified_name, member, r);
+        }
+        if named && !self.nodes_by_name(receiver)?.iter().any(|n| n.language == "csharp" && super::member_scope::is_csharp_type_kind(&n.kind)) {
+            return Ok(None);
+        }
+        if !written.starts_with(|c: char| c.is_ascii_uppercase()) {
+            return Ok(None);
+        }
+        let found = self.resolve_method_on_type(written, member, r, 0.9, "function-ref", None)?;
         Ok(found.filter(|c| c.node.kind == "method" && c.node.id != r.from_node_id))
     }
 
-    /// The qualified name of the one C# type a dotted path names: all of it
-    /// when `whole`, else its last names.
-    fn csharp_type_at_path(&mut self, path: &str, whole: bool) -> Res<Option<String>> {
-        let want = path.replace('.', "::");
-        let tail = format!("::{want}");
-        let leaf = path.rsplit('.').next().unwrap_or(path);
-        let types = self.nodes_by_name(leaf)?;
-        let mut names = types
-            .iter()
-            .filter(|n| n.language == "csharp" && super::member_scope::is_csharp_type_kind(&n.kind))
-            .map(|n| &n.qualified_name)
-            .filter(|q| **q == want || (!whole && q.ends_with(&tail)));
-        let only = names.next();
-        Ok(only.filter(|only| names.all(|q| q == *only)).cloned())
+    fn csharp_group_on(&mut self, owner: &str, member: &str, r: &ResolveRefIn) -> Res<Option<KCand>> {
+        let found = self.resolve_method_on_qualified_type(owner, member, r, 0.9, "function-ref")?;
+        Ok(found.filter(|c| c.node.kind == "method" && c.node.id != r.from_node_id))
     }
 
-    /// The class `base` stands for at `r`: the first type the innermost type
-    /// around it derives from. None for an interface or an outside class.
-    fn csharp_base_class(&mut self, r: &ResolveRefIn) -> Res<Option<String>> {
+    /// The one C# type a written name means at `r`: a using alias of its first
+    /// name, a dotted path by its last names, or a simple name by the nearest
+    /// type or namespace around `r` that declares it, then by the file's usings.
+    fn csharp_type_written(&mut self, written: &str, r: &ResolveRefIn) -> Res<Option<Arc<KNode>>> {
+        let (first, rest) = written.split_once('.').map_or((written, None), |(first, rest)| (first, Some(rest)));
+        let alias = self.csharp_alias_at(first, r);
+        if alias.is_none() && rest.is_none() {
+            let types = self.nodes_by_name(written)?;
+            let around = self.csharp_type_at(r)?.map(|t| t.qualified_name.replace('.', "::")).unwrap_or_default();
+            let mut scope = around.as_str();
+            while !scope.is_empty() {
+                let wanted = format!("{scope}::{written}");
+                if let Some(n) = types.iter().find(|n| super::member_scope::is_csharp_type_kind(&n.kind) && n.language == "csharp" && n.qualified_name.replace('.', "::") == wanted) {
+                    return Ok(Some(n.clone()));
+                }
+                scope = scope.rsplit_once("::").map_or("", |(outer, _)| outer);
+            }
+            return self.resolve_bound_type(written, r, 0);
+        }
+        let path = [alias.as_deref().unwrap_or(first)].into_iter().chain(rest).collect::<Vec<_>>().join("::").replace('.', "::");
+        let tail = format!("::{path}");
+        let types = self.nodes_by_name(path.rsplit("::").next().unwrap_or(&path))?;
+        let mut found = types.iter().filter(|n| {
+            n.language == "csharp"
+                && super::member_scope::is_csharp_type_kind(&n.kind)
+                && (n.qualified_name == path || (alias.is_none() && n.qualified_name.ends_with(&tail)))
+        });
+        let only = found.next();
+        Ok(only.filter(|only| found.all(|n| n.qualified_name == only.qualified_name)).cloned())
+    }
+
+    /// The innermost type around `r`.
+    fn csharp_type_at(&mut self, r: &ResolveRefIn) -> Res<Option<Arc<KNode>>> {
         let nodes = self.nodes_in_file(&r.file_path)?;
         let around = nodes.iter()
-            .filter(|t| super::member_scope::is_csharp_type_kind(&t.kind) && t.start_line <= r.line && t.end_line >= r.line)
-            .min_by_key(|t| t.end_line - t.start_line);
-        let Some(around) = around else { return Ok(None) };
-        // (Bases are read by simple name, so a name two types share says nothing.)
-        if self.nodes_by_name(&around.name)?.iter().any(|n| n.language == "csharp" && super::member_scope::is_csharp_type_kind(&n.kind) && n.qualified_name != around.qualified_name) {
-            return Ok(None);
+            .filter(|t| super::member_scope::is_csharp_type_kind(&t.kind))
+            .filter(|t| (t.start_line, t.start_column) <= (r.line, r.column) && (r.line, r.column) <= (t.end_line, t.end_column))
+            .max_by_key(|t| (t.start_line, t.start_column));
+        Ok(around.cloned())
+    }
+
+    /// The class `base` stands for at `r`: the first type a part of the
+    /// innermost type around it derives from, when that is a project class.
+    fn csharp_base_class(&mut self, r: &ResolveRefIn) -> Res<Option<String>> {
+        let Some(around) = self.csharp_type_at(r)? else { return Ok(None) };
+        for part in self.nodes_by_qualified_name(&around.qualified_name)?.iter().filter(|t| t.language == "csharp" && t.kind == around.kind) {
+            let Some(first) = self.csharp_written_bases(part)?.into_iter().next() else { continue };
+            let mut site = r.clone();
+            (site.file_path, site.line, site.column) = (part.file_path.clone(), part.start_line, part.start_column);
+            if let Some(base) = self.csharp_type_written(&first, &site)?.filter(|base| base.kind == "class") {
+                return Ok(Some(base.qualified_name.clone()));
+            }
         }
-        let Some(base) = self.csharp_supertypes_of(&around.name)?.first().cloned() else { return Ok(None) };
-        Ok(self.nodes_by_name(&base)?.iter().any(|n| n.language == "csharp" && n.kind == "class").then_some(base))
+        Ok(None)
     }
 
     /// matchMemberFunctionRef — `recv.member` for a Python/Go function_ref.
