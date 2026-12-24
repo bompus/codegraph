@@ -6,8 +6,7 @@ use super::*;
 impl<'t> Walker<'t> {
     /// Pre-walk: the names a later top-level `export` statement exports.
     pub(super) fn collect_later_exports(&mut self, root: Node<'t>) {
-        for i in 0..root.named_child_count() {
-            let Some(stmt) = root.named_child(i) else { continue };
+        for stmt in crate::walker::named_kids(root) {
             if stmt.kind() != "export_statement" || stmt.child_by_field_name("source").is_some() {
                 continue;
             }
@@ -31,8 +30,7 @@ impl<'t> Walker<'t> {
             let clause = named_kids(stmt)
                 .find(|c| c.kind() == "export_clause");
             let Some(clause) = clause else { continue };
-            for j in 0..clause.named_child_count() {
-                let Some(spec) = clause.named_child(j) else { continue };
+            for spec in crate::walker::named_kids(clause) {
                 if spec.kind() != "export_specifier" {
                     continue;
                 }
@@ -58,8 +56,7 @@ impl<'t> Walker<'t> {
         let left_text: String = self.text(left).chars().filter(|c| !c.is_whitespace()).collect();
         if left_text == "module.exports" {
             if right.kind() == "object" {
-                for j in 0..right.named_child_count() {
-                    let Some(prop) = right.named_child(j) else { continue };
+                for prop in crate::walker::named_kids(right) {
                     match prop.kind() {
                         "shorthand_property_identifier" => {
                             let name = self.text(prop).to_string();

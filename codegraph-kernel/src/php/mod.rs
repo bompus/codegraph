@@ -160,8 +160,7 @@ pub fn extract(file_path: &str, source: &str) -> Result<EmitOut, String> {
     // nodes/refs hang off it.
     let root = tree.root_node();
     let mut pkg_pushed = false;
-    for i in 0..root.named_child_count() {
-        let Some(child) = root.named_child(i) else { continue };
+    for child in crate::walker::named_kids(root) {
         if child.kind() != "namespace_definition" {
             continue;
         }
@@ -306,8 +305,7 @@ impl<'t> Walker<'t> {
     /// getVisibility: any `visibility_modifier` child with one of the three
     /// texts; none → public (the php default).
     fn visibility_of(&self, node: Node) -> u8 {
-        for i in 0..node.child_count() {
-            let Some(child) = node.child(i) else { continue };
+        for child in crate::walker::kids(node) {
             if child.kind() == "visibility_modifier" {
                 match self.text(child) {
                     "public" => return 1,
@@ -659,8 +657,7 @@ impl<'t> Walker<'t> {
         // read (it's not in a base_clause).
         self.extract_inheritance(node, row);
         self.stack.push(Scope { row, kind: "enum", name });
-        for i in 0..body.named_child_count() {
-            let Some(child) = body.named_child(i) else { continue };
+        for child in crate::walker::named_kids(body) {
             if child.kind() == "enum_case" {
                 self.extract_enum_members(child);
             } else {

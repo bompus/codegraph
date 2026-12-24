@@ -230,8 +230,7 @@ impl<'t> Walker<'t> {
     /// getVisibility: FIRST `modifier` child whose text is one of the four
     /// levels wins; otherwise use the containing declaration's default.
     fn visibility_of(&self, node: Node) -> u8 {
-        for i in 0..node.child_count() {
-            let Some(child) = node.child(i) else { continue };
+        for child in crate::walker::kids(node) {
             if child.kind() == "modifier" {
                 match self.text(child) {
                     "public" => return 1,
@@ -268,8 +267,7 @@ impl<'t> Walker<'t> {
     fn is_const(&self, node: Node) -> bool {
         let mut has_static = false;
         let mut has_readonly = false;
-        for i in 0..node.child_count() {
-            let Some(child) = node.child(i) else { continue };
+        for child in crate::walker::kids(node) {
             if child.kind() != "modifier" {
                 continue;
             }
@@ -544,8 +542,7 @@ impl<'t> Walker<'t> {
         // an `extends` ref named `byte` (garbage, PRESERVE).
         self.extract_inheritance(node, row);
         self.stack.push(Scope { row, kind: "enum", name });
-        for i in 0..body.named_child_count() {
-            let Some(child) = body.named_child(i) else { continue };
+        for child in crate::walker::named_kids(body) {
             if child.kind() == "enum_member_declaration" {
                 self.extract_enum_members(child);
             } else {
@@ -828,8 +825,7 @@ impl<'t> Walker<'t> {
         // level produces no node, no calls ref, no instantiates — preserve).
         let kind: &'static str = if self.is_const(node) { "constant" } else { "variable" };
         let docstring = preceding_docstring(node, self.src);
-        for i in 0..node.named_child_count() {
-            let Some(child) = node.named_child(i) else { continue };
+        for child in crate::walker::named_kids(node) {
             let name = match child.kind() {
                 "identifier" => self.text(child).to_string(),
                 "variable_declarator" => self.extract_name(child),
@@ -900,8 +896,7 @@ fn find_anonymous_class_body(node: Node) -> Option<Node> {
 fn property_bodies(node: Node) -> Vec<Node> {
     let mut bodies = Vec::new();
     if let Some(accessors) = node.child_by_field_name("accessors") {
-        for i in 0..accessors.named_child_count() {
-            let Some(accessor) = accessors.named_child(i) else { continue };
+        for accessor in crate::walker::named_kids(accessors) {
             if accessor.kind() != "accessor_declaration" {
                 continue;
             }

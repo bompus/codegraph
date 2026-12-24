@@ -8,8 +8,7 @@ impl<'t> Walker<'t> {
         let mut out = Vec::new();
         let params = named_kids(node).find(|c| c.kind() == "function_value_parameters");
         let Some(params) = params else { return out };
-        for i in 0..params.named_child_count() {
-            let Some(p) = params.named_child(i) else { continue };
+        for p in crate::walker::named_kids(params) {
             if p.kind() != "parameter" {
                 continue;
             }
