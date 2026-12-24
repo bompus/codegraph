@@ -106,15 +106,18 @@ export function blanksExportTypeStar(source: string): boolean {
 }
 
 /** Whether the file may write a variance annotation: most files don't, and skip the scan. */
-const VARIANCE_HINT = /[<,]\s*(?:const\s+)?(?:in|out)\s+[A-Za-z_$]/;
+const VARIANCE_HINT = /[<,](?:\s|\/\*[^*]*\*\/|\/\/[^\n]*\n)*(?:const\s+)?(?:in|out)\s/;
+/** What separates two words: whitespace and comments. */
+const TRIVIA = /(?:\s|\/\*[^*]*\*\/|\/\/[^\n]*\n)+/y;
 /**
  * The head of a declaration whose type parameters may carry variance
  * annotations (a class, an interface or a type alias, and a function, where
  * TypeScript reports them but the code is still code), where a statement
- * starts (a line's first word, or after `;`, `{`, `}` or the end of a block
- * comment), up to the `<` that opens the type parameters.
+ * starts (a line's first word, or after `;`, `{`, `}`, a decorator or the end
+ * of a block comment), up to the `<` that opens the type parameters. A class
+ * or a function may have no name.
  */
-const VARIANCE_HEAD = /(?:^|[;{}]|\*\/)[ \t]*(?:(?:export|default|declare|abstract|async)\s+)*(?:interface|class|type|function\*?)\s+[A-Za-z_$][\w$]*\s*</gm;
+const VARIANCE_HEAD = /(?:^|[;{})]|\*\/)[ \t]*(?:@[\w$.]+[ \t]+)*(?:(?:export|default|declare|abstract|async)\s+)*(?:(?:interface|class|type|function)\s+[A-Za-z_$][\w$]*|class|function\s*(?:\*\s*[\w$]*)?)\s*</gm;
 /** A word of a type parameter: a modifier or its name. */
 const TYPE_PARAMETER_WORD = /[A-Za-z_$][\w$]*/y;
 /** Most characters read for one type parameter list; a real one is far shorter. */
@@ -220,10 +223,10 @@ function varianceWordsOfParameter(source: string, at: number, end: number, blank
     if (!word || (word === 'extends' && words.length > 0)) break;
     words.push([i, i + word.length, word]);
     i += word.length;
-    let next = i;
-    while (next < end && /\s/.test(source[next]!)) next++;
-    if (next === i) break;
-    i = next;
+    TRIVIA.lastIndex = i;
+    const gap = TRIVIA.exec(source)?.[0];
+    if (!gap) break;
+    i += gap.length;
   }
   if (words.length === 0) return at;
   for (const [start, stop, word] of words.slice(0, -1)) {
