@@ -6,6 +6,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { parseSourceTreeSync, TreeNode } from '../extraction/parse-tree';
 import { readDirEntries } from '../directory';
+import { readRegularFileSync } from '../file-limits';
 
 type Value = string | Value[] | { [key: string]: Value | undefined } | undefined;
 type ObjectValue = { [key: string]: Value | undefined };
@@ -318,7 +319,7 @@ export function loadWorkspaceSourceEntries(projectRoot: string, member: string, 
   let scripts: Record<string, unknown>;
   let manifest: Record<string, unknown>;
   try {
-    manifest = JSON.parse(fs.readFileSync(path.join(directory, 'package.json'), 'utf8'));
+    manifest = JSON.parse(readRegularFileSync(path.join(directory, 'package.json'), 'utf8'));
     exports = manifest.exports;
     scripts = (manifest.scripts ?? {}) as Record<string, unknown>;
   }
@@ -338,7 +339,7 @@ export function loadWorkspaceSourceEntries(projectRoot: string, member: string, 
   if (!Object.values(scripts).some(command => typeof command === 'string' &&
       [ `${tool} --config ${configs[0]}`, `${tool} -c ${configs[0]}` ].includes(command.trim()))) return result;
   let bundles: Map<string, string>;
-  try { bundles = bundleEntries(fs.readFileSync(path.join(directory, configs[0]!), 'utf8'), directory); }
+  try { bundles = bundleEntries(readRegularFileSync(path.join(directory, configs[0]!), 'utf8'), directory); }
   catch { return result; }
   const rootExports = typeof exports === 'object' && exports !== null && !Array.isArray(exports) &&
     Object.keys(exports).some(k => k.startsWith('.')) ? exports : { '.': exports };
