@@ -535,8 +535,8 @@ impl KernelResolver {
         if let Some(hit) = self.pascal_routines.get(file_path) {
             return Ok(hit.clone());
         }
-        let header = re!(r"(?i)^(?:class\s+)?(?:procedure|function|constructor|destructor|operator)\s+[A-Za-z_]");
-        let mut found = PascalRoutineLines { headers: (0..lines.len()).filter(|&i| header.is_match(&lines[i])).collect(), ..Default::default() };
+        let headers = self.pascal_header_classes(file_path)?.iter().filter(|h| h.routine).map(|h| h.line as usize - 1).collect();
+        let mut found = PascalRoutineLines { headers, ..Default::default() };
         for n in self.nodes_in_file(file_path)?.iter().filter(|n| n.language == "pascal" && matches!(n.kind.as_str(), "function" | "method")) {
             let start = (n.start_line - 1).max(0) as usize;
             let span = (start, (n.end_line.max(n.start_line) - 1) as usize);
@@ -546,17 +546,6 @@ impl KernelResolver {
                 found.bodies.push(span);
             }
         }
-        // (A nested routine can stand at the margin like the one around it, which goes on after it.)
-        let PascalRoutineLines { headers, nested, .. } = &mut found;
-        nested.sort_unstable();
-        let (mut next, mut past) = (0, 0);
-        headers.retain(|&line| {
-            while nested.get(next).is_some_and(|&(start, _)| start <= line) {
-                past = past.max(nested[next].1 + 1);
-                next += 1;
-            }
-            line >= past
-        });
         let mut lower = String::new();
         for (_, word) in lines.iter().flat_map(|line| pascal_declared_words(line)) {
             lower.clear();

@@ -398,4 +398,45 @@ end.
       expect(reads).toEqual(['OP_ANY']);
     });
   });
+
+  it('reads a nested routine at the margin as one of the routine around it', async () => {
+    const jobs = `unit Jobs;
+
+interface
+
+type
+  TProc = procedure(const S: string) of object;
+  TJob = class
+    procedure Delete(N: Integer);
+    procedure Flush(OnDone: TProc);
+  end;
+  TOther = class
+    OnDone: TProc;
+    procedure Delete(N: Integer);
+  end;
+
+implementation
+
+procedure TJob.Delete(N: Integer); begin end;
+procedure TOther.Delete(N: Integer); begin end;
+
+procedure TJob.Flush(OnDone: TProc);
+procedure Within;
+begin
+  Delete(1);
+  OnDone('the parameter');
+end;
+begin
+  Within;
+  Delete(2);
+  OnDone('the parameter');
+end;
+
+end.
+`;
+    await withIndex({ 'Lib.pas': LIB, 'Jobs.pas': jobs }, (cg) => {
+      expect(callsFrom(cg, 'TJob::Flush::Within')).toEqual(['Jobs.pas:TJob::Delete']);
+      expect(callsFrom(cg, 'TJob::Flush')).toEqual(['Jobs.pas:TJob::Delete', 'Jobs.pas:TJob::Flush::Within']);
+    });
+  });
 });
