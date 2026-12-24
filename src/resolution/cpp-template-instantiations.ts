@@ -31,6 +31,7 @@
  */
 import type { Edge, EdgeKind, Node } from '../types';
 import type { QueryBuilder } from '../db/queries';
+import { isCppFileName } from '../extraction/grammars';
 import type { CppPlace } from '../extraction/kernel/loader';
 import type { MaybeYield } from './cooperative-yield';
 import type { ResolutionContext, UnresolvedRef } from './types';
@@ -70,10 +71,13 @@ const CLASS_KINDS: ReadonlySet<string> = new Set(['class', 'struct', 'union']);
 const FUNCTION_KINDS: ReadonlySet<string> = new Set(['function', 'method']);
 /** What a template argument is written in, and so what a site can sit in. */
 const DECLARATION_KINDS: ReadonlySet<string> = new Set([...CLASS_KINDS, ...FUNCTION_KINDS, 'type_alias', 'variable', 'constant']);
-const CPP_FILE = /\.(?:c|h|cc|cpp|cxx|hpp|hh|hxx|cppm|ipp|inl|tcc)$/i;
 const IDENTIFIER = /^[A-Za-z_]\w*$/;
-/** A class head right before a name (macros and qualifiers between): `struct EXPORT ns::`. */
-const CLASS_HEAD = /\b(?:class|struct|union)\s+(?:[A-Z][A-Z0-9_]*(?:\([^()]*\))?\s+)*(?:[\w:]+::\s*)?$/;
+/** What may stand beside a class keyword: an attribute, `__declspec(…)`, `alignas(…)`, an export macro. */
+const CLASS_SPECIFIER = String.raw`(?:\[\[[^\]]*\]\]\s*|(?:__attribute__|__declspec|alignas)\s*\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)\s*|[A-Z][A-Z0-9_]*(?:\s*\([^()]*\)\s*|\s+))`;
+/** A class head right before a name: `struct EXPORT ns::`. */
+const CLASS_HEAD = new RegExp(String.raw`\b(?:class|struct|union)\b\s*${CLASS_SPECIFIER}*(?:[\w:]+::\s*)?$`);
+/** The template head a class keyword follows: `template <class T> EXPORT `. */
+const HEAD_BEFORE_CLASS = new RegExp(String.raw`\btemplate\s*<[^;{}]*>\s*${CLASS_SPECIFIER}*$`);
 
 /** A template's head, as the declaration it belongs to writes it. */
 interface Template {
@@ -138,7 +142,7 @@ class TemplateInstantiations {
   async read(): Promise<Map<string, ReadonlySet<string>>> {
     const declared = new Map<string, ReadonlySet<string>>();
     for (const file of this.ctx.getAllFiles()) {
-      if (!CPP_FILE.test(file)) continue;
+      if (!isCppFileName(file)) continue;
       if ((++this.scanned & 63) === 0) await this.onYield();
       const text = this.ctx.scanFile ? this.ctx.scanFile(file) : this.ctx.readFile(file);
       if (!text) continue;
@@ -227,7 +231,7 @@ class TemplateInstantiations {
         // `template <class T> struct List<T>::Node {`: its head is `List`'s.
         if (/^(?:class|struct|union)\s[^{;]*>\s*::/.test(text)) out.push(...this.outOfLineTemplates(node, heads));
         else out.push(this.classTemplate(node, own));
-      } else if (node.kind === 'type_alias') out.push({ key: `alias:${node.qualifiedName}`, kind: 'alias', node, parameters: own });
+      } else if (node.kind === 'type_alias') out.push({ key: `alias:${node.qualifiedName}@${node.filePath}`, kind: 'alias', node, parameters: own });
       else if (FUNCTION_KINDS.has(node.kind)) {
         if (around || !scopeOf(node.qualifiedName)) out.push({ key: `own:${node.id}`, kind: 'function', node, parameters: own });
         else out.push(...this.outOfLineTemplates(node, heads));
@@ -379,7 +383,7 @@ class TemplateInstantiations {
         if (found?.qualifiedName !== template.node.qualifiedName || !this.sees(file, template.node)) continue;
         // `template class Name<Foo>;` instantiates; `template <…> class Name<T*> {` specializes.
         const keyword = CLASS_HEAD.exec(before);
-        if (keyword && /^\s*(?:[{;]|:(?!:)|final\b)/.test(text.slice(close + 1, close + 8)) && /\btemplate\s*<[^;{}]*>\s*$/.test(before.slice(0, keyword.index))) specialized = true;
+        if (keyword && /^\s*(?:[{;]|:(?!:)|final\b)/.test(text.slice(close + 1, close + 8)) && HEAD_BEFORE_CLASS.test(before.slice(0, keyword.index))) specialized = true;
         else out.push(argumentsBetween(text, open, close).map((a) => ({ text: a.text, place: { ...place, line: source.lineAt(a.offset) } })));
       }
     }

@@ -21,6 +21,7 @@
  * names like 'error' skipped). All synthesized edges are tagged
  * `provenance:'heuristic'`. See docs/design/callback-edge-synthesis.md.
  */
+import { isCppFileName } from '../extraction/grammars';
 import { withoutLongRuns } from '../file-limits';
 import type { Edge, Language, Node, NodeKind } from '../types';
 import { SynthSkips, SYNTH_SKIPS_VERSION, skipped, recordSkip } from './synth-skips';
@@ -7377,7 +7378,7 @@ export function hasSynthesisPattern(filePath: string, source: string): boolean {
   if (/\.(?:vue|svelte|dfm|fmx|nix|xml)$/.test(filePath)) return true;
   // A Next proxy and the routes its matcher covers are joined by path and config, not by any line of code.
   if (NEXT_PROXY_FILE.test(filePath) || nextRouteForFile(filePath) !== null) return true;
-  if (/\.(?:c|h|cc|cpp|cxx|hpp|hh|hxx|cppm|ipp|inl|tcc|def|inc|tbl)$/i.test(filePath) &&
+  if ((isCppFileName(filePath) || /\.(?:def|inc|tbl)$/i.test(filePath)) &&
     /\b(?:struct|union|typedef|virtual|override)\b|#\s*(?:include|define|if)|=|->|\[|</.test(content)) return true;
   if (/\b(?:class|interface|protocol|trait|impl|extends|implements|expect|actual)\b/.test(content)) return true;
   // Drupal hook wiring lives in .module/.install/.theme/.inc and *_alter / invokeAll sites.
