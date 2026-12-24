@@ -47,8 +47,8 @@ describe('replay comparison', () => {
 
 describe('named definitions', () => {
   it('takes a query\'s code names, not its words, paths or file names', () => {
-    expect(codeNames('who calls getNodeById in src/db/queryBuilder.ts or tool_defs.json? exact timeout match_by_name FTS_LIMIT CodeGraph Node getNodeById'))
-      .toEqual(['getNodeById', 'match_by_name', 'FTS_LIMIT', 'CodeGraph']);
+    expect(codeNames('who calls getNodeById in src/db/queryBuilder.ts or tool_defs.json? exact timeout match_by_name FTS_LIMIT CodeGraph col16 Node v2 getNodeById'))
+      .toEqual(['getNodeById', 'match_by_name', 'FTS_LIMIT', 'CodeGraph', 'col16']);
   });
 
   it('finds them in the index, and in an answer only beside their line and file', async () => {

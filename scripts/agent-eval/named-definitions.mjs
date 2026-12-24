@@ -21,10 +21,10 @@ export function namesFile(query, file) {
   return parts.some((_, i) => holdsPath(query, parts.slice(i).join('/')));
 }
 
-/** The words of a query written as code: `getNodeById`, `match_by_exact_name`, `FTS_LIMIT`, `CodeGraph`; never `timeout`. */
+/** The words of a query written as code: `getNodeById`, `match_by_exact_name`, `FTS_LIMIT`, `CodeGraph`, `col16`; never `timeout`. */
 export function codeNames(query) {
   const words = query.replace(/[\w@.-]*\/[\w@./-]*|\b[\w-]+\.(?:[cm]?[jt]sx?|rs|json|md|sql|toml)\b/g, ' ').match(/[A-Za-z_$][\w$]*/g) ?? [];
-  return [...new Set(words.filter((w) => /[a-z0-9][A-Z]|[A-Za-z0-9]_[A-Za-z0-9]|[A-Z]{2,}[a-z]/.test(w)))];
+  return [...new Set(words.filter((w) => /[a-z0-9][A-Z]|[A-Za-z0-9]_[A-Za-z0-9]|[A-Z]{2,}[a-z]|[A-Za-z]{2}\d/.test(w)))];
 }
 
 /** Each definition of those names as `{ name, file, line }`; one in a test only when there is no other. */

@@ -32,7 +32,7 @@ A change to explore ranking, budgets, rendering or search replays real agent que
 
 Corpora: `replay/codegraph.json` (this repository) and `replay/t3code.json` (21 queries on `bompus/t3code` at `1451e7cb`, about 28,000 files; same build 21 of 21 identical in 27 s; one query about a UI panel named "Changes" currently gets an empty uncommitted-changes answer, kept as a known weak shape).
 
-The ten `own-*` queries of `replay/codegraph.json` were written by hand: one symbol, or two or three. On its 56 queries today's map places 101 of 117 named definitions in 233,598 characters, `source` mode 106 in 1,339,876.
+The ten `own-*` queries of `replay/codegraph.json` were written by hand: one symbol, or two or three. On its 56 queries today's map places 102 of 118 named definitions in 233,598 characters, `source` mode 107 in 1,339,876.
 
 Measured on `replay/codegraph.json` before those ten (46 queries, this repository at `2a4af7c3`; 29 replay the agent's own `maxFiles`): same build 46 of 46 identical in 9 s; a build whose default limit is two files flagged 16 of the 17 queries that use the default, 4 of them for a file the query named; the root `__tests__/` test-path fix (#500) changed 6 answers and flagged none, one of them with the same length and different text.
 
