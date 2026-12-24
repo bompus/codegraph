@@ -237,13 +237,26 @@ impl KernelResolver {
     /// the module's own binding is not this.
     pub(super) fn python_bound_in_function(&mut self, name: &str, r: &ResolveRefIn, target: &KNode) -> Res<bool> {
         let rows = self.bindings(&r.file_path)?;
-        let Some(binding) = rows
+        let Some(innermost) = rows
             .iter()
             .filter(|b| b.name == name && b.scope_start <= r.line && b.scope_end >= r.line && self.python_function_scope(b, &r.file_path))
             .min_by_key(|b| b.scope_end - b.scope_start)
         else {
             return Ok(false);
         };
+        // What that function binds the name to: a definition of it, `target`
+        // or one like it in another branch, else the last binding above the
+        // call. `handler = wrap(handler)` is still what the name meant before.
+        let own: Vec<_> = rows.iter().filter(|b| b.name == name && b.scope_start == innermost.scope_start && b.scope_end == innermost.scope_end).collect();
+        if own.iter().any(|b| b.node_id.as_deref() == Some(target.id.as_str())) {
+            return Ok(false);
+        }
+        let mut above: Vec<_> = own.iter().filter(|b| b.line <= r.line && !self.python_annotation_only(b, r)).collect();
+        above.sort_by_key(|b| b.line);
+        while above.len() > 1 && above.last().is_some_and(|b| b.kind == "local" && self.python_wraps_itself(name, b.line, &r.file_path)) {
+            above.pop();
+        }
+        let binding = above.last().map_or(innermost, |b| **b);
         // `global handler` in the calling function, or in one between it and
         // the binding, makes the name the module's there.
         let Some(source) = self.read_file(&r.file_path) else { return Ok(true) };
@@ -261,8 +274,14 @@ impl KernelResolver {
         Ok(match binding.kind.as_str() {
             "local" | "param" => true,
             "import" => target.file_path == r.file_path,
-            _ => false,
+            _ => binding.node_id.is_some(),
         })
+    }
+
+    /// Whether the statement on `line` gives `name` a call it is an argument of.
+    fn python_wraps_itself(&mut self, name: &str, line: i64, file: &str) -> bool {
+        let wraps = Self::cached_regex(&format!(r"^\s*{0}\s*=\s*[\w.]+\(.*\b{0}\b", regex::escape(name)));
+        self.read_file(file).zip(wraps.ok()).is_some_and(|(f, wraps)| f.line((line - 1).max(0) as usize).is_some_and(|l| wraps.is_match(l)))
     }
 
     /// Whether any function around `r` binds `name`, a function or a class

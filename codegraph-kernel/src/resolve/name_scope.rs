@@ -577,10 +577,10 @@ impl KernelResolver {
                     return Ok(false);
                 }
                 // A name the code around the call binds is that value, never a
-                // module-level namesake, the file's own included (#3037, #3230,
-                // #3231). A fixture is what a test's parameter of its name receives.
-                Ok(n.qualified_name.contains("::")
-                    || self.python_fixture_reachable(n, &r.file_path)
+                // namesake elsewhere, in the file or nested in another function
+                // (#3037, #3230, #3231). A fixture is what a test's parameter of
+                // its name receives.
+                Ok(self.python_fixture_reachable(n, &r.file_path)
                     || !(self.python_expression_binds(&r.reference_name, r) || self.python_bound_in_function(&r.reference_name, r, n)?))
             }
             PythonCallShape::Chained(owner) => {

@@ -779,7 +779,7 @@ impl KernelResolver {
         Ok(captured)
     }
 
-    fn python_annotation_only(&mut self, binding: &KBinding, site: &ResolveRefIn) -> bool {
+    pub(super) fn python_annotation_only(&mut self, binding: &KBinding, site: &ResolveRefIn) -> bool {
         if !matches!(binding.kind.as_str(), "local" | "decl") { return false; }
         let Some(file) = self.read_file(&site.file_path) else { return false };
         let row = (binding.line - 1).max(0) as usize;
