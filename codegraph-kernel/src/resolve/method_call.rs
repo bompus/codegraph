@@ -272,6 +272,9 @@ impl KernelResolver {
         method: &str,
         r: &ResolveRefIn,
     ) -> Res<Option<KCand>> {
+        if self.declared_in_closed_block(binding, root, r) {
+            return Ok(None);
+        }
         let parsed = self.factory_initializer(binding, root, r)?;
         let (awaited, callee_name, owner_name) = (parsed.awaited, parsed.callee.clone(), parsed.owner.clone());
         let Some(callee_name) = callee_name else {
@@ -401,6 +404,23 @@ impl KernelResolver {
         self.match_bound_type_member(&ty, method, &site)
     }
 
+    /// Whether the call is on the binding's own line, after the block that holds
+    /// the binding: `function f() { let a = 0, ob = make() } ob.paint()`.
+    fn declared_in_closed_block(&mut self, binding: &KBinding, root: &str, r: &ResolveRefIn) -> bool {
+        if binding.line != r.line { return false; }
+        let Some(lines) = self.read_file(&r.file_path) else { return false };
+        let Some(line) = lines.get((r.line - 1).max(0) as usize) else { return false };
+        let before = names::js_prefix(line, r.column.max(0) as usize);
+        let Some(at) = super::affix::occurrences(before, root, 0)
+            .filter(|&at| before[at + root.len()..].trim_start().starts_with('='))
+            .last() else { return false };
+        let mut depth = 0i32;
+        super::awaited::blank_string_contents(&before[at..]).bytes().any(|b| {
+            match b { b'{' => depth += 1, b'}' => depth -= 1, _ => {} }
+            depth < 0
+        })
+    }
+
     /// The factory call a binding's initializer ends in — `= f(…)` or
     /// `= new C(…).m(…)`, optionally awaited — parsed once per binding: every
     /// ref through the same binding reads the same declaration.
@@ -415,11 +435,17 @@ impl KernelResolver {
             LazyLock::new(|| Affix::new(r"(?-u:\b)(?:const|let|var)\s+", r"\s*=", false, false, false));
         static DECLARED_INIT: LazyLock<Affix> =
             LazyLock::new(|| Affix::new(r"(?-u:\b)(?:const|let|var)\s+", r"\s*(=[\s\S]+)", false, false, false));
+        // A declarator after the first, on its line or its own: `let n = 0, ob =
+        // make()`. The binding row says the line declares the name.
+        static LATER_DECLARES: LazyLock<Affix> =
+            LazyLock::new(|| Affix::new(r"(?:^|,)\s*", r"\s*=(?:[^=>]|$)", false, false, false));
+        static LATER_INIT: LazyLock<Affix> =
+            LazyLock::new(|| Affix::new(r"(?:^|,)\s*", r"\s*(=[^=>][\s\S]*)", false, false, false));
         let lines = self.read_file(&r.file_path);
-        let declares_value = lines
-            .as_ref()
-            .and_then(|ls| ls.get((binding.line - 1) as usize))
-            .is_some_and(|l| DECLARES.is_match(l, root));
+        let line = lines.as_ref().and_then(|ls| ls.get((binding.line - 1) as usize));
+        let first = line.is_some_and(|l| DECLARES.is_match(l, root));
+        let declares_value = first || line.is_some_and(|l| LATER_DECLARES.is_match(l, root));
+        let declared_init: &'static Affix = if first { &DECLARED_INIT } else { &LATER_INIT };
         let declaration = if declares_value {
             lines.as_ref().map(|ls| {
                 let lo = (binding.line - 1).max(0) as usize;
@@ -433,7 +459,7 @@ impl KernelResolver {
             Some(s) => Some(s),
             None => declaration
                 .as_deref()
-                .and_then(|d| DECLARED_INIT.capture(d, root).map(str::to_string)),
+                .and_then(|d| declared_init.capture(d, root).map(str::to_string)),
         };
         let init = signature.unwrap_or_default();
         let awaited_re = re!(r"^=\s*await(?-u:\b)");
@@ -2675,7 +2701,7 @@ fn ends_initializer(init_s: &str, call_end: i64) -> bool {
         return true;
     }
     let t = tail.trim_start_matches([' ', '\t']);
-    if t.starts_with(';') {
+    if t.starts_with([';', ',', '}', ']']) {
         return true;
     }
     if let Some(rest) = t.strip_prefix("\r\n").or_else(|| t.strip_prefix('\n')) {
