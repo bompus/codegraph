@@ -17,9 +17,9 @@
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
-import { namedDefinitions, shownDefinitions } from './named-definitions.mjs';
+import { namedDefinitions, namesFile, shownDefinitions } from './named-definitions.mjs';
 
 /** How one query's answer moved from base to candidate. `lostNames` are named definitions only the base placed. */
 export function compareRow(base, cand, prompt = '', sameText = base.chars === cand.chars, lostNames = []) {
@@ -27,7 +27,7 @@ export function compareRow(base, cand, prompt = '', sameText = base.chars === ca
   const map = base.compact || cand.compact;
   const files = (row) => (map ? row.mapFiles ?? [] : row.files);
   const lostFiles = files(base).filter((f) => !files(cand).includes(f));
-  const lostNamed = lostFiles.filter((f) => prompt.includes(f));
+  const lostNamed = lostFiles.filter((f) => namesFile(prompt, f));
   const gainedFiles = files(cand).filter((f) => !files(base).includes(f));
   const lostSource = base.sourceAt >= 0 && cand.sourceAt < 0;
   const lostMatch = base.mustMatchAt.filter((at, i) => at >= 0 && (cand.mustMatchAt[i] ?? -1) < 0).length;
@@ -51,7 +51,7 @@ function probe(build, repo, tasks, ids, out, mode) {
   return rows;
 }
 
-function main() {
+async function main() {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
     options: { tasks: { type: 'string' }, base: { type: 'string' }, cand: { type: 'string' }, out: { type: 'string' }, ids: { type: 'string' }, mode: { type: 'string', default: 'source' } },
@@ -71,6 +71,11 @@ function main() {
       return 2;
     }
   }
+  // Where the index is, as the build itself resolves it (CODEGRAPH_DIR, a Windows drive under WSL).
+  const directory = await import(pathToFileURL(join(resolve(values.base), 'dist', 'directory.js')).href);
+  const dbPath = join((directory.default ?? directory).getCodeGraphDir(repo), 'codegraph.db');
+  const definitions = namedDefinitions(dbPath, corpus.tasks.map((t) => t.prompt));
+  const named = new Map(corpus.tasks.map((t, i) => [t.id, definitions[i]]));
   const base = probe(resolve(values.base), repo, values.tasks, values.ids, join(out, 'base'), values.mode);
   const cand = probe(resolve(values.cand), repo, values.tasks, values.ids, join(out, 'cand'), values.mode);
   if (base.size === 0) {
@@ -79,15 +84,13 @@ function main() {
   }
   const prompts = new Map(corpus.tasks.map((t) => [t.id, t.prompt]));
   const answer = (side, id) => readFileSync(join(out, side, `${id}.md`), 'utf8');
-  const ids = [...base.keys()];
-  const named = namedDefinitions(join(repo, '.codegraph', 'codegraph.db'), ids.map((id) => prompts.get(id)));
-  const rows = [...base.values()].map((b, i) => {
+  const rows = [...base.values()].map((b) => {
     const c = cand.get(b.id);
     if (!c) throw new Error(`candidate has no answer for ${b.id}`);
     const [before, after] = ['base', 'cand'].map((side) => answer(side, b.id));
-    const [baseShown, candShown] = [before, after].map((text) => shownDefinitions(text, named[i]));
+    const [baseShown, candShown] = [before, after].map((text) => shownDefinitions(text, named.get(b.id)));
     const lostNames = baseShown.filter((d) => !candShown.includes(d)).map((d) => `${d.name} ${d.file}:${d.line}`);
-    return { ...compareRow(b, c, prompts.get(b.id), before === after, lostNames), named: named[i].length, baseShown: baseShown.length, candShown: candShown.length };
+    return { ...compareRow(b, c, prompts.get(b.id), before === after, lostNames), named: named.get(b.id).length, baseShown: baseShown.length, candShown: candShown.length };
   });
   const changed = rows.filter((r) => r.changed);
   const regressed = rows.filter((r) => r.regressed);
@@ -113,7 +116,7 @@ function main() {
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
-    process.exit(main());
+    process.exit(await main());
   } catch (error) {
     console.error(`[replay-queries] ${error instanceof Error ? error.message : String(error)}`);
     process.exit(1);

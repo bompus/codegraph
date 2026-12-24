@@ -1,5 +1,5 @@
 import { spawnSync, execFileSync } from 'node:child_process';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -8,7 +8,7 @@ import { callDirectory, callsInLine, repoSlug } from '../scripts/agent-eval/harv
 // @ts-expect-error untyped ESM script
 import { compareRow } from '../scripts/agent-eval/replay-queries.mjs';
 // @ts-expect-error untyped ESM script
-import { codeNames, namedDefinitions, shownDefinitions } from '../scripts/agent-eval/named-definitions.mjs';
+import { codeNames, namedDefinitions, namesFile, shownDefinitions } from '../scripts/agent-eval/named-definitions.mjs';
 import CodeGraph from '../src/index';
 
 const row = (files: string[], over: Record<string, unknown> = {}) => ({
@@ -65,6 +65,35 @@ describe('named definitions', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it('takes every definition of a name, but those in tests only when there is no other', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'named-definitions-'));
+    try {
+      mkdirSync(join(dir, '__tests__'));
+      for (let i = 0; i < 6; i++) writeFileSync(join(dir, `f${i}.ts`), 'export function getNode() {}\n');
+      writeFileSync(join(dir, '__tests__', 'a.test.ts'), 'export function getNode() {}\nexport function makeMock() {}\n');
+      (await CodeGraph.init(dir, { index: true })).close();
+      const [all, mock] = namedDefinitions(join(dir, '.codegraph', 'codegraph.db'), ['getNode', 'makeMock']);
+      expect(all.map((d: { file: string }) => d.file)).toEqual(['f0.ts', 'f1.ts', 'f2.ts', 'f3.ts', 'f4.ts', 'f5.ts']);
+      expect(mock).toEqual([{ name: 'makeMock', file: '__tests__/a.test.ts', line: 2 }]);
+      expect(() => namedDefinitions(join(dir, 'missing.db'), ['getNode'])).toThrow(/no index at/);
+      expect(existsSync(join(dir, 'missing.db'))).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('matches a file by whole path segments', () => {
+    const file = 'src/mcp/server-instructions.ts';
+    for (const query of [file, 'server-instructions.ts SERVER_INSTRUCTIONS', 'see mcp/server-instructions.ts:12', `./${file}, please`]) expect(namesFile(query, file), query).toBe(true);
+    for (const query of ['my-server-instructions.ts', 'other/server-instructions.ts', 'server-instructions.tsx', 'server-instructions']) expect(namesFile(query, file), query).toBe(false);
+    expect(namesFile('data.ts', 'a.ts')).toBe(false);
+    const definition = { name: 'open', file: 'src/a.ts', line: 2 };
+    expect(shownDefinitions('- `open` (other/src/a.ts:2)', [definition])).toEqual([]);
+    expect(shownDefinitions('- `open` (src/a.ts:2)', [definition])).toEqual([definition]);
+    const map = (...mapFiles: string[]) => row([], { sourceAt: -1, compact: true, mapFiles });
+    expect(compareRow(map(file), map(), 'server-instructions.ts', false).regressed).toBe(true);
   });
 
   it('flags one the candidate no longer places, and in a map only a lost file the query names', () => {
