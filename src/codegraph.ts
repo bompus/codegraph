@@ -241,7 +241,7 @@ export class CodeGraph {
 
   // File lock for preventing concurrent writes across processes (CLI, MCP, git hooks)
   private fileLock: FileLock;
-  // Only recreate() hands us an acquired lock, for the first indexAll() call.
+  // Only recreate() hands us an acquired lock, for the first write that follows.
   private hasRebuildLock: boolean;
   /** Files whose synthesized edges await a refresh (deferred incremental syncs). */
   private synthesisDirty = new Set<string>();
@@ -565,7 +565,8 @@ export class CodeGraph {
    * (and running migrations against) the poisoned database entirely.
    *
    * Takes the write lock before removing any database file. The returned
-   * instance holds it until its first indexAll() finishes or it is closed.
+   * instance holds it until its first indexAll(), indexFiles() or sync()
+   * finishes, or it is closed.
    */
   static async recreate(projectRoot: string): Promise<CodeGraph> {
     await extraction().initGrammars();
@@ -701,11 +702,10 @@ export class CodeGraph {
   async indexAll(options: IndexOptions = {}): Promise<IndexResult> {
     return this.indexMutex.withLock(async () => {
       try {
-        if (!this.hasRebuildLock) this.fileLock.acquire();
+        this.acquireWriteLock();
       } catch {
         return { success: false, filesIndexed: 0, filesSkipped: 0, filesErrored: 0, nodesCreated: 0, edgesCreated: 0, errors: [{ message: 'Could not acquire file lock - another process may be indexing', severity: 'error' as const }], durationMs: 0 };
       }
-      this.hasRebuildLock = false;
       const startedAt = Date.now();
       // Each full index owns its near-duplicate pass: the post-synthesis hook
       // sets this, and a later index on the same instance must run it again
@@ -1076,6 +1076,12 @@ export class CodeGraph {
     });
   }
 
+  /** Take the write lock for one operation, which releases it; the one recreate() took counts. */
+  private acquireWriteLock(): void {
+    if (!this.hasRebuildLock) this.fileLock.acquire();
+    this.hasRebuildLock = false;
+  }
+
   /**
    * Index specific files
    *
@@ -1084,7 +1090,7 @@ export class CodeGraph {
   async indexFiles(filePaths: string[]): Promise<IndexResult> {
     return this.indexMutex.withLock(async () => {
       try {
-        this.fileLock.acquire();
+        this.acquireWriteLock();
       } catch {
         return { success: false, filesIndexed: 0, filesSkipped: 0, filesErrored: 0, nodesCreated: 0, edgesCreated: 0, errors: [{ message: 'Could not acquire file lock - another process may be indexing', severity: 'error' as const }], durationMs: 0 };
       }
@@ -1238,7 +1244,7 @@ export class CodeGraph {
     }
     return this.indexMutex.withLock(async () => {
       try {
-        this.fileLock.acquire();
+        this.acquireWriteLock();
       } catch (err) {
         throw new (sync().LockUnavailableError)(
           `Sync could not acquire the file lock; retry when the index is available. ${err instanceof Error ? err.message : String(err)}`

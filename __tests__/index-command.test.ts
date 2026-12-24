@@ -141,6 +141,20 @@ describe('codegraph index — full re-index keeps the graph populated (#874)', (
     expect(afterIndex.edges).toBe(afterInit.edges);
   });
 
+  it('fills a recreated index by sync or by named files too, not only by a full index', async () => {
+    runCodegraph(['init'], tempDir);
+    const whole = graphCounts(tempDir);
+    for (const fill of [(cg: CodeGraph) => cg.sync(), (cg: CodeGraph) => cg.indexFiles(['a.ts', 'b.ts'])]) {
+      const cg = await CodeGraph.recreate(tempDir);
+      try {
+        await fill(cg);
+      } finally {
+        cg.close();
+      }
+      expect(graphCounts(tempDir).nodes).toBe(whole.nodes);
+    }
+  });
+
   it('refuses a rebuild without interrupting a running initial index', async () => {
     const builder = CodeGraph.initSync(tempDir);
     const dbPath = getDatabasePath(tempDir);
