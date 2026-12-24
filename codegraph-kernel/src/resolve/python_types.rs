@@ -768,7 +768,10 @@ impl KernelResolver {
                     // pythonMethodOnClass: own member, else a declared base's —
                     // read through the file's imports so a base from outside
                     // the project holds none of its methods.
-                    self.python_strict_members(&class, method, r, &mut HashSet::new())?
+                    let mut walked = HashMap::new();
+                    let members = self.python_strict_members(&class, method, r, &mut walked)?;
+                    read.extend(walked.into_values());
+                    members
                 } else {
                     if let Some(mro) = self.python_mro(&class, 0)? {
                         read.extend(mro.iter().map(|c| c.file_path.clone()));
@@ -1215,9 +1218,11 @@ impl KernelResolver {
     fn python_entered_answer(&mut self, value: &str, is_async: bool, r: &ResolveRefIn, read: &mut HashSet<String>) -> Res<Answer> {
         let Answer::Class(class) = self.python_value_text_answer(value, r, read, 0)? else { return Ok(Answer::Unknown) };
         let enter = if is_async { "__aenter__" } else { "__enter__" };
-        let members = self.python_strict_members(&class, enter, r, &mut HashSet::new())?;
+        // A base without the method says as much as one with it.
+        let mut walked = HashMap::new();
+        let members = self.python_strict_members(&class, enter, r, &mut walked)?;
+        read.extend(walked.into_values());
         for method in &members {
-            read.insert(method.file_path.clone());
             let Some(file) = self.read_file(&method.file_path) else { return Ok(Answer::Unknown) };
             let from = (method.start_line - 1).max(0) as usize;
             let body = file.get(from..(method.end_line.max(0) as usize).min(file.len())).unwrap_or_default();
@@ -1233,15 +1238,16 @@ impl KernelResolver {
     /// `cls` itself, else on a base the class's file declares — resolved
     /// through that file's imports (`python_bases`), never through the
     /// `extends` edges, so a base spelled from a module outside the project
-    /// holds none of its methods.
+    /// holds none of its methods. `walked` is each class read, by id, and its
+    /// file.
     fn python_strict_members(
         &mut self,
         cls: &Arc<KNode>,
         member: &str,
         r: &ResolveRefIn,
-        seen: &mut HashSet<String>,
+        walked: &mut HashMap<String, String>,
     ) -> Res<Vec<Arc<KNode>>> {
-        if seen.len() >= 16 || !seen.insert(cls.id.clone()) {
+        if walked.len() >= 16 || walked.insert(cls.id.clone(), cls.file_path.clone()).is_some() {
             return Ok(Vec::new());
         }
         if self.python_class_assigns(cls, member)? {
@@ -1258,7 +1264,7 @@ impl KernelResolver {
         }
         let mut out: Vec<Arc<KNode>> = Vec::new();
         for base in self.python_bases(cls, r)? {
-            for n in self.python_strict_members(&base, member, r, seen)? {
+            for n in self.python_strict_members(&base, member, r, walked)? {
                 if !out.iter().any(|o| o.id == n.id) {
                     out.push(n);
                 }

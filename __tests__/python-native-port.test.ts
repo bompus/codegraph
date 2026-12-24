@@ -66,6 +66,16 @@ describe('native Python integration contracts',()=>{
     expect(cg!.getNode(result.targetNodeId!)?.qualifiedName).toBe('Pool::get');
     expect(result.typeFrom).toContain('base.py');
   });
+  it('reports every base read to settle a with target or its method, also one that declares neither', async () => {
+    await index({'base.py': 'class Base:\n    pass\n', 'pool.py': 'from base import Base\nclass Pool(Base):\n    def get(self): pass\n', 'use.py': 'from pool import Pool\ndef run():\n    with Pool() as c:\n        c.get()\n'});
+    const result = native!.resolvePythonAttribute(ref('use.py', 'c.get', 4));
+    expect(cg!.getNode(result.targetNodeId!)?.qualifiedName).toBe('Pool::get');
+    expect(result.typeFrom).toContain('base.py');
+    fs.writeFileSync(path.join(dir!, 'base.py'), 'class Conn:\n    def query(self): pass\nclass Base:\n    def __enter__(self):\n        return Conn()\n');
+    await cg!.sync();
+    const run = cg!.getNodesInFile('use.py').find((n) => n.name === 'run')!;
+    expect(cg!.getOutgoingEdges(run.id).filter((e) => e.kind === 'calls').map((e) => cg!.getNode(e.target)?.qualifiedName)).not.toContain('Pool::get');
+  });
   it('distinguishes awaited factory values from coroutine objects', async () => {
     await index({'svc.py': 'class Client:\n    def send(self): pass\nasync def connect() -> Client:\n    return Client()\nclass Service:\n    async def init(self):\n        self.client = await connect()\n        self.pending = connect()\n    def run(self):\n        self.client.send()\n        self.pending.send()\n'});
     const client = native!.resolvePythonAttribute(ref('svc.py', 'self.client.send', 10));
