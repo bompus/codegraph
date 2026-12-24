@@ -96,7 +96,7 @@ Otherwise: just use it. The watcher + banner + connect-sync covers the AI-assist
 codegraph status
 ```
 
-Reports node/edge/file counts, the active SQLite backend, and the journal mode. When an older version built the index, or the project's frameworks changed since, it says so, and in a terminal it offers to rebuild the index right there. In an agent session, the MCP-side `codegraph_status` additionally surfaces the `### Pending sync:` block described above.
+Reports node/edge/file counts, the active SQLite backend, and the journal mode. When an older version built the index, or the project's frameworks changed since, it says so, and in a terminal it offers to rebuild the index right there (no answer in 30 seconds means no). In an agent session, the MCP-side `codegraph_status` additionally surfaces the `### Pending sync:` block described above.
 
 ## What gets indexed
 

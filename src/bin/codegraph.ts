@@ -1648,9 +1648,9 @@ program
 
       // Not offered where `codegraph index` would refuse.
       const canAsk = canAskInTerminal(options) && !rebuildInProgress && !unsafeIndexRootReason(projectPath);
-      const wanted = await offerReindex(reasons, stats.fileCount, { warn, info, gap: () => console.log() }, canAsk ? async (message) => {
+      const wanted = await offerReindex(reasons, stats.fileCount, { warn, info, gap: () => console.log() }, canAsk ? async (message, signal) => {
         const clack = await importESM('@clack/prompts');
-        return (await clack.confirm({ message, initialValue: true })) === true;
+        return (await clack.confirm({ message, initialValue: true, signal })) === true;
       } : null);
       if (wanted) await program.parseAsync(['index', projectPath], { from: 'user' });
     } catch (err) {

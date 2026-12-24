@@ -22,7 +22,7 @@ describe('the offer', () => {
   }
 
   it('asks once for every reason, and prints the hints on a no', async () => {
-    const question = '? Rebuild the index now? Re-reads all 1,234 files.';
+    const question = '? Rebuild the index now? Re-reads all 1,234 files. No answer in 30 seconds means no.';
     expect(await offer(REASONS, true)).toEqual({ said: ['! old engine', '! frameworks changed', question], wanted: true });
     expect(await offer(REASONS, false)).toEqual({ said: ['! old engine', '! frameworks changed', question, 'i run index', 'i run index for them', ''], wanted: false });
   });
@@ -34,9 +34,21 @@ describe('the offer', () => {
 
   it('asks only with a terminal at both ends, never for --json or --strict', () => {
     const terminal = { stdin: true, stdout: true };
-    expect(canAskInTerminal({}, terminal)).toBe(true);
+    expect(canAskInTerminal({}, terminal, { TERM: 'xterm' })).toBe(true);
     for (const [options, io] of [[{ json: true }, terminal], [{ strict: true }, terminal], [{}, { stdin: true }], [{}, { stdout: true }]] as const) {
-      expect(canAskInTerminal(options, io)).toBe(false);
+      expect(canAskInTerminal(options, io, {})).toBe(false);
+    }
+    for (const env of [{ CI: '1' }, { CI: 'true' }, { TERM: 'dumb' }]) expect(canAskInTerminal({}, terminal, env)).toBe(false);
+  });
+
+  it('takes no answer within the limit as a no, and closes the question', async () => {
+    for (const late of [false, true]) {
+      const said: string[] = [];
+      let closed = false;
+      const wanted = await offerReindex(REASONS.slice(0, 1), 1, { warn: (l) => said.push(`! ${l}`), info: (l) => said.push(`i ${l}`), gap: () => said.push('') },
+        // Never answers, or says yes only once its time is up.
+        (_, signal) => new Promise((resolve) => signal.addEventListener('abort', () => { closed = true; if (late) resolve(true); })), 20);
+      expect({ wanted, closed, said }).toEqual({ wanted: false, closed: true, said: ['! old engine', 'i run index', ''] });
     }
   });
 });
