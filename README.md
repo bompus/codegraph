@@ -143,7 +143,7 @@ Named JavaScript and TypeScript object literals own their function members, incl
 
 A COBOL copybook named in an explore query prioritizes its indexed source and lists its COPY and EXEC SQL INCLUDE sites. Missing indexed source is reported explicitly.
 
-`codegraph status` reports files that need re-indexing and files with recorded parse errors. It also names source files left out for being over 1 MB, as `init`, `index` and `sync` do. `status --json` includes `index.filesNeedingReindex`, `index.filesWithParseErrors` and `index.filesOverSizeLimit`; `files --json` includes each file's extraction errors. A transient parser failure preserves the previous graph and retries on the next sync. When a file named by an unresolved import appears later, incremental sync retries that import without selecting unrelated namesakes.
+`codegraph status` reports files that need re-indexing and files with recorded parse errors. When an older version built the index, or the project's frameworks changed since, it says so, and in a terminal it offers to rebuild the index right there (no answer in 30 seconds means no). It also names source files left out for being over 1 MB, as `init`, `index` and `sync` do. `status --json` includes `index.filesNeedingReindex`, `index.filesWithParseErrors` and `index.filesOverSizeLimit`; `files --json` includes each file's extraction errors. A transient parser failure preserves the previous graph and retries on the next sync. When a file named by an unresolved import appears later, incremental sync retries that import without selecting unrelated namesakes.
 
 The MCP launcher can replace a daemon from an older release when its hello confirms coordinated writer handover. `serve --mcp --path <root> --preserve-existing` opts out of replacement on initial connection and reconnect, requires an index at that exact root, and keeps fallback reads without a watcher. Adding `--initialize-index` lets the elected daemon create a missing exact-root index after acquiring writer ownership. Legacy daemons stay running while new sessions serve reads without auto-sync; stop the old MCP sessions and daemon, then reconnect with the current install. A daemon exits when its installation is deleted or its package version changes. Different managed builds of the same release retain the fork's version-identity checks.
 
@@ -1039,6 +1039,25 @@ defaults and win on conflict, so you can also re-point a built-in (e.g.
 language or a malformed file is warned about and skipped — it never breaks
 indexing — and a project with no `codegraph.json` behaves exactly as before.
 Re-index (`codegraph index`) after adding or changing mappings.
+
+### PHP includes from the web root
+
+PHP code often loads files from the folder the web server serves, as in
+`require $_SERVER['DOCUMENT_ROOT'] . '/inc/header.php'`. That folder is set in
+the server's configuration, not in your code, so CodeGraph links these
+includes only once you name it in `codegraph.json`:
+
+```json
+{
+  "webRoot": "public"
+}
+```
+
+The folder is relative to the project root, like `"public"`, `"web"` or
+`"htdocs"`, or `"."` for the root itself. Without the setting these includes
+link to nothing rather than to a guess, which could be a different file of the
+same name. The next sync applies a change to `webRoot`. Includes built from the
+including file's own folder, like `__DIR__ . '/inc/a.php'`, need no setting.
 
 ## Telemetry
 

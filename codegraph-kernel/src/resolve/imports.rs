@@ -1185,6 +1185,17 @@ impl KernelResolver {
         // is loaded exactly as written: PHP adds no extension (#3298). A path
         // that names no indexed file is a dead end, never a name match.
         if is_php_include_path_ref(r) {
+            // `$_SERVER['DOCUMENT_ROOT'] . '/x.php'` goes under the web root,
+            // exactly as written and never outside the project. Without one it
+            // names nothing: a guess at the project root would link
+            // `public/index.php`'s `/config.php` to the root's config.php.
+            if let Some(written) = r.reference_name.strip_prefix(crate::php::imports::DOCUMENT_ROOT) {
+                let Some(root) = self.php_web_root.clone() else { return Ok(None) };
+                let target = pos_relative(&self.root_abs, &pos_resolve(&self.root_abs, format!("{root}{written}").trim_start_matches('/')));
+                if escapes_root(&target) || !self.file_exists(&target) { return Ok(None); }
+                return Ok(self.nodes_in_file(&target)?.iter().find(|n| n.kind == "file")
+                    .map(|n| KCand { node: n.clone(), confidence: 0.9, resolved_by: "import" }));
+            }
             let from_dir = pos_dirname(&pos_join(&self.root_abs, &r.file_path)).to_string();
             let rel = pos_relative(&self.root_abs, &pos_resolve(&from_dir, &r.reference_name));
             let resolved = if self.file_exists(&rel) {
