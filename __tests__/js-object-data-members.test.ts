@@ -1,7 +1,6 @@
 /**
  * A documented data member of a named object literal is a `field` node, found
- * by its name and by its comment (upstream #3408). It is for search alone: the
- * resolver never sees one, so the links are what they were without it.
+ * by its name and by its comment (upstream #3408). It is for search alone.
  */
 import { afterEach, describe, expect, it } from 'vitest';
 import * as fs from 'node:fs';
@@ -22,7 +21,7 @@ describe('documented data members of a named literal', () => {
     for (const [file, text] of Object.entries(files)) fs.writeFileSync(path.join(dir, file), text);
     return cg = await CodeGraph.init(dir, { index: true });
   }
-  const members = (g: CodeGraph, file: string) => g.getNodesInFile(file).filter((n) => n.kind === 'field').sort((a, b) => a.startLine - b.startLine);
+  const members = (g: CodeGraph, file: string) => g.getNodesInFile(file).filter((n) => n.kind === 'field').sort((a, b) => a.startLine - b.startLine || a.startColumn - b.startColumn);
   const names = (g: CodeGraph, file: string) => members(g, file).map((n) => n.qualifiedName);
   const node = (g: CodeGraph, qualified: string) => g.getNodesByQualifiedName(qualified)[0]!;
 
@@ -126,8 +125,7 @@ export function make(shape: Shape) { return new Widget(shape); }
     expect(members(g, 'codes.ts').length + members(g, 'codes.vue').length).toBe(12);
     expect(links(g)).toEqual(without);
     expect(without.some((l) => l.includes('-instantiates-> class ParseError'))).toBe(true);
-    // Nor is one dead code for having no link.
-    const report = buildDeadCodeReport(g, { kinds: ['field'] });
+    const report = buildDeadCodeReport(g, { kinds: ['field'] }); // Nor is one dead code for having no link.
     expect([report.entries, report.excluded.declarations]).toEqual([[], report.candidates]);
   });
 

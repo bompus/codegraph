@@ -124,4 +124,29 @@ describe('a Python call of a name its function declares global', () => {
     expect(callees('inside')).toEqual(['pkg/tools.py:handler']);
     expect(callees('renamed').sort()).toEqual(['m.py:handler', 'pkg/tools.py:handler']);
   });
+
+  it("reads a class body's global statement for the class body alone", async () => {
+    const callees = await calleesIn({
+      'm.py': [
+        'def handler():',
+        '    return 1',
+        '',
+        '',
+        'def outer(make):',
+        '    handler = make()',
+        '',
+        '    class C:',
+        '        global handler',
+        '',
+        '        def method(self):',
+        '            return handler()',
+        '',
+        '    return C',
+        '',
+      ].join('\n'),
+    });
+    expect(callees('outer')).toEqual([]);
+    const method = cg!.getNodesInFile('m.py').find((n) => n.name === 'method')!;
+    expect(cg!.getOutgoingEdges(method.id).filter((e) => e.kind === 'calls')).toEqual([]);
+  });
 });
