@@ -22,6 +22,10 @@ impl KernelResolver {
     // returns `Some` for a proven edge and `None` for a miss.
     // -----------------------------------------------------------------------
 
+    pub(super) fn node_view(&self) -> super::NodeView {
+        (self.class_expr_free.get(), self.mockless.get())
+    }
+
     /// enclosingScopeStartLine — 1-based start line of the tightest
     /// function/method node enclosing `line` in `file_path`.
     pub(super) fn enclosing_scope_start_line(
@@ -30,8 +34,17 @@ impl KernelResolver {
         language: &str,
         line: i64,
     ) -> Res<i64> {
-        let mut start = 1i64;
-        for n in self.nodes_in_file(file_path)?.iter() {
+        // Asked for nearly every call: the answers for a file's lines are found
+        // together, once, rather than its nodes read for each.
+        let key = format!("{}{language}:{file_path}", if self.class_expr_free.get() { "-" } else { "" });
+        if let Some(starts) = self.scope_starts.get(&key) {
+            return Ok(starts.get(line.max(0) as usize).copied().unwrap_or(1));
+        }
+        let nodes = self.nodes_in_file(file_path)?;
+        let last = nodes.iter().map(|n| n.end_line).max().unwrap_or(0).max(0) as usize;
+        let mut starts = vec![1i64; last + 1];
+        // In the order they start, so the last to cover a line starts latest.
+        for n in nodes.iter() {
             if n.kind != "function" && n.kind != "method" {
                 continue;
             }
@@ -50,11 +63,13 @@ impl KernelResolver {
             if language == "kotlin" && super::names::is_anonymous_member(n) {
                 continue;
             }
-            if n.start_line <= line && n.end_line >= line && n.start_line >= start {
-                start = n.start_line;
+            for start in starts.iter_mut().take(n.end_line.max(0) as usize + 1).skip(n.start_line.max(0) as usize) {
+                *start = n.start_line.max(1).max(*start);
             }
         }
-        Ok(start)
+        let found = starts.get(line.max(0) as usize).copied().unwrap_or(1);
+        self.scope_starts.put(key, Rc::new(starts));
+        Ok(found)
     }
 
     /// normalizeInferredTypeName — strip generics + `&`/`*`, take the last
@@ -232,6 +247,34 @@ impl KernelResolver {
         if lines.is_empty() {
             return Ok(None);
         }
+        // On a script's one long line every call reads all of it again.
+        let long_line = is_js_family(&site.language)
+            && lines.get((site.line - 1).max(0) as usize).is_some_and(|l| l.len() > LONG_LINE);
+        if long_line {
+            let key = (receiver.to_string(), site.line, preserve, self.node_view());
+            if let Some(hit) = lines.js_line_types.borrow().get(&key) {
+                return Ok(hit.clone());
+            }
+            let found = self.infer_scanned_receiver_type(receiver, site, preserve, &lines, scan_receiver, component_scoped, php_property, pats)?;
+            lines.js_line_types.borrow_mut().insert(key, found.clone());
+            return Ok(found);
+        }
+        self.infer_scanned_receiver_type(receiver, site, preserve, &lines, scan_receiver, component_scoped, php_property, pats)
+    }
+
+    /// `infer_local_receiver_type` past its cheap outs: the scan of the lines up to the call.
+    #[allow(clippy::too_many_arguments)]
+    fn infer_scanned_receiver_type(
+        &mut self,
+        receiver: &str,
+        site: &ResolveRefIn,
+        preserve: bool,
+        lines: &Rc<SourceFile>,
+        scan_receiver: String,
+        component_scoped: bool,
+        php_property: bool,
+        pats: &'static [ReceiverPattern],
+    ) -> Res<Option<String>> {
         if site.language == "python" {
             if let Some(binding) = self.receiver_binding(receiver, site)? {
                 if binding.line > site.line || binding.kind == "import" {
@@ -246,7 +289,7 @@ impl KernelResolver {
             }
         }
         if site.language == "swift" && self.node_by_id(&site.from_node_id)?.is_some_and(|n| n.kind == "route") {
-            return self.infer_swift_lexical_receiver_type(&scan_receiver, site, preserve, pats, &lines);
+            return self.infer_swift_lexical_receiver_type(&scan_receiver, site, preserve, pats, lines);
         }
         let call_idx = (site.line - 1).clamp(0, lines.len() as i64 - 1) as usize;
         let start_idx = if component_scoped {
@@ -265,7 +308,7 @@ impl KernelResolver {
         // counts only from the calling routine's own header, and a routine
         // nested in another keeps its locals to itself (#2550).
         let pascal_scope = if site.language == "pascal" {
-            Some(self.pascal_receiver_scope(&site.file_path, &lines, call_idx, start_idx)?)
+            Some(self.pascal_receiver_scope(&site.file_path, lines, call_idx, start_idx)?)
         } else {
             None
         };
@@ -325,11 +368,26 @@ impl KernelResolver {
                     }
                 }
             } else {
-                for &i in candidates[..upto].iter().rev() {
+                // A receiver nothing types was looked for line by line again for
+                // each call on it. The run of lines last found to say nothing
+                // of it is stepped over.
+                let keep = !component_scoped && hidden.is_empty() && upto >= 32;
+                let key = (scan_receiver.clone(), preserve);
+                let known = if keep { lines.untyping_lines.borrow().get(&key).copied() } else { None };
+                let mut at = upto;
+                // The nearest line that declares the name in a block closed since: it
+                // may hold for another call, so the run ends there.
+                let mut closed = None;
+                while at > 0 {
+                    if let Some((lo, hi)) = known {
+                        if lo < at && at <= hi { at = lo; continue; }
+                    }
+                    let i = candidates[at - 1];
                     if (i as usize) < start_idx {
                         break;
                     }
                     if hidden.iter().any(|(from, to)| (*from..=*to).contains(&(i64::from(i) + 1))) {
+                        at -= 1;
                         continue;
                     }
                     let line = &lines[i as usize];
@@ -342,12 +400,19 @@ impl KernelResolver {
                     // `x` when its initializer is a call with a known return
                     // annotation; otherwise `x` stays untyped here rather than
                     // taking an outer same-named declaration's type.
-                    if shadow_scan && declares(line, &scan_receiver, js) && block_reaches(&lines, i as usize, call_idx) {
+                    let declared = shadow_scan && declares(line, &scan_receiver, js);
+                    if declared && block_reaches(lines, i as usize, call_idx) {
                         if js {
-                            hit = self.untyped_local_call_type(&lines, i as usize, &scan_receiver, site, preserve)?;
+                            hit = self.untyped_local_call_type(lines, i as usize, &scan_receiver, site, preserve)?;
                         }
                         break;
                     }
+                    if declared { closed.get_or_insert(at); }
+                    at -= 1;
+                }
+                let lo = closed.unwrap_or(at);
+                if keep && lo < upto && known.is_none_or(|(a, b)| upto - lo > b - a) {
+                    lines.untyping_lines.borrow_mut().insert(key, (lo, upto));
                 }
             }
             hit
@@ -363,7 +428,7 @@ impl KernelResolver {
             }
         }
         if php_property {
-            return self.infer_php_assigned_property_type(&scan_receiver, &lines, call_idx);
+            return self.infer_php_assigned_property_type(&scan_receiver, lines, call_idx);
         }
         if site.language == "kotlin" {
             return self.kotlin_local_call_result_type(&scan_receiver, site);

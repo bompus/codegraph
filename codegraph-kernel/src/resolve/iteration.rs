@@ -22,10 +22,6 @@ fn point16(text: &str, byte: usize, point: tree_sitter::Point) -> (usize, usize)
     (point.row, utf16_len(&text[start..byte]))
 }
 
-fn before(a: (usize, usize), b: (usize, usize)) -> bool {
-    a.0 < b.0 || (a.0 == b.0 && a.1 <= b.1)
-}
-
 /// descendantForPosition (tree.ts): descend into the first child, named or
 /// not, whose span contains the point, until none does. A child must end
 /// after the point, so where one token ends and the next begins (`)` then
@@ -35,21 +31,47 @@ fn before(a: (usize, usize), b: (usize, usize)) -> bool {
 /// (`builder.open()`).
 pub(super) fn descendant_for_position<'t>(root: TsNode<'t>, text: &str, at: (usize, usize)) -> TsNode<'t> {
     let mut node = root;
+    let (row, column) = at;
+    // The point in bytes, as the tree has it, once a node on its row tells where
+    // the row starts. (Measuring each child's column from its line's start took
+    // a script's one long line again for every child.)
+    let mut point = None;
+    let mut find = |n: TsNode| -> tree_sitter::Point {
+        *point.get_or_insert_with(|| {
+            let start = if n.start_position().row == row { n.start_byte() - n.start_position().column } else { n.end_byte() - n.end_position().column };
+            let line = &text[start..];
+            let units = js_unit_to_byte(line, column);
+            let end = memchr::memchr(b'\n', &line.as_bytes()[..units]);
+            // Past the line's end: still after everything on it.
+            tree_sitter::Point::new(row, end.map_or(units, |end| end + 1))
+        })
+    };
     'down: loop {
         let mut cursor = node.walk();
+        // Among a line's thousands of children, straight to the one at the point.
+        if node.start_position().row == row || node.end_position().row == row {
+            let point = find(node);
+            if cursor.goto_first_child_for_point(point).is_some() {
+                let c = cursor.node();
+                if c.start_position() <= point && c.end_position() > point {
+                    if c.kind() == "simple_identifier" && node.kind() != "infix_expression" { return c; }
+                    node = c;
+                    continue 'down;
+                }
+                cursor = node.walk();
+            }
+        }
         // From the first child that reaches the row: a file can have as many
         // functions as it has references to look up. The search finds none
         // where a hidden node reaches the row by the line break it ends in.
-        let row = tree_sitter::Point::new(at.0, 0);
-        let mut more = cursor.goto_first_child_for_point(row).is_some() || cursor.goto_first_child();
+        let mut more = cursor.goto_first_child_for_point(tree_sitter::Point::new(row, 0)).is_some() || cursor.goto_first_child();
         while more {
             let c = cursor.node();
-            if c.start_position().row > at.0 {
+            let (start, end) = (c.start_position(), c.end_position());
+            if start.row > row {
                 break;
             }
-            let start = point16(text, c.start_byte(), c.start_position());
-            let end = point16(text, c.end_byte(), c.end_position());
-            if before(start, at) && !before(end, at) {
+            if (start.row < row || start <= find(c)) && (end.row > row || (end.row == row && end > find(c))) {
                 if c.kind() == "simple_identifier" && node.kind() != "infix_expression" { return c; }
                 node = c;
                 continue 'down;
@@ -814,6 +836,10 @@ mod tests {
 #[cfg(test)]
 mod position_tests {
     use super::*;
+
+    fn before(a: (usize, usize), b: (usize, usize)) -> bool {
+        a.0 < b.0 || (a.0 == b.0 && a.1 <= b.1)
+    }
 
     #[test]
     fn a_position_is_in_the_deepest_node_around_it() {
