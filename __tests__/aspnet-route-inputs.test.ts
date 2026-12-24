@@ -37,6 +37,16 @@ describe('the attributes of an action', () => {
   });
 });
 
+describe('a file that starts with a byte order mark', () => {
+  it.each([
+    ['an attribute', '\uFEFF[Route("api/[controller]")]'],
+    ['a directive', '\uFEFF#region Api\n[Route("api/[controller]")]'],
+  ])('has the routes of the same file without it, before %s', (_what, head) => {
+    const { nodes } = aspnetResolver.extract!('OrdersController.cs', `${head}\npublic class OrdersController : ControllerBase\n{\n[HttpGet] public IActionResult Get() => Ok();\n}\n`);
+    expect(nodes.map((n) => n.name)).toEqual(['GET /api/Orders']);
+  });
+});
+
 describe('a controller whose base class is in another file', () => {
   let root = '';
   let cg: CodeGraph | undefined;
@@ -149,5 +159,26 @@ describe('a controller whose base class is in another file', () => {
       'CController.cs': 'public class CController : ApiBase { [HttpGet] public IActionResult Get() => Ok(); }\n',
     });
     expect(names()).toEqual(['GET /OwnArea/C']);
+  });
+
+  it('fills its own template with an area a base declares', async () => {
+    await index({
+      'Base.cs': '[Area("Admin")]\n[Route("unused")]\npublic class ApiBase : ControllerBase { }\n',
+      'Users.cs': '[Route("[area]/[controller]")]\npublic class UsersController : ApiBase { [HttpGet("{id}")] public IActionResult Get() => Ok(); }\n',
+      'Items.cs': '[Route("items")]\npublic class ItemsController : ApiBase { [HttpGet] public IActionResult Get() => Ok(); [HttpGet("/[area]/all")] public IActionResult All() => Ok(); }\n',
+    });
+    expect(names()).toEqual(['GET /Admin/Users/{id}', 'GET /Admin/all', 'GET /items']);
+  });
+
+  it('takes nothing from above an area or a template that is a constant', async () => {
+    await index({
+      'Top.cs': '[Area("Shop")]\n[Route("top/[controller]")]\npublic class TopBase : ControllerBase { }\n',
+      'Mid.cs': '[Route(ApiRoutes.V2)]\npublic class MidBase : TopBase { }\n',
+      'Items.cs': 'public class ItemsController : MidBase { [HttpGet("all")] public IActionResult Get() => Ok(); }\n',
+      'MidArea.cs': '[Area(Areas.Mid)]\npublic class AreaBase : TopBase { }\n',
+      'Carts.cs': '[Route("[area]/carts")]\npublic class CartsController : AreaBase { [HttpGet] public IActionResult Get() => Ok(); }\n',
+      'Users.cs': '[Area(Areas.Admin)]\n[Route("[area]/users")]\npublic class UsersController : LocalBase { [HttpGet] public IActionResult Get() => Ok(); }\n[Area("Local")]\npublic class LocalBase : TopBase { }\n',
+    });
+    expect(names()).toEqual(['GET /[area]/carts', 'GET /[area]/users', 'GET /all']);
   });
 });

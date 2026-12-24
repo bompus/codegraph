@@ -8,7 +8,7 @@ import { Node } from '../../types';
 import { FrameworkResolver, UnresolvedRef, ResolvedRef, ResolutionContext } from '../types';
 import { blankStringContents, stripCommentsForRegex } from '../strip-comments';
 import { pickByNameAndKind } from './name-heuristic';
-import { type AspnetInherit, aspnetAttributeRoutes, aspnetDeclaredTemplates, aspnetRoutePath } from './aspnet-routes';
+import { type AspnetDeclared, type AspnetInherit, aspnetAttributeRoutes, aspnetDeclaredTemplates, aspnetRoutePath } from './aspnet-routes';
 
 export const aspnetResolver: FrameworkResolver = {
   name: 'aspnet',
@@ -349,15 +349,15 @@ function inheritedControllerRoutes(context: ResolutionContext): Node[] {
     }
     const base = bases.get(made.base) ?? inheritedBase(made.base, declarations);
     bases.set(made.base, base);
-    const name = `${made.method} ${aspnetRoutePath(base.template, made.template, made.controller, made.action, made.area ?? base.area)}`;
+    const name = `${made.method} ${aspnetRoutePath(made.prefix ?? base.template ?? null, made.template, made.controller, made.action, (made.area === null ? base.area : made.area) ?? null)}`;
     if (name !== route.name) updates.push({ ...route, name });
   }
   return updates;
 }
 
 interface InheritedBase {
-  template: string | null;
-  area: string | null;
+  template: AspnetDeclared;
+  area: AspnetDeclared;
 }
 
 interface InheritedDeclaration extends InheritedBase {
@@ -378,8 +378,8 @@ function inheritedBase(name: string, declarations: (name: string) => InheritedDe
   const ahead = [...declarations(name)];
   for (let i = 0; i < ahead.length && (found.template === null || found.area === null); i++) {
     const { template, area, next } = ahead[i]!;
-    found.template ??= template;
-    found.area ??= area;
+    if (found.template === null) found.template = template;
+    if (found.area === null) found.area = area;
     if (next === null || seen.has(next)) continue;
     seen.add(next);
     ahead.push(...declarations(next));
@@ -396,7 +396,7 @@ function inheritedDeclarations(context: ResolutionContext): (name: string) => In
       declared = context.getNodesByName(name).flatMap((decl) => {
         const content = decl.language === 'csharp' && decl.kind === 'class' ? context.readFile(decl.filePath) : null;
         const passed = content ? aspnetDeclaredTemplates(stripCommentsForRegex(content, 'csharp'), name) : null;
-        return passed ? [{ template: passed.templates[0] ?? null, area: passed.area, next: passed.next }] : [];
+        return passed ? [passed] : [];
       });
       read.set(name, declared);
     }
