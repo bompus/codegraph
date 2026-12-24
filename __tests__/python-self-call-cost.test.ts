@@ -59,4 +59,25 @@ describe('Python call cost', () => {
     expect([...new Set(callers('clients.py'))].sort()).toEqual(['many', 'one']);
     expect(callers('other.py')).toEqual([]);
   }, 120_000);
+
+  it('reads the local a call is made on once for all the locals its results are bound to', async () => {
+    const timed = async (rows: number) => {
+      root = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-python-result-cost-'));
+      fs.writeFileSync(path.join(root, 'db.py'), 'class Row:\n    def get(self): pass\nclass Session:\n    def fetch(self) -> Row:\n        return Row()\ndef connect() -> Session:\n    return Session()\n');
+      const lines = Array.from({ length: rows }, (_, i) => `    r${i} = s.fetch()\n    r${i}.get()`);
+      fs.writeFileSync(path.join(root, 'use.py'), `import db\n\ndef run():\n    s = db.connect()\n${lines.join('\n')}\n`);
+      const started = performance.now();
+      cg = await CodeGraph.init(root, { index: true });
+      const took = performance.now() - started;
+      const get = cg.getNodesByKind('method').find((n) => n.name === 'get')!;
+      expect(cg.getIncomingEdges(get.id).filter((e) => e.kind === 'calls')).toHaveLength(rows);
+      cg.close();
+      cg = undefined;
+      fs.rmSync(root, { recursive: true, force: true });
+      return took;
+    };
+    await timed(10);
+    const once = await timed(2000);
+    expect(await timed(4000)).toBeLessThan(once * 3 + 500);
+  }, 120_000);
 });

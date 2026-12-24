@@ -230,4 +230,34 @@ describe("a local bound from another local's method call (#3240)", () => {
     expect(methodCallees('via_param_method')).toEqual(['Stager::add', 'Store::stage']);
     expect(methodCallees('pushes')).toEqual(['Stager::push', 'Store::stage']);
   });
+
+  it('reads the call inside parentheses, after an await too, and a binding that shares its line', async () => {
+    await index({
+      'm.py': [
+        STORE,
+        'def in_parens():',
+        '    store = Store()',
+        '    s = (store.stage())',
+        '    s.add([1])',
+        '',
+        'def over_lines(store: Store):',
+        '    s = (',
+        '        store.stage()',
+        '    )',
+        '    s.add([1])',
+        '',
+        'async def connect() -> Stager:',
+        '    return Stager()',
+        '',
+        'async def awaited():',
+        '    s = await (connect())',
+        '    s.add([1])',
+        '',
+        'def one_line():',
+        '    store = Store(); s = store.stage()',
+        '    s.add([1])',
+      ].join('\n'),
+    });
+    for (const fn of ['in_parens', 'over_lines', 'awaited', 'one_line']) expect(methodCallees(fn), fn).toContain('Stager::add');
+  });
 });

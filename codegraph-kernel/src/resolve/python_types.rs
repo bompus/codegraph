@@ -31,7 +31,7 @@ pub(super) struct PythonTypesMemo {
     /// By file, `def` line and name: what the def binds the name to, what
     /// that says of its type, and whether branches bind it several times.
     pub(super) scopes: HashMap<ScopeName, Rc<ScopeState>>,
-    locals: HashMap<ScopeName, Rc<LocalFacts>>,
+    locals: HashMap<(ScopeName, bool), Rc<LocalFacts>>,
     conditional: HashMap<ScopeName, bool>,
     /// By file and `def` line: `python_scope_end`.
     ends: HashMap<(String, usize), usize>,
@@ -1021,11 +1021,10 @@ impl KernelResolver {
         let Some(d) = scope else {
             return Ok(None);
         };
-        let key = (r.file_path.clone(), d, name.to_string());
-        // (Read for another local's method call, a method call says nothing: not kept.)
-        let facts = match self.py_globals.types.locals.get(&key).filter(|_| !self.python_via_local) {
+        // (Read for another local's method call, a method call says nothing: kept apart.)
+        let key = ((r.file_path.clone(), d, name.to_string()), self.python_via_local);
+        let facts = match self.py_globals.types.locals.get(&key) {
             Some(hit) => hit.clone(),
-            None if self.python_via_local => Rc::new(self.python_local_facts(name, d, r)?),
             None => {
                 let facts = Rc::new(self.python_local_facts(name, d, r)?);
                 keep(&mut self.py_globals.types.locals, key, facts)
@@ -1248,10 +1247,7 @@ impl KernelResolver {
     /// what the method returns on that class. None for any other value, and for
     /// `head`'s own binding of this kind, so a chain stops after one link.
     fn python_local_method_answer(&mut self, name: &str, value: &str, line: usize, r: &ResolveRefIn, read: &mut HashSet<String>) -> Res<Option<Answer>> {
-        let (call, awaited) = match value.strip_prefix("await").filter(|v| v.starts_with(char::is_whitespace)) {
-            Some(rest) => (rest.trim(), true),
-            None => (value, false),
-        };
+        let (call, awaited) = python_awaited(value);
         let Some(shape) = python_expr_shape(call) else { return Ok(None) };
         let Some(m) = re!(r"^([A-Za-z_]\w*)\.([A-Za-z_]\w*) ?\(\)$").captures(&shape) else { return Ok(None) };
         let (head, method) = (m[1].to_string(), m[2].to_string());
@@ -1261,6 +1257,9 @@ impl KernelResolver {
         let mut site = r.clone();
         site.line = line as i64 + 1;
         site.reference_name = format!("{head}.{method}");
+        // Where that call is written, past what else its line binds.
+        let text = self.read_file(&r.file_path).and_then(|file| file.get(line).cloned()).unwrap_or_default();
+        site.column = text[..text.find(&site.reference_name).unwrap_or(text.len())].encode_utf16().count() as i64;
         if !self.python_binds_locally(&head, &r.file_path, site.line, false)? {
             return Ok(None);
         }
@@ -1366,14 +1365,7 @@ impl KernelResolver {
             let y = self.python_value_text_answer(&b, site, read, depth + 1)?;
             return Ok(agree(vec![x, y]));
         }
-        let mut awaited = false;
-        let mut v = python_unwrapped(raw);
-        if let Some(rest) = v.strip_prefix("await") {
-            if rest.starts_with(char::is_whitespace) {
-                v = rest.trim();
-                awaited = true;
-            }
-        }
+        let (v, awaited) = python_awaited(raw);
         let Some(shape) = python_expr_shape(v) else {
             return Ok(Answer::Unknown);
         };
@@ -1416,6 +1408,15 @@ fn python_unwrapped(raw: &str) -> &str {
         value = inner;
     }
     value
+}
+
+/// What a value awaits, without the parentheses around either, and whether it does.
+fn python_awaited(raw: &str) -> (&str, bool) {
+    let value = python_unwrapped(raw);
+    match value.strip_prefix("await").filter(|rest| rest.starts_with(|c: char| c == '(' || c.is_whitespace())) {
+        Some(rest) => (python_unwrapped(rest), true),
+        None => (value, false),
+    }
 }
 
 /// The last line inside the `def`/`class` at line `d`, nested bodies
@@ -1522,13 +1523,7 @@ fn python_value_callees(value: &str) -> Vec<String> {
     if let Some((a, b)) = python_conditional_arms(value.trim()) {
         return [a, b].into_iter().flat_map(|arm| python_value_callees(&arm)).collect();
     }
-    let mut v = value.trim();
-    if let Some(rest) = v.strip_prefix("await") {
-        if rest.starts_with(char::is_whitespace) {
-            v = rest.trim();
-        }
-    }
-    python_expr_shape(v)
+    python_expr_shape(python_awaited(value).0)
         .and_then(|shape| re!(r"^([A-Za-z_][\w.]*) ?\(\)$").captures(&shape).map(|c| c[1].to_string()))
         .into_iter()
         .collect()
