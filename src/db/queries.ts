@@ -2103,7 +2103,7 @@ export class QueryBuilder {
       : this.searchAllByFilters({ kinds, languages, limit: limit * 5, offset }, hard);
 
     // If no FTS results, try LIKE-based substring search
-    if (results.length === 0 && text.length >= 2) {
+    if (results.length === 0 && text.length >= 2 && !options.indexedTextOnly) {
       results = this.searchNodesLike(text, { kinds, languages, limit, offset }, hard);
     }
 
@@ -2111,7 +2111,7 @@ export class QueryBuilder {
     // a tight Levenshtein distance. Only fires when both FTS and LIKE
     // returned nothing AND there's a text portion long enough to be
     // worth fuzzing (1-char queries would match too much).
-    if (results.length === 0 && text.length >= 3) {
+    if (results.length === 0 && text.length >= 3 && !options.indexedTextOnly) {
       results = this.searchNodesFuzzy(text, { kinds, languages, limit }, hard);
     }
 
