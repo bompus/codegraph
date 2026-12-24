@@ -2,7 +2,7 @@
  * `codegraph_explore` and `codegraph_node` answer for a member of an object
  * literal that has no node, from the list its owner keeps (upstream #3408).
  */
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -20,6 +20,8 @@ ${Array.from({ length: 2000 }, (_, i) => `  padding${i}: ${i},`).join('\n')}
 };
 `,
   '__tests__/session.test.ts': `export const MOCK = { mockOnlyKey: 1, text: '${'x'.repeat(100)}' };\n`,
+  '__tests__/a.test.ts': Array.from({ length: 30 }, (_, i) => `export const T${i} = { sharedKey: 1, text: '${'x'.repeat(100)}' };\n`).join(''),
+  'many.ts': Array.from({ length: 25 }, (_, i) => `export const M${i} = { sharedKey: 1, text: '${'x'.repeat(100)}' };\n`).join(''),
   'session.ts': `import { SETTINGS } from './settings';
 export function resetIdleTimer(now: number) { return now + SETTINGS.sessionIdleMinutes; }
 `,
@@ -59,6 +61,29 @@ describe('a member of an object literal with no node', () => {
       expect(source, query).toMatch(query === 'grace' ? /\n2004\t {4}invoiceGraceDays: 14,/ : /\n2002\t {2}sessionIdleMinutes: 30,/);
       expect(source.match(/^\d+\t/gm)!.length, query).toBeLessThan(60);
     }
+  });
+
+  it('is found with its owner too', async () => {
+    const source = await call('codegraph_explore', { query: 'SETTINGS.billing.invoiceGraceDays', mode: 'source' });
+    expect(source).toMatch(/\n2004\t {4}invoiceGraceDays: 14,/);
+    expect(source).not.toContain('Not in the index');
+    expect(await call('codegraph_explore', { query: 'SETTINGS.sessionIdleMinutes resetIdleTimer', mode: 'map' })).toMatch(/`sessionIdleMinutes` \(field\) :2002/);
+  });
+
+  it('is looked for once a name, and for a question\'s names, not a pasted log\'s', async () => {
+    const asked = vi.spyOn(cg, 'getMembersNamed');
+    await call('codegraph_explore', { query: 'invoiceGraceDays resetIdleTimer', mode: 'map' });
+    expect(asked.mock.calls.filter(([name]) => name === 'invoiceGraceDays')).toHaveLength(1);
+    asked.mockClear();
+    await call('codegraph_explore', { query: Array.from({ length: 300 }, (_, i) => `unknownName${i}`).join(' '), mode: 'map' });
+    expect(asked.mock.calls.length).toBeLessThanOrEqual(16);
+    asked.mockRestore();
+  });
+
+  it('is given in every object that has it, past those in tests', async () => {
+    const text = await call('codegraph_node', { symbol: 'sharedKey' });
+    expect(text).toContain('25 definitions');
+    expect(await call('codegraph_node', { symbol: 'sharedKey', file: 'many.ts', line: 25 })).toContain('many.ts:25');
   });
 
   it('is codegraph_node\'s answer, by its name or with its owner', async () => {

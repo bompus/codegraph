@@ -490,10 +490,23 @@ export const EXPLORE_MODES: readonly ExploreMode[] = ['map', 'snippets', 'source
  * codegraph_node or mode: "source" only when it needs them.
  */
 export const DEFAULT_EXPLORE_MODE: ExploreMode = 'map';
+/** Names one explore looks up among the members of object literals: a question's, not a pasted log's. Each reads every list. */
+const EXPLORE_MEMBER_NAMES = 16;
+
+/** Looks a name up among those members for one explore, each name once. */
+type MemberLookup = (name: string) => Node[];
+function memberLookup(cg: CodeGraph): MemberLookup {
+  const known = new Map<string, Node[]>();
+  return (name) => {
+    if (!known.has(name) && known.size < EXPLORE_MEMBER_NAMES) known.set(name, cg.getMembersNamed(name));
+    return known.get(name) ?? [];
+  };
+}
+
 /** The nodes of a name, or the object-literal members listed under it when it has none. */
-function nodesOrMembersNamed(cg: CodeGraph, name: string): Node[] {
+function nodesOrMembersNamed(cg: CodeGraph, membersNamed: MemberLookup, name: string): Node[] {
   const nodes = cg.getNodesByName(name);
-  return nodes.length > 0 ? nodes : cg.getMembersNamed(name);
+  return nodes.length > 0 ? nodes : membersNamed(name);
 }
 
 const EXPLORE_MAP_MAX_CHARS = 4000;
@@ -5471,8 +5484,8 @@ export class ToolHandler {
    * kind of query or a file changed since it was indexed: the general map then
    * answers, with its handling of changed files.
    */
-  private oneNameMap(cg: CodeGraph, query: string, nodeServed: boolean): ToolResult | null {
-    const symbol = onlyNamed(query, (name) => nodesOrMembersNamed(cg, name), goPackageReaderFor(cg));
+  private oneNameMap(cg: CodeGraph, membersNamed: MemberLookup, query: string, nodeServed: boolean): ToolResult | null {
+    const symbol = onlyNamed(query, (name) => nodesOrMembersNamed(cg, membersNamed, name), goPackageReaderFor(cg));
     if (!symbol) return null;
     const isTest = this.testCodeReading(cg);
     const heading = `**Exploration: ${query.replace(/\s+/g, ' ').trim().slice(0, 160)}**\n\n`;
@@ -5522,6 +5535,7 @@ export class ToolHandler {
     ) ?? this.servedExploreMode();
     const allow = this.toolAllowlist();
     const nodeServed = allow ? allow.has('node') : defaultSurfaceFor(advertised).has('node');
+    const membersNamed = memberLookup(cg);
 
     // Resolve adaptive output budget from project size. Falls back to the
     // largest-tier defaults if stats aren't available, which preserves
@@ -5617,7 +5631,7 @@ export class ToolHandler {
       }
     }
     if (mode === 'map' && !changes && pinnedFiles.length === 0 && matchQuery === query && namedCopybooks.length === 0) {
-      const answer = this.oneNameMap(cg, query, nodeServed);
+      const answer = this.oneNameMap(cg, membersNamed, query, nodeServed);
       if (answer) return answer;
     }
     // A same-named file the span did not pin is named in the summary line, so
@@ -6114,7 +6128,7 @@ export class ToolHandler {
         }
         // A name only an object literal's member has, written as a name (`mobile` is a
         // word): asked for as surely as a function.
-        const members = raw.length === 0 && isIdentifierShapedToken(t) ? cg.getMembersNamed(t) : [];
+        const members = raw.length === 0 && isIdentifierShapedToken(t) ? membersNamed(t) : [];
         for (const member of members) {
           subgraph.nodes.set(member.id, member);
           for (const ids of [namedSeedIds, tierSeedIds, preciseValueSeedIds]) ids.add(member.id);
@@ -9963,7 +9977,7 @@ export class ToolHandler {
         if (rows.length > 0) tables.set(fp, rows);
       }
       finalText = injectCompactSymbolTables(finalText, tables);
-      const named = mode === 'map' ? namedSymbols(matchQuery, (name) => nodesOrMembersNamed(cg, name), goPackageReaderFor(cg)) : [];
+      const named = mode === 'map' ? namedSymbols(matchQuery, (name) => nodesOrMembersNamed(cg, membersNamed, name), goPackageReaderFor(cg)) : [];
       const compact = (text: string) => compactExploreText(text, mode, nodeServed, named);
       // (A file that changed since it was indexed has other lines at the indexed
       // places: the full map handles it.)
@@ -10953,7 +10967,7 @@ export class ToolHandler {
     // exact-name index's — shared with explore's resolution. No match is no
     // match: a qualified lookup must not fall back to a fuzzy file hit (#173).
     const exactMatches = qualifiedSymbolMatches(cg, symbol, goPackageReaderFor(cg));
-    if (exactMatches.length === 0) return cg.getMembersNamed(lastQualifierPart(symbol)).filter((n) => matchesSymbol(n, symbol));
+    if (exactMatches.length === 0) return cg.getMembersNamed(symbol);
 
     // Down-rank generated files (.pb.go, .pulsar.go, _grpc.pb.go, and anything
     // whose header declares it generated) so a flow query prefers the keeper
