@@ -64,9 +64,12 @@ impl<'t> Rewrite<'t> {
         true
     }
 
+    /// The group's last byte is no bracket when the file breaks off inside it.
     fn brackets(&mut self, group: Node<'t>, open: u8, close: u8) {
         self.copy[group.start_byte()] = open;
-        self.copy[group.end_byte() - 1] = close;
+        if let Some(last @ (b')' | b']' | b'}')) = self.copy.get_mut(group.end_byte() - 1) {
+            *last = close;
+        }
     }
 
     /// `json`: the tokens are JSON values, so an object is spelled as an array.
@@ -88,9 +91,19 @@ impl<'t> Rewrite<'t> {
         }
     }
 
-    /// Blanks the pattern, which runs from the first comma to an `if` guard.
+    /// Blanks the pattern, which runs from the first comma outside a turbofish to an `if` guard.
     fn matches_args(&mut self, list: &[Node<'t>]) -> bool {
-        let comma = list.iter().position(|t| t.kind() == ",").unwrap_or(list.len() - 1);
+        let mut angles = 0;
+        let comma = (1..list.len()).find(|&i| {
+            angles += match list[i].kind() {
+                "<" if angles > 0 || list[i - 1].kind() == "::" => 1,
+                ">" if angles > 0 => -1,
+                ">>" if angles > 0 => -2,
+                _ => 0,
+            };
+            angles <= 0 && list[i].kind() == ","
+        });
+        let comma = comma.unwrap_or(list.len() - 1);
         let guard = (comma..list.len()).find(|&i| self.text(list[i]) == "if").unwrap_or(list.len() - 1);
         self.variant_paths(&list[comma..guard]);
         let end = if self.text(list[guard]) == "if" { list[guard].end_byte() } else { list[guard].start_byte() };
