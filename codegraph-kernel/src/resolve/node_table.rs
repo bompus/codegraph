@@ -151,6 +151,15 @@ pub(super) struct NodeTable {
     pub(super) empty: NodeList,
 }
 
+/// The languages whose `field` nodes are an object literal's data members
+/// (src/resolution/object-members.ts, #3408). Code reaches one through its
+/// owner, never bare, so no lookup by name, file or kind returns one.
+const OBJECT_DATA_MEMBER_LANGUAGES: [&str; 8] = ["typescript", "tsx", "javascript", "jsx", "arkts", "vue", "svelte", "astro"];
+
+fn is_object_data_member(n: &KNode) -> bool {
+    n.kind == "field" && OBJECT_DATA_MEMBER_LANGUAGES.contains(&n.language.as_str())
+}
+
 pub(super) fn push_group(map: &mut HashMap<String, Vec<Arc<KNode>>>, key: &str, n: &Arc<KNode>) {
     match map.get_mut(key) {
         Some(list) => list.push(n.clone()),
@@ -192,6 +201,10 @@ impl NodeTable {
         let mut by_id: HashMap<String, Arc<KNode>> = HashMap::with_capacity(count);
         for row in rows {
             let n = Arc::new(row?);
+            if is_object_data_member(&n) {
+                by_id.insert(n.id.clone(), n);
+                continue;
+            }
             push_group(&mut by_name, &n.name, &n);
             push_group(&mut by_qname, &n.qualified_name, &n);
             push_group(&mut by_file, &n.file_path, &n);
@@ -298,7 +311,8 @@ impl NodeTable {
         ];
         let mut mismatches = 0usize;
         for (label, map, sql) in checks {
-            let mut stmt = conn.prepare(sql)?;
+            let object_members = format!("id NOT IN (SELECT id FROM nodes WHERE kind = 'field' AND language IN ('{}')) AND", OBJECT_DATA_MEMBER_LANGUAGES.join("', '"));
+            let mut stmt = conn.prepare(&sql.replacen("WHERE", &format!("WHERE {object_members}"), 1))?;
             for (key, list) in map {
                 let rows = stmt.query_map([key], |r| r.get::<_, String>(0))?;
                 let mut expected = Vec::with_capacity(list.len());
@@ -400,7 +414,7 @@ impl QueryLookups {
         let mut stmt = conn.prepare(&format!("SELECT {NODE_COLS} FROM nodes {sql}"))?;
         let rows: Vec<KNode> = stmt.query_map([&arg], KNode::from_row)?.collect::<rusqlite::Result<_>>()?;
         drop(stmt);
-        let list: NodeList = Arc::new(rows.into_iter().map(|n| self.canonical(n)).collect());
+        let list: NodeList = Arc::new(rows.into_iter().filter(|n| !is_object_data_member(n)).map(|n| self.canonical(n)).collect());
         let memo = match key {
             LookupKey::Name(_) => &mut self.by_name,
             LookupKey::Lower(_) => &mut self.by_lower,

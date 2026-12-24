@@ -102,6 +102,7 @@
 import fs from 'fs';
 import type CodeGraph from '../index';
 import type { EdgeKind, Node, NodeKind } from '../types';
+import { isObjectDataMember } from '../resolution/object-members';
 import { isTestFile } from '../search/query-utils';
 import { lexicalPathWithinRoot } from '../utils';
 
@@ -369,7 +370,7 @@ export interface DeadCodeExclusions {
    * be told apart from that language's public surface.
    */
   exportsUnknown: number;
-  /** Abstract, or a member of an interface / trait / protocol. */
+  /** Abstract, a member of an interface / trait / protocol, or a data member of an object literal. */
   declarations: number;
   /** Carries a decorator, so a framework registers it. */
   decorated: number;
@@ -517,7 +518,9 @@ export function buildDeadCodeReport(cg: CodeGraph, query: DeadCodeQuery = {}): D
       excluded.exportsUnknown += 1;
       continue;
     }
-    if (node.isAbstract) {
+    // The resolver links nothing to a documented member of an object literal
+    // (resolution/object-members.ts), so having no incoming link says nothing.
+    if (node.isAbstract || isObjectDataMember(node)) {
       excluded.declarations += 1;
       continue;
     }
