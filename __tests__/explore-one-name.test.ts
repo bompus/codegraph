@@ -33,6 +33,10 @@ export function checksReadStore() { return readStore('t'); }
 const res = { send: function (body: string) { return body; } };
 res.send('x');
 `,
+  'src/loose.ts': `export class LooseOne { looseCall() { return 1; } }
+export function usesLoose(value: any) { return value.looseCall(); }
+export function wideBody() { return '${'x'.repeat(4500)}'; }
+`,
   'src/moved.ts': 'export function movedHelper() {\n  return 1;\n}\n',
   'src/busy.ts': 'export function busyHelper(n: number) {\n  return n;\n}\n',
   ...Object.fromEntries(Array.from({ length: 60 }, (_, i) => [ // three users in each of 60 files: more than a map holds
@@ -51,27 +55,19 @@ describe('codegraph_explore for one name', () => {
       fs.writeFileSync(path.join(dir, file), text);
     }
     cg = await CodeGraph.init(dir, { index: true });
-    const handler = new ToolHandler(cg);
-    explore = async (query, mode = 'map') => (await handler.execute('codegraph_explore', { query, mode })).content[0]!.text;
+    explore = async (query, mode = 'map') => (await new ToolHandler(cg).execute('codegraph_explore', { query, mode })).content[0]!.text;
   });
-  afterAll(() => {
-    cg?.close();
-    fs.rmSync(dir, { recursive: true, force: true });
-  });
+  afterAll(() => { cg?.close(); fs.rmSync(dir, { recursive: true, force: true }); });
 
   it('gives the definition, its short body and every use with its lines, tests last', async () => {
     for (const query of ['readStore', 'who calls readStore?', 'readStore callers']) {
       expect(await explore(query)).toContain([
         '**`src/store.ts`**',
         '- `readStore` (function) :5-7',
-        '5\texport function readStore(id: string) {',
-        "6\t  return id.trim();",
-        '7\t}',
-        '',
+        '5\texport function readStore(id: string) {', "6\t  return id.trim();", '7\t}', '',
         '**Used by 2 symbols in 2 files**',
         '- `src/app.ts`: `start` :3, 4',
-        '- `src/twice.ts`: `again` :2',
-        '',
+        '- `src/twice.ts`: `again` :2', '',
         '**Tests: 1 file**',
         '- `__tests__/store.test.ts`: `checksReadStore` :2',
       ].join('\n'));
@@ -95,8 +91,7 @@ describe('codegraph_explore for one name', () => {
     const text = await explore('busyHelper');
     expect(text.length).toBeLessThan(4300);
     expect(text).toContain('**Used by 180 symbols in 60 files**');
-    expect(text).toMatch(/user-number-0\.ts`: 3 symbols/);
-    expect(text).toMatch(/\(\+\d+ more files\)/);
+    expect(text).toMatch(/user-number-0\.ts`: 3 symbols[^]*\(\+\d+ more files\)/);
   });
 
   it('leaves other queries, other modes and a mock\'s name to the general answer', async () => {
@@ -105,9 +100,15 @@ describe('codegraph_explore for one name', () => {
     }
   });
 
-  it('leaves a file that changed since it was indexed to the general answer', async () => {
-    const file = path.join(dir, 'src/moved.ts');
-    fs.writeFileSync(file, `// a line more\n${FILES['src/moved.ts']}`);
+  it('leaves a definition too long for the map, or in a file that changed since, to the general answer', async () => {
+    expect(await explore('wideBody')).toContain('Found ');
+    fs.writeFileSync(path.join(dir, 'src/moved.ts'), `// a line more\n${FILES['src/moved.ts']}`);
     expect(await explore('movedHelper')).toContain('Found ');
+  });
+
+  it('says which other files changed, and which uses are tied to no definition', async () => {
+    expect(await explore('looseCall')).toMatch(/not tied to any definition: `usesLoose` src\/loose\.ts:2/);
+    fs.writeFileSync(path.join(dir, 'src/twice.ts'), `// a line more\n${FILES['src/twice.ts']}`);
+    expect(await explore('readStore')).toContain('lines given in them may be off: `src/twice.ts`');
   });
 });

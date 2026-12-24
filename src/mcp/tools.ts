@@ -5472,7 +5472,7 @@ export class ToolHandler {
     const symbol = onlyNamed(query, (name) => cg.getNodesByName(name));
     if (!symbol) return null;
     const isTest = this.testCodeReading(cg);
-    const heading = `**Exploration: ${query}**\n\n`;
+    const heading = `**Exploration: ${query.replace(/\s+/g, ' ').trim().slice(0, 160)}**\n\n`;
     const answer = oneNameAnswer({
       cg,
       maxChars: EXPLORE_MAP_MAX_CHARS - heading.length,
@@ -5482,6 +5482,7 @@ export class ToolHandler {
         try { return readFileSync(absolute, 'utf8').split(/\r?\n/); } catch { return null; }
       },
       isTest,
+      isStale: (file) => this.isFileStaleOnDisk(cg, file),
       label: (edge) => this.synthEdgeNote(edge) ?? this.edgeLabel(edge),
       indirectTests: (users) => this.indirectTestNote(cg, users.map((node) => ({ node, edge: null! })), (p) => p, isTest),
     }, symbol);

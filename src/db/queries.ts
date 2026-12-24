@@ -3190,6 +3190,12 @@ export class QueryBuilder {
     return found;
   }
 
+  /** Where a reference that ends in `name` (`name`, `store.name`) found no definition: its symbol and line, in file order. */
+  getUnresolvedSites(name: string): Array<{ id: string; line: number }> {
+    return this.db.prepare(`SELECT from_node_id AS id, MIN(line) AS line FROM unresolved_refs
+      WHERE status = 'failed' AND name_tail = ? GROUP BY from_node_id ORDER BY file_path, line`).all(name) as Array<{ id: string; line: number }>;
+  }
+
   /**
    * Every node holding an unresolved reference of `kinds` to each of `names` —
    * the mirror of {@link getUnresolvedReferenceNamesFrom}, keyed by the name:
