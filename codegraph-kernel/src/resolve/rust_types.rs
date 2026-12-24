@@ -1310,7 +1310,18 @@ impl KernelResolver {
                 }
             }
         }
-        let out = generic_substitute(rust_text(ret, text), &subs);
+        // `Self::Out` is what the impl around the method gives it: `type Out = Resp;`.
+        let mut returned = rust_text(ret, text).to_string();
+        if returned.contains("Self::") {
+            let body = rust_ancestor(function, &["impl_item"]).and_then(|imp| imp.child_by_field_name("body"));
+            for item in body.map(rust_children).unwrap_or_default().into_iter().filter(|n| n.kind() == "type_item") {
+                if let (Some(name), Some(ty)) = (item.child_by_field_name("name"), item.child_by_field_name("type")) {
+                    let associated = Self::cached_regex(&format!(r"\bSelf::{}\b", rust_text(name, text)))?;
+                    returned = associated.replace_all(&returned, regex::NoExpand(rust_text(ty, text))).into_owned();
+                }
+            }
+        }
+        let out = generic_substitute(&returned, &subs);
         let out = if target.is_async
             || rust_children(function)
                 .iter()
@@ -1504,6 +1515,7 @@ impl KernelResolver {
         }
         let mut inherent = Vec::new();
         let mut impl_methods = Vec::new();
+        let mut impl_by_ref = Vec::new();
         // For a type the project doesn't hold, whether each impl is for a project namesake.
         let mut impl_of_namesake = Vec::new();
         // The call's first argument is the same for every impl. Typing it can come
@@ -1528,7 +1540,8 @@ impl KernelResolver {
                 continue;
             };
             let (_, impl_args, impl_ref) = type_head(rust_text(ty, source.text()));
-            if impl_ref != by_ref && is_std {
+            // `x.m()` on a `&T` reads an impl for `&T` first, then one for `T`; on a `T`, only that.
+            if impl_ref && !by_ref && is_std {
                 continue;
             }
             if is_std
@@ -1593,10 +1606,16 @@ impl KernelResolver {
                     let owner = Written { text: rust_text(ty, source.text()).into(), file: method.file_path.clone(), at: imp.start_byte() };
                     impl_of_namesake.push(!self.rust_type_decls(&owner)?.is_empty());
                 }
+                impl_by_ref.push(impl_ref);
                 impl_methods.push(method);
             } else {
                 inherent.push(method);
             }
+        }
+        if is_std && by_ref && impl_by_ref.contains(&true) && impl_by_ref.contains(&false) {
+            let (mut refs, mut same) = (impl_by_ref.iter(), impl_by_ref.iter());
+            impl_methods.retain(|_| refs.next() == Some(&true));
+            impl_of_namesake.retain(|_| same.next() == Some(&true));
         }
         // A dependency's type (`walkdir::DirEntry`) has no inherent method here,
         // and of the project's trait impls only those written for it.
