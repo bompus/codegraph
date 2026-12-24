@@ -5277,6 +5277,9 @@ describe('Installer targets — Codex prompt hook (#3335)', () => {
     for (const unreadable of [
       '{ "hooks": { // mine\n } }', '[]', '{"hooks": []}', '{"hooks": {"UserPromptSubmit": {}}}',
       '{"hooks": {"Stop": {}}}', '{"hooks": {"Stop": ["x"]}}', '{"hooks": {"Stop": [{"hooks": {}}]}}', '{"hooks": {"Stop": [{"hooks": ["x"]}]}}',
+      '{"description": 5}', '{"hooks": {"Stop": [{"matcher": 5}]}}', '{"hooks": {"Stop": [{"hooks": [{"command": "x"}]}]}}',
+      ...['"timeout": "5"', '"timeout": 1.5', '"timeout": -1', '"async": "yes"', '"statusMessage": 5', '"commandWindows": 5', '"command": 5']
+        .map((field) => `{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "x", ${field}}]}]}}`),
     ]) {
       seed(globalHooks(), unreadable);
       expect(writeCodexPromptHook('global').note, unreadable).toMatch(/was not added/);
@@ -5288,7 +5291,9 @@ describe('Installer targets — Codex prompt hook (#3335)', () => {
   it('puts no hook beside hooks declared in config.toml, however they are written', () => {
     const toml = path.join(tmpHome, '.codex', 'config.toml');
     const stop = '[{ hooks = [{ type = "command", command = "notify-done" }] }]\n';
-    for (const declared of [`[hooks]\nStop = ${stop}`, `hooks . Stop = ${stop}`, `"hooks".Stop = ${stop}`, `hooks = { Stop = ${stop.trim()} }\n# codegraph prompt-hook\n`]) {
+    for (const declared of [`[hooks]\nStop = ${stop}`, `hooks . Stop = ${stop}`, `"hooks".Stop = ${stop}`, `hooks = { Stop = ${stop.trim()} } # codegraph prompt-hook\n`,
+      '[[hooks.UserPromptSubmit]]\n[[hooks.UserPromptSubmit.hooks]]\ntype = "command"\nstatusMessage = "codegraph prompt-hook"\ncommand = "my-hook" # command = "codegraph prompt-hook"\n',
+      `[hooks]\nUserPromptSubmit = [\n  # { hooks = [{ type = "command", command = "codegraph prompt-hook" }] },\n  { hooks = [{ type = "command", command = "my-hook" }] },\n]\n`]) {
       seed(toml, declared);
       // Absent, empty, or with no hook in it: all the same to Codex.
       for (const json of [null, '\n', '{"description": "none yet"}']) {
@@ -5299,10 +5304,15 @@ describe('Installer targets — Codex prompt hook (#3335)', () => {
       }
     }
     // Ours in config.toml already: a second one in hooks.json would run too.
-    seed(toml, '[[hooks.UserPromptSubmit]]\n\n[[hooks.UserPromptSubmit.hooks]]\ntype = "command"\ncommand = "codegraph prompt-hook"\n');
     const mine = seed(globalHooks(), { hooks: { Stop: [{ hooks: [{ type: 'command', command: 'notify-done' }] }] } });
-    expect(writeCodexPromptHook('global')).toEqual({});
-    expect(fs.readFileSync(globalHooks(), 'utf-8')).toBe(mine);
+    for (const ours of [
+      '[[hooks.UserPromptSubmit]]\n\n[[hooks.UserPromptSubmit.hooks]]\ntype = "command"\ncommand = "codegraph prompt-hook"\n',
+      `hooks = { UserPromptSubmit = [{ hooks = [{ type = 'command', "commandWindows" = 'codegraph.cmd prompt-hook', command = 'true' }] }] }\n`,
+    ]) {
+      seed(toml, ours);
+      expect(writeCodexPromptHook('global'), ours).toEqual({});
+      expect(fs.readFileSync(globalHooks(), 'utf-8')).toBe(mine);
+    }
   });
 
   it('an empty hooks.json is filled in', () => {

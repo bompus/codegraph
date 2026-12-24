@@ -45,7 +45,6 @@ import {
 import {
   getMcpServerConfig,
   isPromptHookCommand,
-  PROMPT_HOOK_FORMS,
   removeFileUnlessLinked,
   removeInstructionsEntry,
   upsertInstructionsEntry,
@@ -222,6 +221,22 @@ function isPlainObject(value: unknown): value is Record<string, any> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+const isString = (value: unknown): boolean => typeof value === 'string';
+const isCount = (value: unknown): boolean => Number.isInteger(value) && (value as number) >= 0;
+
+/** An object whose `fields`, where it has them, are of the type Codex reads. */
+function hasFieldTypes(value: unknown, fields: Record<string, (value: unknown) => boolean>): value is Record<string, any> {
+  return isPlainObject(value) && Object.entries(fields).every(([name, ok]) => value[name] == null || ok(value[name]));
+}
+
+/** A hook handler Codex can read. One of a `type` it does not know is not judged: a later Codex may. */
+function isHandler(handler: unknown): boolean {
+  return hasFieldTypes(handler, {
+    command: isString, commandWindows: isString, statusMessage: isString,
+    timeout: isCount, additionalContextLimit: isCount, async: (value) => typeof value === 'boolean',
+  }) && isString(handler.type) && (handler.type !== 'command' || isString(handler.command));
+}
+
 /** A hook handler that runs `codegraph prompt-hook`, on either system's command. */
 function isPromptHookHandler(handler: unknown): boolean {
   return isPlainObject(handler)
@@ -250,11 +265,18 @@ function readHooksFile(file: string): Record<string, any> | null {
   }
   if (!isPlainObject(json)) return null;
   if (json.hooks !== undefined && !isPlainObject(json.hooks)) return null;
-  // One event of the wrong shape is enough for Codex to drop the whole file.
-  const isGroup = (group: unknown): boolean => isPlainObject(group)
-    && (group.hooks === undefined || (Array.isArray(group.hooks) && group.hooks.every(isPlainObject)));
+  if (!hasFieldTypes(json, { description: isString })) return null;
+  // One value of the wrong type is enough for Codex to drop the whole file.
+  const isGroup = (group: unknown): boolean => hasFieldTypes(group, { matcher: isString })
+    && (group.hooks === undefined || (Array.isArray(group.hooks) && group.hooks.every(isHandler)));
   const readable = Object.values(json.hooks ?? {}).every((groups) => Array.isArray(groups) && groups.every(isGroup));
   return readable ? json : null;
+}
+
+/** Whether a TOML statement sets a `command` to the prompt hook; its comments and other strings don't count. */
+function setsPromptHookCommand(statement: string): boolean {
+  const code = statement.replace(/("(?:[^"\\]|\\.)*"|'[^']*')|#[^\n]*/g, '$1');
+  return [...code.matchAll(/(?<![\w-])["']?command(?:Windows)?["']?\s*=\s*("(?:[^"\\]|\\.)*"|'[^']*')/g)].some((m) => isPromptHookCommand(m[1]));
 }
 
 /**
@@ -276,8 +298,7 @@ function hooksDeclaredInToml(loc: Location): 'none' | 'ours' | 'others' {
   for (const { kind, path: key, start, end } of scanTomlStatements(content)) {
     if (key?.[0] !== 'hooks' || key[1] === 'state' || (key.length === 1 && kind !== 'key')) continue;
     declared = true;
-    const text = content.slice(start, end);
-    if ((key.length === 1 || key[1] === 'UserPromptSubmit') && PROMPT_HOOK_FORMS.some((form) => text.includes(form))) return 'ours';
+    if ((key.length === 1 || key[1] === 'UserPromptSubmit') && setsPromptHookCommand(content.slice(start, end))) return 'ours';
   }
   return declared ? 'others' : 'none';
 }
