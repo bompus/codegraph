@@ -344,7 +344,7 @@ describe('the default surface follows the explore mode', () => {
 
   it('serves node beside explore on the product default', () => {
     delete process.env[ENV];
-    expect(listed()).toEqual(['codegraph_explore', 'codegraph_node', 'codegraph_sessions']);
+    expect(listed()).toEqual(['codegraph_explore', 'codegraph_node']);
     delete process.env.CODEGRAPH_MCP_TOOLS;
     // The pre-project proxy surface must agree, or the agent sees node listed
     // and then cannot find it after the project opens.
@@ -353,7 +353,7 @@ describe('the default surface follows the explore mode', () => {
 
   it('keeps node off the source-mode surface', () => {
     process.env[ENV] = 'source';
-    expect(listed()).toEqual(['codegraph_explore', 'codegraph_sessions']);
+    expect(listed()).toEqual(['codegraph_explore']);
     expect(getStaticTools().map((t) => t.name)).not.toContain('codegraph_node');
     process.env[ENV] = 'snippets';
     expect(listed()).toContain('codegraph_node');

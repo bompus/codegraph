@@ -510,8 +510,24 @@ fn collect_template_header(source: &SourceFile, start_line: i64, start_column: i
     let Some(at) = before.rfind("template") else { return };
     // Specifiers, attributes and macros may come between the header and where the declaration
     // starts: protobuf's `template <typename T, typename... Args>` / `PROTOBUF_NDEBUG_INLINE static T* Create(…)`.
-    let Some(header) = re!(r"(?s)^template\s*<(.*)>(?:\s*(?:\[\[[^\]]*\]\]|(?:static|inline|constexpr|consteval|virtual|explicit|friend|extern)\b|[A-Z][A-Z0-9]*_[A-Z0-9_]*\b(?:\s*\([^()]*\))?))*\s*$").captures(&before[at..]) else { return };
-    for item in split_top_level(&header[1]) {
+    let Some(open) = re!(r"^template\s*<").find(&before[at..]).map(|m| at + m.end() - 1) else { return };
+    // (To its own `>`: a declaration right after a template, `template <class T> struct Box {}; Box<Foo> b;`, has no header.)
+    let (mut angles, mut others, mut close) = (0usize, 0usize, None);
+    for (i, c) in before.bytes().enumerate().skip(open) {
+        match c {
+            b'(' | b'[' | b'{' => others += 1,
+            b')' | b']' | b'}' => others = others.saturating_sub(1),
+            b'<' if others == 0 => angles += 1,
+            b'>' if others == 0 && before.as_bytes()[i - 1] != b'-' => {
+                angles -= 1;
+                if angles == 0 { close = Some(i); break; }
+            }
+            _ => {}
+        }
+    }
+    let Some(close) = close else { return };
+    if !re!(r"(?s)^(?:\s*(?:\[\[[^\]]*\]\]|(?:static|inline|constexpr|consteval|virtual|explicit|friend|extern)\b|[A-Z][A-Z0-9]*_[A-Z0-9_]*\b(?:\s*\([^()]*\))?))*\s*$").is_match(&before[close + 1..]) { return; }
+    for item in split_top_level(&before[open + 1..close]) {
         // `typename T = int`, `template <typename> class Policy`, `typename... Ts`, `int N`.
         let stripped = strip_template_arguments(&item);
         let declared = stripped.split('=').next().unwrap_or("");

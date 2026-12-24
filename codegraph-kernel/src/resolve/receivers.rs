@@ -7,6 +7,52 @@ use super::*;
 struct PascalReceiverScope {
     own_from: usize,
     nested: Vec<(usize, usize)>,
+    routines: Rc<PascalRoutineLines>,
+    name: Rc<PascalName>,
+}
+
+/// Where a Pascal file's routines are, by line, read once.
+#[derive(Default)]
+pub(super) struct PascalRoutineLines {
+    /// Of a routine's implementation, `procedure TFoo.Bar;` at column 0 (#2550).
+    headers: Vec<usize>,
+    /// First and last line of each implementation, and of each routine nested in another.
+    bodies: Vec<(usize, usize)>,
+    nested: Vec<(usize, usize)>,
+    /// Lines of routine heads, without their parameters.
+    bare_heads: HashMap<usize, String>,
+    /// How each name a line may declare, lowercased, is spelled: Pascal ignores case.
+    spellings: HashMap<String, Vec<String>>,
+}
+
+/// Where a Pascal file has a name, read once.
+pub(super) struct PascalName {
+    spellings: Vec<String>,
+    lines: Rc<[u32]>,
+    /// The implementations that declare it for themselves.
+    declared_in: Vec<(usize, usize)>,
+}
+
+/// The names a line may declare, `A, B: TFoo`, and where each starts: a word
+/// before a comma or a colon, not one after a dot nor one assigned to.
+fn pascal_declared_words(line: &str) -> impl Iterator<Item = (usize, &str)> {
+    let code = line.as_bytes();
+    let is_word = |c: &u8| c.is_ascii_alphanumeric() || *c == b'_';
+    let mut at = 0;
+    std::iter::from_fn(move || {
+        while at < code.len() {
+            let start = at;
+            at += code[at..].iter().take_while(|c| is_word(c)).count().max(1);
+            if !is_word(&code[start]) || code[start].is_ascii_digit() || (start > 0 && code[start - 1] == b'.') {
+                continue;
+            }
+            let next = at + code[at..].iter().take_while(|c| c.is_ascii_whitespace()).count();
+            if code.get(next) == Some(&b',') || (code.get(next) == Some(&b':') && code.get(next + 1) != Some(&b'=')) {
+                return Some((start, &line[start..at]));
+            }
+        }
+        None
+    })
 }
 
 impl PascalReceiverScope {
@@ -22,6 +68,10 @@ impl KernelResolver {
     // returns `Some` for a proven edge and `None` for a miss.
     // -----------------------------------------------------------------------
 
+    pub(super) fn node_view(&self) -> super::NodeView {
+        (self.class_expr_free.get(), self.mockless.get())
+    }
+
     /// enclosingScopeStartLine — 1-based start line of the tightest
     /// function/method node enclosing `line` in `file_path`.
     pub(super) fn enclosing_scope_start_line(
@@ -30,12 +80,27 @@ impl KernelResolver {
         language: &str,
         line: i64,
     ) -> Res<i64> {
-        let mut start = 1i64;
-        for n in self.nodes_in_file(file_path)?.iter() {
+        // Asked for nearly every call: the answers for a file's lines are found
+        // together, once, rather than its nodes read for each.
+        let key = format!("{}{language}:{file_path}", if self.class_expr_free.get() { "-" } else { "" });
+        if let Some(starts) = self.scope_starts.get(&key) {
+            return Ok(starts.get(line.max(0) as usize).copied().unwrap_or(1));
+        }
+        let nodes = self.nodes_in_file(file_path)?;
+        let last = nodes.iter().map(|n| n.end_line).max().unwrap_or(0).max(0) as usize;
+        let mut starts = vec![1i64; last + 1];
+        // In the order they start, so the last to cover a line starts latest.
+        for n in nodes.iter() {
             if n.kind != "function" && n.kind != "method" {
                 continue;
             }
             if n.language != language {
+                continue;
+            }
+            // A Pascal routine's range is its implementation, and the data it
+            // reads is declared before that (the class's fields, the unit's
+            // variables): only a routine nested in another bounds the scan.
+            if language == "pascal" && (n.kind != "function" || !n.qualified_name.contains("::")) {
                 continue;
             }
             // A Kotlin object expression's code sees the scope it is written in,
@@ -44,11 +109,13 @@ impl KernelResolver {
             if language == "kotlin" && super::names::is_anonymous_member(n) {
                 continue;
             }
-            if n.start_line <= line && n.end_line >= line && n.start_line >= start {
-                start = n.start_line;
+            for start in starts.iter_mut().take(n.end_line.max(0) as usize + 1).skip(n.start_line.max(0) as usize) {
+                *start = n.start_line.max(1).max(*start);
             }
         }
-        Ok(start)
+        let found = starts.get(line.max(0) as usize).copied().unwrap_or(1);
+        self.scope_starts.put(key, Rc::new(starts));
+        Ok(found)
     }
 
     /// normalizeInferredTypeName — strip generics + `&`/`*`, take the last
@@ -226,6 +293,34 @@ impl KernelResolver {
         if lines.is_empty() {
             return Ok(None);
         }
+        // On a script's one long line every call reads all of it again.
+        let long_line = is_js_family(&site.language)
+            && lines.get((site.line - 1).max(0) as usize).is_some_and(|l| l.len() > LONG_LINE);
+        if long_line {
+            let key = (receiver.to_string(), site.line, preserve, self.node_view());
+            if let Some(hit) = lines.js_line_types.borrow().get(&key) {
+                return Ok(hit.clone());
+            }
+            let found = self.infer_scanned_receiver_type(receiver, site, preserve, &lines, scan_receiver, component_scoped, php_property, pats)?;
+            lines.js_line_types.borrow_mut().insert(key, found.clone());
+            return Ok(found);
+        }
+        self.infer_scanned_receiver_type(receiver, site, preserve, &lines, scan_receiver, component_scoped, php_property, pats)
+    }
+
+    /// `infer_local_receiver_type` past its cheap outs: the scan of the lines up to the call.
+    #[allow(clippy::too_many_arguments)]
+    fn infer_scanned_receiver_type(
+        &mut self,
+        receiver: &str,
+        site: &ResolveRefIn,
+        preserve: bool,
+        lines: &Rc<SourceFile>,
+        scan_receiver: String,
+        component_scoped: bool,
+        php_property: bool,
+        pats: &'static [ReceiverPattern],
+    ) -> Res<Option<String>> {
         if site.language == "python" {
             if let Some(binding) = self.receiver_binding(receiver, site)? {
                 if binding.line > site.line || binding.kind == "import" {
@@ -240,7 +335,7 @@ impl KernelResolver {
             }
         }
         if site.language == "swift" && self.node_by_id(&site.from_node_id)?.is_some_and(|n| n.kind == "route") {
-            return self.infer_swift_lexical_receiver_type(&scan_receiver, site, preserve, pats, &lines);
+            return self.infer_swift_lexical_receiver_type(&scan_receiver, site, preserve, pats, lines);
         }
         let call_idx = (site.line - 1).clamp(0, lines.len() as i64 - 1) as usize;
         let start_idx = if component_scoped {
@@ -259,24 +354,27 @@ impl KernelResolver {
         // counts only from the calling routine's own header, and a routine
         // nested in another keeps its locals to itself (#2550).
         let pascal_scope = if site.language == "pascal" {
-            Some(self.pascal_receiver_scope(&site.file_path, &lines, call_idx, start_idx)?)
+            Some(self.pascal_receiver_scope(&site.file_path, lines, &scan_receiver, call_idx, start_idx)?)
         } else {
             None
         };
+        // (A lambda's untyped parameter says nothing itself: a function's of
+        // the same name nearby is the best there is.)
+        let hidden = if site.language == "kotlin" && !self.kotlin_lambda_binds(&scan_receiver, site)? { self.kotlin_hidden_spans(site)? } else { Vec::new() };
         // Every pattern needs the receiver literal in the line, so only the
         // lines containing it are scanned (highest first, as before).
         let scanned = probe!(site, "il:scan", {
-            let candidates = lines.lines_containing(&scan_receiver);
+            let candidates = pascal_scope.as_ref().map_or_else(|| lines.lines_containing(&scan_receiver), |scope| scope.name.lines.clone());
             let upto = candidates.partition_point(|&l| l as usize <= call_idx);
             let mut hit = None;
             if let Some(scope) = &pascal_scope {
                 // A Pascal routine's own lines, where its name lists count,
                 // are scanned first; the lines above it under the plain
-                // patterns.
+                // patterns, as the call spells the name before other cases.
                 let own_lo = start_idx.max(scope.own_from);
-                for (lo, hi) in
-                    [(own_lo, call_idx), (start_idx, own_lo.saturating_sub(1))]
-                {
+                let above = (start_idx, own_lo.saturating_sub(1));
+                let (exact, others): (Vec<&String>, Vec<&String>) = scope.name.spellings.iter().partition(|name| **name == scan_receiver);
+                for ((lo, hi), names) in [((own_lo, call_idx), scope.name.spellings.iter().collect()), (above, exact), (above, others)] {
                     if lo > hi {
                         continue;
                     }
@@ -289,20 +387,18 @@ impl KernelResolver {
                         if scope.inside_nested(i as usize) {
                             continue;
                         }
-                        let line = &lines[i as usize];
-                        let mut found = self.infer_match_line(
-                            line,
-                            &scan_receiver,
-                            pats,
-                            preserve,
-                            &site.language,
-                        )?;
-                        if found.is_none() && (i as usize) >= own_lo {
-                            found = self.pascal_listed_receiver_type(
-                                line,
-                                &scan_receiver,
-                                preserve,
-                            )?;
+                        // (Another routine's parameters are not this one's.)
+                        let bare = scope.routines.bare_heads.get(&(i as usize)).filter(|_| (i as usize) < own_lo);
+                        let line = bare.unwrap_or(&lines[i as usize]);
+                        let mut found = None;
+                        for name in &names {
+                            found = self.infer_match_line(line, name, pats, preserve, &site.language)?;
+                            if found.is_none() && (i as usize) >= own_lo {
+                                found = self.pascal_listed_receiver_type(line, name, preserve)?;
+                            }
+                            if found.is_some() {
+                                break;
+                            }
                         }
                         if let Some(ty) = found {
                             // Delphi dereferences a pointer for a member
@@ -316,9 +412,27 @@ impl KernelResolver {
                     }
                 }
             } else {
-                for &i in candidates[..upto].iter().rev() {
+                // A receiver nothing types was looked for line by line again for
+                // each call on it. The run of lines last found to say nothing
+                // of it is stepped over.
+                let keep = !component_scoped && hidden.is_empty() && upto >= 32;
+                let key = (scan_receiver.clone(), preserve);
+                let known = if keep { lines.untyping_lines.borrow().get(&key).copied() } else { None };
+                let mut at = upto;
+                // The nearest line that declares the name in a block closed since: it
+                // may hold for another call, so the run ends there.
+                let mut closed = None;
+                while at > 0 {
+                    if let Some((lo, hi)) = known {
+                        if lo < at && at <= hi { at = lo; continue; }
+                    }
+                    let i = candidates[at - 1];
                     if (i as usize) < start_idx {
                         break;
+                    }
+                    if hidden.iter().any(|(from, to)| (*from..=*to).contains(&(i64::from(i) + 1))) {
+                        at -= 1;
+                        continue;
                     }
                     let line = &lines[i as usize];
                     if let Some(t) = self.infer_match_line(line, &scan_receiver, pats, preserve, &site.language)? {
@@ -330,12 +444,19 @@ impl KernelResolver {
                     // `x` when its initializer is a call with a known return
                     // annotation; otherwise `x` stays untyped here rather than
                     // taking an outer same-named declaration's type.
-                    if shadow_scan && declares(line, &scan_receiver, js) && block_reaches(&lines, i as usize, call_idx) {
+                    let declared = shadow_scan && declares(line, &scan_receiver, js);
+                    if declared && block_reaches(lines, i as usize, call_idx) {
                         if js {
-                            hit = self.untyped_local_call_type(&lines, i as usize, &scan_receiver, site, preserve)?;
+                            hit = self.untyped_local_call_type(lines, i as usize, &scan_receiver, site, preserve)?;
                         }
                         break;
                     }
+                    if declared { closed.get_or_insert(at); }
+                    at -= 1;
+                }
+                let lo = closed.unwrap_or(at);
+                if keep && lo < upto && known.is_none_or(|(a, b)| upto - lo > b - a) {
+                    lines.untyping_lines.borrow_mut().insert(key, (lo, upto));
                 }
             }
             hit
@@ -351,7 +472,7 @@ impl KernelResolver {
             }
         }
         if php_property {
-            return self.infer_php_assigned_property_type(&scan_receiver, &lines, call_idx);
+            return self.infer_php_assigned_property_type(&scan_receiver, lines, call_idx);
         }
         if site.language == "kotlin" {
             return self.kotlin_local_call_result_type(&scan_receiver, site);
@@ -360,43 +481,110 @@ impl KernelResolver {
     }
 
     /// The lines a Pascal routine's own declarations cover: where its header
-    /// starts (`procedure TFoo.Bar;` at column 0, #2550), and the spans of
-    /// routines nested in another that do not hold the call, whose locals
-    /// are not this routine's.
+    /// starts, and the spans of routines that do not hold the call: those
+    /// nested in another, and those that declare the receiver for themselves.
     fn pascal_receiver_scope(
         &mut self,
         file_path: &str,
         lines: &std::rc::Rc<super::SourceFile>,
+        receiver: &str,
         call_idx: usize,
         start_idx: usize,
     ) -> Res<PascalReceiverScope> {
-        let header = re!(
-            r"(?i)^(?:class\s+)?(?:procedure|function|constructor|destructor|operator)\s+[A-Za-z_]"
-        );
-        let mut own_from = 0usize;
-        for (i, line) in lines.iter().enumerate() {
-            if i > call_idx {
-                break;
-            }
-            if header.is_match(line) {
-                own_from = i;
-            }
+        let routines = self.pascal_routine_lines(file_path, lines)?;
+        let before = routines.headers.partition_point(|&header| header <= call_idx);
+        let own_from = if before == 0 { 0 } else { routines.headers[before - 1] };
+        let beside = |spans: &[(usize, usize)], line: usize| spans.iter().filter(|(start, end)| line < *start || line > *end).copied().collect::<Vec<_>>();
+        let mut nested = beside(&routines.nested, start_idx);
+        // (One that doesn't declare the name can still say what a field holds: `FLog := TFoo.Create`.)
+        let name = self.pascal_name_lines(file_path, lines, receiver, &routines)?;
+        nested.extend(beside(&name.declared_in, call_idx));
+        Ok(PascalReceiverScope { own_from, nested, routines, name })
+    }
+
+    fn pascal_name_lines(&mut self, file_path: &str, lines: &super::SourceFile, name: &str, routines: &PascalRoutineLines) -> Res<Rc<PascalName>> {
+        let key = (file_path.to_string(), name.to_lowercase());
+        if let Some(hit) = self.pascal_names.get(&key) {
+            return Ok(hit.clone());
         }
-        let mut nested = Vec::new();
-        for n in self.nodes_in_file(file_path)?.iter() {
-            if n.kind != "function"
-                || n.language != "pascal"
-                || !n.qualified_name.contains("::")
-            {
-                continue;
-            }
+        let mut spellings = routines.spellings.get(&key.1).cloned().unwrap_or_default();
+        if !spellings.iter().any(|spelled| spelled == name) {
+            spellings.insert(0, name.to_string());
+        }
+        let mut found: Vec<u32> = spellings.iter().flat_map(|name| lines.lines_containing(name).to_vec()).collect();
+        found.sort_unstable();
+        found.dedup();
+        let declared_in = routines.bodies.iter().copied().filter(|&(start, end)| {
+            let from = found.partition_point(|&line| (line as usize) < start);
+            found[from..].iter().take_while(|&&line| line as usize <= end).any(|&line| {
+                // (`function Name: TFoo;` is no local of that function's.)
+                let line = &lines[line as usize];
+                pascal_declared_words(line).any(|(at, word)| {
+                    word.eq_ignore_ascii_case(name)
+                        && re!(r"^(?:\s*,\s*&?[A-Za-z_]\w*)*\s*:(?:[^=]|$)").is_match(&line[at + word.len()..])
+                        && !re!(r"(?i)\bfunction\s+(?:\w+\.)*$").is_match(&line[..at])
+                })
+            })
+        }).collect();
+        let found = Rc::new(PascalName { spellings, lines: found.into(), declared_in });
+        self.pascal_names.insert(key, found.clone());
+        Ok(found)
+    }
+
+    fn pascal_routine_lines(&mut self, file_path: &str, lines: &super::SourceFile) -> Res<Rc<PascalRoutineLines>> {
+        if let Some(hit) = self.pascal_routines.get(file_path) {
+            return Ok(hit.clone());
+        }
+        let header = re!(r"(?i)^(?:class\s+)?(?:procedure|function|constructor|destructor|operator)\s+[A-Za-z_]");
+        let mut found = PascalRoutineLines { headers: (0..lines.len()).filter(|&i| header.is_match(&lines[i])).collect(), ..Default::default() };
+        for n in self.nodes_in_file(file_path)?.iter().filter(|n| n.language == "pascal" && matches!(n.kind.as_str(), "function" | "method")) {
             let start = (n.start_line - 1).max(0) as usize;
-            let end = (n.end_line.max(n.start_line) - 1).max(0) as usize;
-            if start > start_idx || end < start_idx {
-                nested.push((start, end));
+            let span = (start, (n.end_line.max(n.start_line) - 1) as usize);
+            if n.kind == "function" && n.qualified_name.contains("::") {
+                found.nested.push(span);
+            } else if found.headers.binary_search(&start).is_ok() {
+                found.bodies.push(span);
             }
         }
-        Ok(PascalReceiverScope { own_from, nested })
+        // (A nested routine can stand at the margin like the one around it, which goes on after it.)
+        let PascalRoutineLines { headers, nested, .. } = &mut found;
+        nested.sort_unstable();
+        let (mut next, mut past) = (0, 0);
+        headers.retain(|&line| {
+            while nested.get(next).is_some_and(|&(start, _)| start <= line) {
+                past = past.max(nested[next].1 + 1);
+                next += 1;
+            }
+            line >= past
+        });
+        let mut lower = String::new();
+        for (_, word) in lines.iter().flat_map(|line| pascal_declared_words(line)) {
+            lower.clear();
+            lower.push_str(word);
+            lower.make_ascii_lowercase();
+            match found.spellings.get_mut(&lower) {
+                Some(spelled) if spelled.iter().any(|s| s == word) => {}
+                Some(spelled) => spelled.push(word.to_string()),
+                None => { found.spellings.insert(lower.clone(), vec![word.to_string()]); }
+            }
+        }
+        // The parameters of each head, over as many lines as they are written on.
+        let head = re!(r"(?i)^\s*(?:class\s+)?(?:procedure|function|constructor|destructor|operator)\s+[\w.<>,\s]+\(");
+        for (at, line) in lines.iter().enumerate() {
+            let Some(open) = head.find(line).map(|m| m.end()) else { continue };
+            let text = lines[at..(at + 60).min(lines.len())].join("\n");
+            let Some(close) = super::pascal_scope::closing(&text, open - 1) else { continue };
+            let mut start = 0;
+            for (i, line) in text[..close].split('\n').enumerate() {
+                let rest = if start + lines[at + i].len() >= close { &text[close..start + lines[at + i].len()] } else { "" };
+                found.bare_heads.insert(at + i, format!("{}{rest}", if i == 0 { &line[..open] } else { "" }));
+                start += line.len() + 1;
+            }
+        }
+        found.bodies.sort_unstable();
+        let found = Rc::new(found);
+        self.pascal_routines.insert(file_path.to_string(), found.clone());
+        Ok(found)
     }
 
     /// A receiver declared in a Pascal name list (`Doc, Doc2:
@@ -1024,11 +1212,12 @@ impl KernelResolver {
             .collect();
         if let Some(cls) = cls {
             let want = format!("{}::{}", cls, method);
-            let hit = candidates.iter().find(|n| {
-                n.qualified_name == want
-                    || n.qualified_name.ends_with(&format!("::{}", want))
-                    || want.ends_with(&format!("::{}", n.qualified_name))
-            });
+            // The class's own member first: `want` also ends with the bare name of
+            // any free function called that.
+            let hit = candidates
+                .iter()
+                .find(|n| n.qualified_name == want || n.qualified_name.ends_with(&format!("::{}", want)))
+                .or_else(|| candidates.iter().find(|n| want.ends_with(&format!("::{}", n.qualified_name))));
             return Ok(hit.and_then(|n| n.return_type.clone()));
         }
         // A bare Go call names a function of the caller's own package.
@@ -1080,11 +1269,18 @@ fn go_bare_result(
 
     /// importedFqnOf — the import mapping whose localName is the type.
     pub(super) fn imported_fqn_of(&mut self, type_name: &str, r: &ResolveRefIn) -> Res<Option<String>> {
-        Ok(self
+        let imported = self
             .import_mappings(&r.file_path)?
             .iter()
             .find(|i| i.local_name == type_name)
-            .map(|i| i.source.clone()))
+            .map(|i| i.source.clone());
+        if imported.is_some() || r.language != "java" {
+            return Ok(imported);
+        }
+        // A Java class the file names without importing it by name: its own
+        // package's, or the one its on-demand imports supply (#3291).
+        let scoped = self.java_class_in_scope(type_name, &r.file_path)?.flatten();
+        Ok(scoped.map(|n| super::java_receiver_type::java_type_fqn(&n)))
     }
 
     /// matchReference's chain arms in TS dispatch order — at most one runs
@@ -1167,6 +1363,11 @@ fn go_bare_result(
                 let Some((raw, callee)) = self.go_bare_result(inner, r)? else { return Ok(None); };
                 return self.go_method_on_declared_type(&raw, &callee.file_path, method, r);
             }
+            // C#: `GetMailer().Send()` is a call on what the method of the types
+            // around it returns.
+            if r.language == "csharp" {
+                return self.csharp_call_result_call(inner, method, r);
+            }
             if !CONSTRUCTS_VIA_BARE_CALL.contains(r.language.as_str())
                 || !inner.as_bytes()[0].is_ascii_uppercase()
             {
@@ -1183,6 +1384,9 @@ fn go_bare_result(
             );
         }
         let last_dot = last_dot.unwrap();
+        if r.language == "csharp" && re!(r"^(?:this|base)\s*\.\s*[A-Za-z_]\w*(?:<[\s\S]*>)?$").is_match(inner) {
+            return self.csharp_call_result_call(inner, method, r);
+        }
         if r.language == "go" {
             return self.match_go_package_call_chain(&inner[..last_dot], &inner[last_dot + 1..], method, r);
         }

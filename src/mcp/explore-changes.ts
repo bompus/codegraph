@@ -51,6 +51,8 @@ function git(root: string, args: string[]): string {
   return execFileSync('git', ['-c', 'core.quotepath=off', ...args], {
     cwd: root, encoding: 'utf-8', timeout: 5000, maxBuffer: 32 * 1024 * 1024,
     stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
+    // Read-only: `git diff` would otherwise take `.git/index.lock` to write back stat info.
+    env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
   });
 }
 

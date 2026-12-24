@@ -1,5 +1,5 @@
 import type { TreeNode as SyntaxNode } from '../parse-tree';
-import { getNodeText, getChildByField } from '../tree-sitter-helpers';
+import { getNodeText, getChildByField, sliceUnits } from '../tree-sitter-helpers';
 import type { LanguageExtractor } from '../tree-sitter-types';
 
 /**
@@ -236,7 +236,7 @@ export const solidityExtractor: LanguageExtractor = {
       if (!nameNode) return true;
       const name = getNodeText(nameNode, ctx.source);
       ctx.createNode('field', name, node, {
-        signature: getNodeText(node, ctx.source).trim().slice(0, 200),
+        signature: sliceUnits(getNodeText(node, ctx.source).trim(), 200),
       });
       return true;
     }
@@ -248,7 +248,7 @@ export const solidityExtractor: LanguageExtractor = {
       if (!nameNode) return true;
       const name = getNodeText(nameNode, ctx.source);
       ctx.createNode('field', name, node, {
-        signature: getNodeText(node, ctx.source).trim().slice(0, 200),
+        signature: sliceUnits(getNodeText(node, ctx.source).trim(), 200),
       });
       return true;
     }

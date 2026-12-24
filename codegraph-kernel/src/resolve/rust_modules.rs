@@ -1,6 +1,8 @@
 //! Rust module paths (import-resolver.ts resolveRustPathReference): `crate::`/`self::`/`super::` and bare paths to module files, and crate-root discovery.
 
+use super::rust_scope::RustBound;
 use super::*;
+use rust_paths::{rust_ancestor, rust_at, RustModule};
 
 impl KernelResolver {
     /// The Rust slice of resolveOneInner for pure `::` path refs
@@ -72,6 +74,11 @@ impl KernelResolver {
     pub(super) fn match_rust_path_reference(&mut self, r: &ResolveRefIn) -> Res<Option<KCand>> {
         let path: Vec<String> = r.reference_name.split("::").filter(|s| !s.is_empty()).map(str::to_string).collect();
         if path.len() >= 2 {
+            if let Some((bound, from)) = self.rust_function_use(&path[0], r) {
+                let full: Vec<String> = bound.into_iter().chain(path[1..].iter().cloned()).collect();
+                let items = self.rust_path_items(&full, &from, false, &mut HashSet::new())?;
+                return Ok(items.and_then(|i| i.into_iter().next()).map(|node| KCand { node, confidence: 0.9, resolved_by: "import" }));
+            }
             let from = self.rust_module_at(&r.file_path, r.line, r.column);
             if let Some(items) = self.rust_path_items(&path, &from, false, &mut HashSet::new())? {
                 return Ok(items.into_iter().next().map(|node| KCand { node, confidence: 0.9, resolved_by: "import" }));
@@ -119,6 +126,20 @@ impl KernelResolver {
         }))
     }
 
+    /// The path a `use` inside the function around a ref binds `head` to, and
+    /// the module it is written in: it holds there alone, ahead of the file's.
+    fn rust_function_use(&mut self, head: &str, r: &ResolveRefIn) -> Option<(Vec<String>, RustModule)> {
+        if matches!(head, "crate" | "self" | "super" | "Self") {
+            return None;
+        }
+        let mut at = r.clone();
+        at.reference_name = head.to_string();
+        let RustBound::Use { path, use_line, use_col } = self.rust_binding_at(&at)? else { return None };
+        let (source, tree) = self.rust_tree_for(&r.file_path)?;
+        rust_ancestor(rust_at(&tree, &source, use_line, use_col), &["block"])?;
+        Some((path, self.rust_module_at(&r.file_path, use_line, use_col)))
+    }
+
     /// `use a::b::f as g;` then a bare `g()` or `register(g)`: no node is
     /// named `g`, so only the use path finds `f`. A plain `use a::b::f` is
     /// left to the name arms, and a nearer binding of `g` shadows the use.
@@ -140,6 +161,42 @@ impl KernelResolver {
         Ok(self.match_rust_path_reference(&at)?.filter(|c| {
             r.reference_kind != "function_ref" || matches!(c.node.kind.as_str(), "function" | "method")
         }))
+    }
+
+    /// A Rust function passed through its path (`map(Graph::counts)`) names
+    /// what `call`, the same path's call, reaches: a function, an inherent
+    /// method or a trait's own. Never a method of an `impl Trait for T`,
+    /// because which impl a value takes (a derived one, the argument's) is
+    /// not in the index, nor another project type's method of the name.
+    pub(super) fn rust_path_value(&mut self, r: &ResolveRefIn, call: ResolveOutcome) -> Res<ResolveOutcome> {
+        let best = call.candidates.iter().flatten().max_by(|a, b| a.confidence.total_cmp(&b.confidence));
+        let Some((id, confidence)) = call
+            .target_node_id
+            .clone()
+            .zip(call.confidence)
+            .or_else(|| best.map(|c| (c.target_node_id.clone(), c.confidence)))
+        else {
+            return Ok(ResolveOutcome::unresolved());
+        };
+        let Some(node) = self.node_by_id(&id)? else { return Ok(ResolveOutcome::unresolved()) };
+        if node.kind == "method" {
+            if self.is_rust_trait_impl_method(&node)? {
+                return Ok(ResolveOutcome::unresolved());
+            }
+            let owner = r.reference_name.rsplit("::").nth(1).unwrap_or("").trim_start_matches("r#");
+            if owner != "Self"
+                && node.qualified_name.rsplit("::").nth(1) != Some(owner)
+                && self.rust_trait_of(&node)?.is_none()
+                && self.nodes_by_name(owner)?.iter().any(|n| {
+                    n.language == "rust" && matches!(n.kind.as_str(), "struct" | "enum" | "union")
+                })
+            {
+                return Ok(ResolveOutcome::unresolved());
+            }
+        } else if node.kind != "function" {
+            return Ok(ResolveOutcome::unresolved());
+        }
+        self.finish_pre_framework(r, KCand { node, confidence, resolved_by: "function-ref" })
     }
 
     /// The stdlib-shadowing arm of upstream's `resolveRustPathReference`:

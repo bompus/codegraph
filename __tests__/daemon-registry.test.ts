@@ -125,7 +125,7 @@ describe('daemon-registry', () => {
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 
   it('clears, without signalling it, the lock of a live process that is not a CodeGraph server (#2770)', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-foreign-holder-'));

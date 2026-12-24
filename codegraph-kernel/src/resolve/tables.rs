@@ -80,7 +80,7 @@ pub(super) fn expo_nav_re() -> Rc<Regex> {
     re!(r"(?:^|\.)(?:push|replace|navigate|dismissTo)$|^[a-z][A-Za-z]*(?:Push|Replace|Navigate)$")
 }
 pub(super) fn laravel_claim_re() -> Rc<Regex> {
-    re!(r"^(?:[A-Za-z_][A-Za-z0-9_\\]*@[A-Za-z0-9_]+|[A-Za-z_][A-Za-z0-9_]*(?:\\[A-Za-z0-9_]+)+)$")
+    re!(r"^(?:\\?[A-Za-z_][A-Za-z0-9_\\]*@[A-Za-z0-9_]+|\\[A-Za-z_][A-Za-z0-9_]*(?:\\[A-Za-z0-9_]+)*|[A-Za-z_][A-Za-z0-9_]*(?:\\[A-Za-z0-9_]+)+)$")
 }
 /// swift-type-visibility.ts TYPE_KINDS.
 pub(super) fn is_swift_type_kind(kind: &str) -> bool {
@@ -89,10 +89,6 @@ pub(super) fn is_swift_type_kind(kind: &str) -> bool {
 /// The first declaration keyword of a Swift class_declaration.
 pub(super) fn swift_declaration_keyword_re() -> Rc<Regex> {
     re!(r"\b(extension|class|struct|enum|actor|protocol)\b")
-}
-/// A Swift declaration's inheritance clause: `struct HomeView: View, Sendable {` → `View, Sendable`.
-pub(super) fn swift_inheritance_clause_re() -> Rc<Regex> {
-    re!(r"\b(?:class|struct|enum|actor|protocol|extension)\s+[A-Za-z_][A-Za-z0-9_.]*\s*(?:<[^{}]*?>)?\s*:\s*([^{]*?)\s*(?:\bwhere\b[^{]*)?\{")
 }
 /// `<Success>` / `<Key, [Value]>` — one level of nesting.
 pub(super) fn swift_generic_args_re() -> Rc<Regex> {
@@ -463,6 +459,31 @@ fn is_c_linked_language(lang: &str) -> bool {
 /// name crosses freely between the three. Other families keep the kernel map.
 pub(super) fn same_name_match_language(a: &str, b: &str) -> bool {
     same_language_family(a, b) || (is_c_linked_language(a) && is_c_linked_language(b))
+}
+
+/// Whether a member of `member` can be meant by a call in `caller` through a
+/// receiver of its type: the same family, or C++ and Objective-C where the
+/// Objective-C side is a `.mm` file, whose C++ is stored as C++ and the rest
+/// as Objective-C (`poll(Counter *c) { return c->increment(); }`, #3505).
+pub(super) fn member_reaches(member: &KNode, caller: &ResolveRefIn) -> bool {
+    same_language_family(&member.language, &caller.language) || objcpp_reaches(member, caller)
+}
+
+/// The C++ and Objective-C half of `member_reaches`.
+pub(super) fn objcpp_reaches(node: &KNode, caller: &ResolveRefIn) -> bool {
+    let objcpp = |lang: &str, file: &str| lang == "objc" && file.to_ascii_lowercase().ends_with(".mm");
+    (node.language == "cpp" && objcpp(&caller.language, &caller.file_path))
+        || (caller.language == "cpp" && objcpp(&node.language, &node.file_path))
+}
+
+/// `site` as a C++ call, when it is Objective-C code of a `.mm` file and every
+/// member it can mean is C++: its overload is picked as in C++ code.
+pub(super) fn as_cpp_site(site: &ResolveRefIn, members: &[Arc<KNode>]) -> Option<ResolveRefIn> {
+    (site.language == "objc" && !members.is_empty() && members.iter().all(|m| objcpp_reaches(m, site))).then(|| {
+        let mut cpp = site.clone();
+        cpp.language = "cpp".to_string();
+        cpp
+    })
 }
 
 /// sameRankingLanguage (name-matcher.ts, upstream 6d3804cf): the very language
@@ -966,6 +987,37 @@ pub(super) static JS_ARRAY_METHODS: LazyLock<HashSet<&'static str>> = LazyLock::
     .collect()
 });
 
+/// JS_STANDARD_GLOBALS (js-builtins.ts): the globals a script reaches by name
+/// in the runtimes it commonly runs on. A call or `new` of one in an ES module
+/// that neither declares nor imports the name is the global.
+pub(super) static JS_STANDARD_GLOBALS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
+    [
+        // ECMAScript.
+        "AggregateError", "Array", "ArrayBuffer", "Atomics", "BigInt", "BigInt64Array", "BigUint64Array",
+        "Boolean", "DataView", "Date", "decodeURI", "decodeURIComponent", "encodeURI", "encodeURIComponent",
+        "Error", "escape", "eval", "EvalError", "FinalizationRegistry", "Float32Array", "Float64Array",
+        "Function", "Int8Array", "Int16Array", "Int32Array", "Intl", "isFinite", "isNaN", "Iterator", "JSON",
+        "Map", "Math", "Number", "Object", "parseFloat", "parseInt", "Promise", "Proxy", "RangeError",
+        "ReferenceError", "Reflect", "RegExp", "Set", "SharedArrayBuffer", "String", "Symbol", "SyntaxError",
+        "TypeError", "Uint8Array", "Uint8ClampedArray", "Uint16Array", "Uint32Array", "unescape", "URIError",
+        "WeakMap", "WeakRef", "WeakSet",
+        // The web platform, as browsers, Node, Deno and workers all have it.
+        "AbortController", "AbortSignal", "atob", "Blob", "BroadcastChannel", "btoa",
+        "ByteLengthQueuingStrategy", "clearInterval", "clearTimeout", "CompressionStream",
+        "CountQueuingStrategy", "CustomEvent", "DecompressionStream", "DOMException", "Event", "EventTarget",
+        "fetch", "File", "FormData", "Headers", "MessageChannel", "MessageEvent", "MessagePort",
+        "queueMicrotask", "ReadableStream", "Request", "Response", "setInterval", "setTimeout",
+        "structuredClone", "TextDecoder", "TextDecoderStream", "TextEncoder", "TextEncoderStream",
+        "TransformStream", "URL", "URLSearchParams", "WebAssembly", "WebSocket", "WritableStream",
+        // The browser's.
+        "alert", "cancelAnimationFrame", "ClipboardItem", "confirm", "DOMParser", "FileReader", "getComputedStyle",
+        "Image", "IntersectionObserver", "matchMedia", "MutationObserver", "prompt", "requestAnimationFrame",
+        "requestIdleCallback", "ResizeObserver", "Worker", "XMLHttpRequest", "XMLSerializer",
+    ]
+    .into_iter()
+    .collect()
+});
+
 pub(super) static JS_BUILT_INS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
     [
         "console", "window", "document", "global", "process", "Promise", "Array", "Object",
@@ -1004,6 +1056,39 @@ pub(super) static PYTHON_BUILT_INS: LazyLock<HashSet<&'static str>> = LazyLock::
         "print", "len", "range", "str", "int", "float", "list", "dict", "set", "tuple", "open",
         "input", "type", "isinstance", "hasattr", "getattr", "setattr", "super", "self", "cls",
         "None", "True", "False",
+    ]
+    .into_iter()
+    .collect()
+});
+
+/// The rest of Python's builtins: functions, types, constants, exceptions and
+/// warnings. Unlike PYTHON_BUILT_INS, a name here is the builtin only where the
+/// file can't mean anything else by it (python_unbound_builtin): projects define
+/// their own `TimeoutError`, `format` or `filter` all the time.
+pub(super) static PYTHON_BUILTIN_NAMES: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
+    [
+        "abs", "aiter", "all", "anext", "any", "ascii", "bin", "bool", "breakpoint", "bytearray", "bytes",
+        "callable", "chr", "classmethod", "compile", "complex", "delattr", "dict", "dir", "divmod",
+        "enumerate", "eval", "exec", "filter", "float", "format", "frozenset", "getattr", "globals",
+        "hasattr", "hash", "help", "hex", "id", "input", "int", "isinstance", "issubclass", "iter", "len",
+        "list", "locals", "map", "max", "memoryview", "min", "next", "object", "oct", "open", "ord", "pow",
+        "print", "property", "range", "repr", "reversed", "round", "set", "setattr", "slice", "sorted",
+        "staticmethod", "str", "sum", "super", "tuple", "type", "vars", "zip", "__import__", "Ellipsis",
+        "NotImplemented", "exit", "quit", "copyright", "credits", "license", "BaseException",
+        "BaseExceptionGroup", "Exception", "ExceptionGroup", "GeneratorExit", "KeyboardInterrupt",
+        "SystemExit", "ArithmeticError", "FloatingPointError", "OverflowError", "ZeroDivisionError",
+        "AssertionError", "AttributeError", "BufferError", "EOFError", "ImportError", "ModuleNotFoundError",
+        "LookupError", "IndexError", "KeyError", "MemoryError", "NameError", "UnboundLocalError", "OSError",
+        "EnvironmentError", "IOError", "WindowsError", "BlockingIOError", "ChildProcessError",
+        "ConnectionError", "BrokenPipeError", "ConnectionAbortedError", "ConnectionRefusedError",
+        "ConnectionResetError", "FileExistsError", "FileNotFoundError", "InterruptedError",
+        "IsADirectoryError", "NotADirectoryError", "PermissionError", "ProcessLookupError", "TimeoutError",
+        "ReferenceError", "RuntimeError", "NotImplementedError", "PythonFinalizationError", "RecursionError",
+        "StopAsyncIteration", "StopIteration", "SyntaxError", "IndentationError", "TabError", "SystemError",
+        "TypeError", "ValueError", "UnicodeError", "UnicodeDecodeError", "UnicodeEncodeError",
+        "UnicodeTranslateError", "Warning", "BytesWarning", "DeprecationWarning", "EncodingWarning",
+        "FutureWarning", "ImportWarning", "PendingDeprecationWarning", "ResourceWarning", "RuntimeWarning",
+        "SyntaxWarning", "UnicodeWarning", "UserWarning",
     ]
     .into_iter()
     .collect()

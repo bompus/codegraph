@@ -43,8 +43,7 @@ fn go_two_hop_re() -> &'static Regex {
 // between symbol extraction and binding collection.
 fn declaration_specs(node: Node<'_>) -> Vec<Node<'_>> {
     let mut specs = Vec::new();
-    for i in 0..node.named_child_count() {
-        let Some(child) = node.named_child(i) else { continue };
+    for child in crate::walker::named_kids(node) {
         if matches!(child.kind(), "var_spec" | "const_spec") {
             specs.push(child);
         } else if child.kind() == "var_spec_list" {
@@ -571,8 +570,7 @@ impl<'t> Walker<'t> {
     fn extract_go_interface_methods(&mut self, interface_type: Node<'t>, iface_row: u32, iface_name: &str, decl: Node<'t>) {
         self.stack.push(Scope { row: iface_row, kind: "interface", name: iface_name.to_string() });
         let references = crate::buffers::EDGE_REFERENCES;
-        for i in 0..interface_type.named_child_count() {
-            let Some(m) = interface_type.named_child(i) else { continue };
+        for m in crate::walker::named_kids(interface_type) {
             if !matches!(m.kind(), "method_elem" | "method_spec") {
                 continue;
             }
@@ -847,6 +845,10 @@ impl<'t> Walker<'t> {
                                 // or through an import `pkg.New().Method()`,
                                 // re-encodes; instance chains keep the bare name.
                                 let inner_fn = r.child_by_field_name("function");
+                                let builtin = inner_fn
+                                    .filter(|f| f.kind() == "identifier")
+                                    .map(|f| self.text(f))
+                                    .filter(|t| matches!(*t, "new" | "make" | "append"));
                                 let reencode = inner_fn.is_some_and(|f| match f.kind() {
                                     "identifier" => true,
                                     "selector_expression" => f
@@ -857,7 +859,25 @@ impl<'t> Walker<'t> {
                                         }),
                                     _ => false,
                                 });
-                                if reencode {
+                                if let Some(builtin) = builtin {
+                                    // A builtin is no package's factory: `new` and
+                                    // `make` keep the named type they write
+                                    // (`new(Route).Host`); any other keeps the bare
+                                    // name, whose receiver the resolver reads at
+                                    // the call.
+                                    let written: Option<String> = r
+                                        .child_by_field_name("arguments")
+                                        .and_then(|a| a.named_child(0))
+                                        .filter(|t| {
+                                            builtin != "append"
+                                                && matches!(t.kind(), "type_identifier" | "qualified_type" | "generic_type")
+                                        })
+                                        .map(|t| self.text(t).chars().filter(|c| !c.is_whitespace()).collect());
+                                    callee_name = match written {
+                                        Some(t) => format!("{builtin}({t}).{method_name}"),
+                                        None => method_name.to_string(),
+                                    };
+                                } else if reencode {
                                     let inner: String = self
                                         .text(inner_fn.unwrap())
                                         .replace("->", ".")
@@ -1042,10 +1062,8 @@ impl<'t> Walker<'t> {
             return;
         }
         let qualified = node.kind() == "qualified_type";
-        for i in 0..node.named_child_count() {
-            if let Some(c) = node.named_child(i) {
-                self.collect_type_names(c, declared, qualified, out);
-            }
+        for c in crate::walker::named_kids(node) {
+            self.collect_type_names(c, declared, qualified, out);
         }
     }
 
@@ -1056,8 +1074,7 @@ impl<'t> Walker<'t> {
     fn extract_inheritance(&mut self, node: Node<'t>, class_row: u32) {
         stack_guard!();
         let extends_kind = crate::buffers::EDGE_EXTENDS;
-        for i in 0..node.named_child_count() {
-            let Some(child) = node.named_child(i) else { continue };
+        for child in crate::walker::named_kids(node) {
             match child.kind() {
                 "type_elem" => {
                     let mut terms = (0..child.named_child_count())
@@ -1259,8 +1276,7 @@ fn go_local_bindings<'t>(units: &[Node<'t>], names: &HashSet<&str>, src: &str) -
             if list.kind() != "parameter_list" {
                 continue;
             }
-            for i in 0..list.named_child_count() {
-                let Some(p) = list.named_child(i) else { continue };
+            for p in crate::walker::named_kids(list) {
                 if !matches!(p.kind(), "parameter_declaration" | "variadic_parameter_declaration") {
                     continue;
                 }

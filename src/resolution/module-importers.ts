@@ -17,14 +17,15 @@
  * too, as deep as the resolver chases a name through such modules.
  */
 
-import * as fs from 'fs';
 import * as path from 'path';
+import { readRegularFileSync } from '../file-limits';
 import type { QueryBuilder } from '../db/queries';
 import type { Binding, Edge, Language, UnresolvedReference } from '../types';
 import type { ImportMapping, ReExport } from './types';
-import { importMappingsFromBindings, pythonModulePath } from './import-resolver';
+import { ESM_IMPORT_LANGUAGES, importMappingsFromBindings, pythonModulePath } from './import-resolver';
 import { resurrectRefFromDroppedEdge } from './resurrect-ref';
 import { parseSourceTreeSync } from '../extraction/parse-tree';
+import { withoutObjectDataMembers } from './object-members';
 import { moduleReferenceKeys } from '../db/reference-tail';
 
 /**
@@ -137,7 +138,7 @@ export function createImportReader(rootDir: string, queries: QueryBuilder): Impo
       if (!stars) {
         let content = '';
         try {
-          content = fs.readFileSync(path.join(rootDir, file), 'utf8');
+          content = readRegularFileSync(path.join(rootDir, file), 'utf8');
         } catch {
           // Gone or unreadable: it imports nothing.
         }
@@ -249,7 +250,7 @@ export function reopenReferencesThroughDeclaredPackages(
     if (!/\.d\.[cm]?ts$/i.test(file)) continue;
     let content = '';
     try {
-      content = fs.readFileSync(path.join(rootDir, file), 'utf8');
+      content = readRegularFileSync(path.join(rootDir, file), 'utf8');
     } catch {
       continue;
     }
@@ -391,6 +392,73 @@ export function reopenNameMatchedImports(
 const BARREL_LANGUAGES = new Set<Language>(['typescript', 'tsx', 'javascript', 'jsx']);
 
 /**
+ * Re-open, for the sync's sweep, the references through an object literal
+ * an edit changed the members of (#3015). `api.bar()` after `import { api }
+ * from './api'`, with `export const api = { foo, bar }`, binds to the member
+ * the literal names, and to the object itself when it names none. The
+ * caller's file is unchanged, and an edit that adds, drops or rebinds a
+ * member declares no name (`{ foo }` to `{ foo, bar }`, or `{ bar: baz }`),
+ * so neither the rebind nor the passes above re-open the call: it kept the
+ * old answer until the caller's file changed or the project was indexed again.
+ *
+ * For each constant or variable `files` export and another file imports, a
+ * literal still or no longer, one reference of each importer to each member is
+ * resolved again, and those that land elsewhere go back with the rest of their
+ * kind. An edit that leaves the members alone re-opens nothing. Returns the
+ * number re-opened.
+ */
+export function reopenReferencesThroughObjectMembers(
+  queries: QueryBuilder,
+  reader: ImportReader,
+  files: ReadonlyArray<{ path: string; language: Language }>,
+  resolveNow: (ref: UnresolvedReference) => { targetNodeId: string } | null,
+): number {
+  const stale: Array<Edge & { edgeId: number; sourceFilePath: string; sourceLanguage: Language }> = [];
+  for (const file of files) {
+    if (!ESM_IMPORT_LANGUAGES.has(file.language)) continue;
+    for (const holder of queries.getNodesByFile(file.path)) {
+      if (holder.kind !== 'constant' && holder.kind !== 'variable') continue;
+      const names = new Map<string, Set<string>>();
+      const bind = (filePath: string, name: string): void => {
+        const set = names.get(filePath) ?? new Set<string>();
+        set.add(name);
+        names.set(filePath, set);
+      };
+      for (const i of queries.getImportsInto(holder.id, holder.filePath)) {
+        if (i.refName === null || !ESM_IMPORT_LANGUAGES.has(i.language)) continue;
+        bind(i.filePath, i.refName);
+      }
+      // The object a module default-exports (#3393), `export default { … }`:
+      // a default import binds it, and its binding links the module's file.
+      if (holder.kind === 'constant' && holder.qualifiedName === 'default') {
+        for (const i of queries.getImportsInto(`file:${holder.filePath}`, holder.filePath)) {
+          if (i.refName === null || !ESM_IMPORT_LANGUAGES.has(i.language)) continue;
+          const name = i.refName;
+          if (reader.mappings(i.filePath, i.language).some((m) => m.isDefault && m.localName === name)) bind(i.filePath, name);
+        }
+      }
+      for (const [importer, bound] of names) {
+        // A name means one thing in a file but where a local hides it, so what
+        // one reference to a member lands on now stands for those that landed with it.
+        const now = new Map<string, boolean>();
+        for (const e of queries.getResolutionEdgesThrough(importer, [...bound])) {
+          const ref = resurrectRefFromDroppedEdge(e);
+          if (!ref || !bound.has(ref.referenceName.split('.')[0]!) || !ref.referenceName.includes('.')) continue;
+          const key = `${ref.referenceName}\0${ref.referenceKind}\0${e.target}`;
+          let moved = now.get(key);
+          if (moved === undefined) {
+            moved = resolveNow(ref)?.targetNodeId !== e.target;
+            now.set(key, moved);
+          }
+          if (moved) stale.push(e);
+        }
+      }
+    }
+  }
+  return reopenEdgeList(queries, stale);
+}
+
+/**
  * Re-open, for the sync's sweep, the references that reach a module through a
  * barrel when a file below the barrel appears or gains a definition. React
  * Router's `import:@/pages#HomePage` waits under the key of the module it
@@ -426,7 +494,7 @@ export function reopenReferencesThroughBarrels(
   if (level.length === 0) return 0;
   const waiting = new Set(queries.getFailedModuleKeys());
   const keys = new Set<string>();
-  const declared = new Set(queries.getNodesByFiles(level.map((module) => module.path)).map((node) => node.name));
+  const declared = new Set(withoutObjectDataMembers(queries.getNodesByFiles(level.map((module) => module.path))).map((node) => node.name));
   // The importers below a barrel, with the names it passes the files on as,
   // and with those of them the files never declare.
   const importers: Importers = new Map();

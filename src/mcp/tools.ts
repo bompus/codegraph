@@ -4,8 +4,9 @@
  * Defines the tools exposed by the CodeGraph MCP server.
  */
 
+import { readRegularFileSync } from '../file-limits';
 import type CodeGraph from '../index';
-import type { QueryPool } from './query-pool';
+import { isBusyAnswer, type QueryPool } from './query-pool';
 import { CodeGraphPackageVersion } from './version';
 import { extractCodeTokens, findNearestCodeGraphRoot, isSameIndexRoot } from '../directory';
 import { WslSharedIndexError } from '../db/wsl-shared-index';
@@ -38,6 +39,9 @@ import {
 import type { PendingFile } from '../sync';
 import type { Node, Edge, SearchResult, Subgraph, NodeKind, GraphStats, Language } from '../types';
 import type { NodeSpan } from '../db/queries';
+import { isObjectDataMember } from '../resolution/object-members';
+import { oneNameAnswer, onlyNamed } from './explore-one-name';
+import { asksOnlyForNamed, cutKeepingNamed, namedSymbols, sizeToNamed, type NamedSymbol } from './explore-named';
 import { isDistinctiveIdentifier, isQueryNameToken, isTestFile, isTestPath, normalizeNameToken, splitAtCjkSwitches, STOP_WORDS } from '../search/query-utils';
 import { groupDefinitions, isQualifiedSymbol, lastQualifierPart, matchesSymbol, qualifiedSymbolMatches } from '../graph/symbol-lookup';
 import { goPackageReaderFor } from '../graph/go-package';
@@ -55,16 +59,17 @@ import {
   realpathSync,
   statSync,
 } from 'fs';
-import { createHash } from 'crypto';
 import { MAX_SCAN_TOTAL_BYTES, QUOTED_SPAN, quotedProsePattern, scanFits, scanIndexedSource, scanQuotedProse } from './source-scan';
 import { clamp, validatePathWithinRoot, validateProjectPath, isConfigLeafNode, CONFIG_LEAF_LANGUAGES } from '../utils';
 import { guardLabel, guardsForFileSync, siteKey, supportsBranchGuards, warmBranchGuardGrammars } from '../graph/branch-guards';
 import { findDynamicBoundaries, type BoundarySite } from '../graph/dynamic-boundary-report';
 import { countImplementers } from '../graph/type-hierarchy';
+import { isLeftOutForSize } from '../extraction/grammars';
+import { testCodeReading } from '../graph/test-code';
 import { isNameGuess } from '../graph/edge-trust';
 import { isDocumentationNode } from '../graph/traversal';
 import { describeSynthesizedHop } from '../graph/synthesized-hop';
-import { callSiteLines, formatCallSiteLines } from '../graph/call-sites';
+import { callSiteLines, formatCallSiteLines, nonTestFirst } from '../graph/call-sites';
 import { DEFAULT_IMPACT_MAX_EDGES, DEFAULT_IMPACT_MAX_NODES, type CallSiteRow } from '../graph/traversal';
 import { isCopybookInclude, MAX_COPYBOOK_INCLUDES, type NamedCopybook } from '../graph/cobol-copybooks';
 import { groupFilesByPackage, packageGroupTitle, packageListingTitle } from '../graph/owning-package';
@@ -161,7 +166,7 @@ function wslSharedIndexGuidance(err: WslSharedIndexError): string {
  */
 export { PathRefusalError } from '../errors';
 import { PathRefusalError } from '../errors';
-import { indexedHashInput } from '../file-limits';
+import { fileDrift } from '../graph/file-drift';
 import { resolve as resolvePath, relative as relativePath, dirname } from 'path';
 
 /** Maximum output length to prevent context bloat (characters) */
@@ -486,7 +491,31 @@ export const EXPLORE_MODES: readonly ExploreMode[] = ['map', 'snippets', 'source
  * codegraph_node or mode: "source" only when it needs them.
  */
 export const DEFAULT_EXPLORE_MODE: ExploreMode = 'map';
+/** Names one explore looks up among the members of object literals: a question's, not a pasted log's. Each reads every list. */
+const EXPLORE_MEMBER_NAMES = 16;
+
+/** Looks a name up among those members for one explore, each name once. */
+type MemberLookup = (name: string) => Node[];
+function memberLookup(cg: CodeGraph): MemberLookup {
+  const known = new Map<string, Node[]>();
+  return (name) => {
+    if (!known.has(name) && known.size < EXPLORE_MEMBER_NAMES) known.set(name, cg.getMembersNamed(name));
+    return known.get(name) ?? [];
+  };
+}
+
+/**
+ * `nodes`, a name's, with the object-literal members listed under the name,
+ * unless a declaration has it: a function `timeout` is not lost among the
+ * settings of that name. (`withOwner`: the query says whose it is.)
+ */
+function withMembersNamed(nodes: Node[], membersNamed: MemberLookup, name: string, withOwner = false): Node[] {
+  return withOwner || nodes.every(isObjectDataMember) ? [...nodes, ...membersNamed(name)] : nodes;
+}
+
 const EXPLORE_MAP_MAX_CHARS = 4000;
+const MAP_FOLLOW_UP_NODE = 'For one symbol\'s body, call codegraph_node with its name and `includeCode: true` (a container returns its member outline).';
+const MAP_FOLLOW_UP_SOURCE = 'For the full source, call codegraph_explore with mode: "source".';
 const EXPLORE_SNIPPETS_MAX_CHARS = 8000;
 const EXPLORE_SNIPPET_LINES = 12;
 
@@ -498,7 +527,7 @@ export function exploreModeOption(value: unknown): ExploreMode | undefined {
 
 function projectExploreMode(projectRoot: string): ExploreMode | undefined {
   try {
-    const parsed = JSON.parse(readFileSync(resolvePath(projectRoot, 'codegraph.json'), 'utf8')) as {
+    const parsed = JSON.parse(readRegularFileSync(resolvePath(projectRoot, 'codegraph.json'), 'utf8')) as {
       explore?: { mode?: unknown };
     };
     return exploreModeOption(parsed?.explore?.mode);
@@ -619,6 +648,7 @@ export function compactExploreText(
   text: string,
   mode: Exclude<ExploreMode, 'source'>,
   nodeServed = true,
+  named: readonly NamedSymbol[] = [],
 ): string {
   type Section = 'preamble' | 'blast' | 'discussed' | 'relationships' | 'source' | 'pointers';
   let section: Section = 'preamble';
@@ -747,7 +777,9 @@ export function compactExploreText(
       continue;
     }
 
-    if (/^> \*\*Complete source for .*included above|source above is verbatim|do NOT re-read/i.test(line)) {
+    if (/^> \*\*Complete source for .*included above|source above is verbatim|do NOT re-read/i.test(line)
+      // A map shows no source, whole or trimmed.
+      || (mode === 'map' && /^> \*\*Verbatim source for .*included above|source above is complete and verbatim/i.test(line))) {
       continue;
     }
 
@@ -761,8 +793,9 @@ export function compactExploreText(
           if (mode === 'snippets') out.push(line);
           continue;
         }
-        // Injected symbol rows sit outside the fence, one per selected symbol.
-        if (line.startsWith('- ')) {
+        // Injected symbol rows sit outside the fence, one per selected symbol;
+        // an answer sized to named symbols has short bodies and a last note too.
+        if (line.startsWith('- ') || /^\d+\t/.test(line) || line.startsWith('> Only what you named')) {
           out.push(line);
           continue;
         }
@@ -859,17 +892,15 @@ export function compactExploreText(
   }
   flushOmissions();
 
-  let body = out.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd();
   const maxChars = mode === 'map' ? EXPLORE_MAP_MAX_CHARS : EXPLORE_SNIPPETS_MAX_CHARS;
-  if (body.length > maxChars) {
-    const cut = body.slice(0, maxChars - 160);
+  const body = cutKeepingNamed(out.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd(), named, (text) => {
+    if (text.length <= maxChars) return text;
+    const cut = text.slice(0, maxChars - 160);
     const at = cut.lastIndexOf('\n');
-    body = (at > 0 ? cut.slice(0, at) : cut)
+    return (at > 0 ? cut.slice(0, at) : cut)
       + '\n\n... (compact response truncated; narrow the query or name the symbols you need)';
-  }
-  const followUp = nodeServed
-    ? 'For one symbol\'s body, call codegraph_node with its name and `includeCode: true`; a container returns its member outline, so pass `mode: "source"` for its full body. For the full source, call codegraph_explore with mode: "source".'
-    : 'For the full source, call codegraph_explore with mode: "source".';
+  });
+  const followUp = nodeServed ? MAP_FOLLOW_UP_NODE : MAP_FOLLOW_UP_SOURCE;
   const hint = mode === 'map'
     ? `> Source omitted in compact map mode. ${followUp}`
     : `> Only the first ${EXPLORE_SNIPPET_LINES} lines of each returned excerpt are shown. ${followUp}`;
@@ -2339,12 +2370,33 @@ export interface ToolResult {
   _cgAnswerFiles?: AnswerFile[];
 }
 
+/** Options for {@link ToolHandler.execute}. */
+export interface ExecuteOptions {
+  /**
+   * Start the call now or not at all: when the handler is closing, the
+   * project's post-open catch-up is still running, or an attached pool has no
+   * idle warm worker (all busy, none started yet, or the pool gave up),
+   * `execute` returns {@link NOT_STARTED} at once instead of waiting, queueing
+   * or running on this thread. Without a pool the call runs in-process. For a caller with its own way to answer, the prompt hook
+   * (#3284), which should not hold a prompt behind other work.
+   */
+  startNow?: boolean;
+}
+
+/**
+ * What `execute` returns, by identity, for a `startNow` call it did not start.
+ * Never sent to a client as is: the caller checks for it.
+ */
+export const NOT_STARTED: ToolResult = Object.freeze({
+  content: Object.freeze([]) as unknown as ToolResult['content'],
+}) as ToolResult;
+
 /**
  * Common projectPath property for cross-project queries
  */
 const projectPathProperty: PropertySchema = {
   type: 'string',
-  description: 'Absolute path to the project to query (or any directory inside it) — codegraph uses the nearest .codegraph/ index at or above that path. Omit to use this session\'s default project. Pass it to query a second codebase, or when the server root has no index of its own (e.g. a monorepo where only sub-projects are indexed, so there is no default project).',
+  description: 'Another indexed project to query: an absolute path in it. Omit for this session\'s project.',
 };
 
 /**
@@ -2420,6 +2472,11 @@ export const tools: ToolDefinition[] = [
           description: 'Maximum callers per definition, 1–100 (default: 20)',
           default: 20,
         },
+        offset: {
+          type: 'number',
+          description: 'Callers to skip, to page past `limit` (default: 0)',
+          default: 0,
+        },
         projectPath: projectPathProperty,
       },
       required: ['symbol'],
@@ -2444,6 +2501,11 @@ export const tools: ToolDefinition[] = [
           type: 'number',
           description: 'Maximum callees per definition, 1–100 (default: 20)',
           default: 20,
+        },
+        offset: {
+          type: 'number',
+          description: 'Callees to skip, to page past `limit` (default: 0)',
+          default: 0,
         },
         projectPath: projectPathProperty,
       },
@@ -2478,40 +2540,29 @@ export const tools: ToolDefinition[] = [
   },
   {
     name: 'codegraph_node',
-    description: 'Two modes. (1) Read a file: pass `file` (a path or basename) with no `symbol` to get that file\'s current on-disk source with line numbers in Read\'s shape (`<n>\\t<line>`, safe to Edit from), narrowable with `offset`/`limit`, plus a one-line note of which files depend on it. (2) One symbol you can name: its location, signature, verbatim source (includeCode=true; a container returns its member outline) and caller/callee trail in one call, so before changing it you see what calls it and what your edit would break. For an ambiguous name it returns every matching definition\'s body; pass `file`/`line` to pin one. Use codegraph_explore for several related symbols or the full flow.',
+    description: 'One symbol by name: location, signature, callers and callees. includeCode adds its source, safe to Edit from. With only file: that file\'s current text, line-numbered.',
     inputSchema: {
       type: 'object',
       properties: {
         symbol: {
           type: 'string',
-          description: 'Name of the symbol to read (symbol mode). Omit it and pass `file` alone to read a whole file like Read.',
+          description: 'Symbol name.',
         },
         includeCode: {
           type: 'boolean',
-          description: 'Symbol mode: include the symbol\'s source (default: false). A container returns its member outline; use codegraph_explore mode: "source" for its full body. Ignored in file mode, which always returns source unless `symbolsOnly` is set.',
+          description: 'Add the symbol\'s source (a container returns its member outline).',
           default: false,
         },
         file: {
           type: 'string',
-          description: 'A file path or basename (e.g. "harness.rs", "src/auth/session.ts"). Pass it alone (no symbol) to read the file like the Read tool — its full source with line numbers + which files depend on it. Or pass it WITH a symbol to disambiguate an overloaded name to the definition in this file.',
-        },
-        offset: {
-          type: 'number',
-          description: 'File mode: 1-based line to start reading from, exactly like Read\'s offset. Defaults to the start of the file.',
-        },
-        limit: {
-          type: 'number',
-          description: 'File mode: maximum number of lines to return, exactly like Read\'s limit. Defaults to the whole file (capped at 2000 lines, like Read).',
-        },
-        symbolsOnly: {
-          type: 'boolean',
-          description: 'File mode: return just the file\'s symbol map + dependents (a cheap structural overview) instead of its source.',
-          default: false,
+          description: 'File that defines it, when the name is ambiguous.',
         },
         line: {
           type: 'number',
-          description: 'Symbol mode only: disambiguate to the definition at/around this line (use with the file:line a trail showed you).',
+          description: 'Pick the definition at or near this line.',
         },
+        offset: { type: 'number', description: 'File: first line.' },
+        limit: { type: 'number', description: 'File: line count.' },
         projectPath: projectPathProperty,
       },
       required: [],
@@ -2523,22 +2574,17 @@ export const tools: ToolDefinition[] = [
   },
   {
     name: 'codegraph_explore',
-    description: 'Returns a compact map of the code relevant to a query by default: the matching symbols with file:line and signatures, the call path among the named symbols — including dynamic-dispatch hops grep cannot follow — and, when it fits, a summary of what depends on them. It does not include source bodies. It is for deciding where to look; before editing a symbol, call codegraph_node with its name and includeCode: true (or pass mode: "source") for the verbatim, line-numbered source. Use it first for questions about indexed code (how X works, where X is, a flow, a bug, a documentation section). The query is a natural-language question or a bag of symbol names and file paths; named items are prioritised, and a question about the working changes ("my changes", "this branch", `main..HEAD`) is answered from the git diff. Output is capped at about 4K characters in map mode and 8K in snippets; source mode uses the project-sized 13K–24K cap. Treat source returned by mode "source" as already Read, except files the response flags as pending sync or changed on disk. It does not return files codegraph does not index, such as most configs. One call usually covers a question.',
+    description: 'The code relevant to a question or to named symbols: signatures, file:line, the call path between them (dynamic dispatch included), callers. Use it first for how code works, where something is, or what the working changes affect.',
     inputSchema: {
       type: 'object',
       properties: {
         query: {
           type: 'string',
-          description: 'Symbol names, file names, or short code terms to explore (e.g., "AuthService loginUser session-manager", "GraphTraverser BFS impact traversal.ts"). For a flow question, name the symbols spanning the flow (e.g. "mutateElement renderScene"). A natural-language question works too.',
+          description: 'A question, or symbol and file names. For a flow, name the symbols at both ends.',
         },
         maxFiles: {
           type: 'number',
-          description: 'Maximum number of files to include, 1–20. Omit it to use a default sized to the project (4 files below 150 indexed files, 5 below 500, 8 otherwise); when omitted and the query quotes a literal, the cap rises to the number of files holding it, up to 12. In source mode the total is also capped by characters (about 13K–24K by project size), so a higher maxFiles spreads that budget over more files rather than returning more text.',
-        },
-        mode: {
-          type: 'string',
-          enum: ['map', 'snippets', 'source'],
-          description: 'Output shape. "map" (the default unless codegraph.json explore.mode or CODEGRAPH_EXPLORE_MODE overrides it) returns symbols, file:line, signatures, the flow and blast radius without source bodies. "snippets" adds the first 12 lines of each returned excerpt. "source" returns the full verbatim, line-numbered source (the previous behavior).',
+          description: 'Files to include, 1–20 (default: by project size).',
         },
         projectPath: projectPathProperty,
       },
@@ -2551,55 +2597,55 @@ export const tools: ToolDefinition[] = [
   },
   {
     name: 'codegraph_sessions',
-    description: 'Search this project\'s earlier agent sessions — what a previous session asked, decided, tried or was told — when the question is about rationale or history rather than code ("why is X like this", "what did the last session do about Y", "did we already try Z"). Full-text search (stemmed, ranked) over the prose of Claude Code, Codex, Cursor/T3, OpenCode, AGY, Devin, and Grok transcripts for this project, plus the last 2000 git commit messages: prompts, replies, compaction summaries; tool traffic stays out. Each hit names its session id (`claude:`, `codex:`, `cursor:`, `opencode:`, `agy:`, `devin:`, `grok:`, or `git:` for commits), role, time, transcript path and the matching passage. Common words are dropped; passages holding every remaining word come first, then passages holding some of them, marked "some words". Harness-injected text (skill bodies, system reminders, summarizer input) is not indexed. Not for code questions — codegraph_explore answers those.',
+    description: 'Search this project\'s earlier agent sessions and git commit messages for why something is the way it is, or what a past session decided or tried. Not for code questions.',
     inputSchema: {
       type: 'object',
       properties: {
         query: {
           type: 'string',
-          description: 'Words to find, e.g. "turn readiness dedupe" or "why liftoff flag". Stems match ("merging" finds "merged"); punctuation is ignored.',
+          description: 'Words to find; stems match.',
         },
         limit: {
           type: 'number',
-          description: 'Maximum hits (default: 10)',
+          description: 'Maximum hits.',
           default: 10,
         },
         role: {
           type: 'string',
-          description: 'Only one kind of doc: "user" (prompts), "assistant" (replies), "summary" (compaction summaries) or "commit" (git commit messages).',
+          description: 'Only prompts, replies, compaction summaries or commits.',
           enum: ['user', 'assistant', 'summary', 'commit'],
         },
         sinceDays: {
           type: 'number',
-          description: 'Only docs from the last N days.',
+          description: 'Only the last N days.',
         },
         until: {
           type: 'string',
-          description: 'Only docs before this date ("2026-10-20", read as UTC) or timestamp with its zone ("2026-10-20T05:00:00-06:00"). With sinceDays it bounds a window.',
+          description: 'Only before this date (UTC) or timestamp with its zone.',
         },
         session: {
           type: 'string',
-          description: 'Only one session: its id or a prefix of it.',
+          description: 'Only this session id or prefix.',
         },
         any: {
           type: 'boolean',
-          description: 'OR the words instead of requiring all of them (default: false).',
+          description: 'Match any word instead of preferring all.',
           default: false,
         },
         full: {
           type: 'boolean',
-          description: 'Return each hit\'s whole passage instead of a short snippet, up to 16,000 bytes in all; later hits keep their snippet (default: false).',
+          description: 'Whole passages instead of snippets, up to 16,000 bytes.',
           default: false,
         },
         context: {
           type: 'number',
-          description: 'With full: also return this many neighbouring passages (0-5) on each side of every hit, from the same transcript; they spend the same 16,000-byte budget after the hits themselves (default: 0).',
+          description: 'With full: neighbouring passages (0-5) on each side.',
           default: 0,
         },
         projects: {
           type: 'array',
           items: { type: 'string' },
-          description: 'Experimental: search these projects\' session histories in one call instead of one project (at most 5 absolute paths, each inside a project that has a .codegraph/). Hits name their project and are interleaved by each project\'s own ranking. Leave projectPath out when you use it. A project that has no transcripts, or has turned sessions off, is listed as skipped.',
+          description: 'Search these indexed projects instead (up to 5 absolute paths); leave projectPath out.',
         },
         projectPath: projectPathProperty,
       },
@@ -2741,7 +2787,14 @@ function withRequiredProjectPath(defs: ToolDefinition[]): ToolDefinition[] {
     if (required.includes('projectPath')) return tool;
     return {
       ...tool,
-      inputSchema: { ...tool.inputSchema, required: [...required, 'projectPath'] },
+      inputSchema: {
+        ...tool.inputSchema,
+        properties: {
+          ...tool.inputSchema.properties,
+          projectPath: { type: 'string', description: 'The indexed project to query: an absolute path in it. This session has no default project.' },
+        },
+        required: [...required, 'projectPath'],
+      },
     };
   });
 }
@@ -2756,10 +2809,30 @@ export function getStaticTools(): ToolDefinition[] {
   const raw = process.env.CODEGRAPH_MCP_TOOLS;
   if (!raw || !raw.trim()) {
     const surface = defaultSurfaceFor(exploreModeWithoutProject() ?? DEFAULT_EXPLORE_MODE);
-    return tools.filter(t => surface.has(t.name.replace(/^codegraph_/, '')));
+    return withExploreBodies(tools.filter(t => surface.has(t.name.replace(/^codegraph_/, ''))));
   }
   const allow = new Set(raw.split(',').map(s => s.trim().replace(/^codegraph_/, '')).filter(Boolean));
-  return allow.size ? tools.filter(t => allow.has(t.name.replace(/^codegraph_/, ''))) : tools;
+  return withExploreBodies(allow.size ? tools.filter(t => allow.has(t.name.replace(/^codegraph_/, ''))) : tools);
+}
+
+/**
+ * Explore's `mode` argument, listed only where `codegraph_node` is not: it is
+ * then the one way to a body, and explore's own follow-up line names it. Beside
+ * `codegraph_node` it stays out, because agents told about it ask for whole
+ * source instead of the map (docs/benchmarks/mcp-context-cost-2026-12-23.md).
+ */
+function withExploreBodies(defs: ToolDefinition[]): ToolDefinition[] {
+  if (defs.some(t => t.name === 'codegraph_node')) return defs;
+  return defs.map(t => t.name !== 'codegraph_explore' ? t : {
+    ...t,
+    inputSchema: {
+      ...t.inputSchema,
+      properties: {
+        ...t.inputSchema.properties,
+        mode: { type: 'string', enum: ['map', 'snippets', 'source'], description: 'map: no bodies. source: line-numbered source.' },
+      },
+    },
+  });
 }
 
 /**
@@ -2767,16 +2840,17 @@ export function getStaticTools(): ToolDefinition[] {
  * code tool that reliably earns its place: one capped call returns the verbatim
  * source of the relevant symbols grouped by file. Every other code tool is a
  * narrower slice of what explore already does, and presence itself steers
- * mis-picks, so they are no longer LISTED to agents. `codegraph_sessions` is
- * listed beside it because it answers a different question (what an earlier
- * session decided) from a different corpus (transcripts, not code) — nothing in
- * explore covers it, so it cannot cause a mis-pick against explore.
+ * mis-picks, so they are no longer LISTED to agents. Each listed tool also costs
+ * its definition on every request: `codegraph_sessions` cost about 720 tokens
+ * a request for a question agents rarely ask, so it is opt-in too
+ * (`CODEGRAPH_MCP_TOOLS=explore,node,sessions`; the CLI's `codegraph sessions`
+ * needs nothing).
  *
- * The other defined tools (`node`, `search`, `callers`, plus callees/impact/files/
+ * The other defined tools (`node`, `sessions`, `search`, `callers`, plus callees/impact/files/
  * status) remain fully functional — handlers stay, the library API and CLI are
  * untouched, and `CODEGRAPH_MCP_TOOLS=explore,node,...` re-enables any of them.
  */
-const DEFAULT_MCP_TOOLS = new Set(['explore', 'sessions']);
+const DEFAULT_MCP_TOOLS = new Set(['explore']);
 
 /**
  * The default surface for one output mode. A compact response carries no source
@@ -2842,6 +2916,35 @@ export interface ProjectLifecycle {
   open(root: string, open: () => CodeGraph): CodeGraph;
   activate(cg: CodeGraph): Promise<void>;
   release(cg: CodeGraph): void | Promise<void>;
+}
+
+/** A non-negative whole `offset` argument; anything else is 0. */
+function listOffset(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
+}
+
+/**
+ * The note closing a flat callers/callees list: which slice of how many it
+ * shows and how to see the rest (#1639, #1674). Empty when the list is whole.
+ * A page with no marker reads as the complete set, and an agent under-counts
+ * from it.
+ */
+function pageNote(noun: 'callers' | 'callees', total: number, offset: number, limit: number): string {
+  if (offset === 0) {
+    return total > limit
+      ? `\n\n> Showing ${limit} of ${total} ${noun}; pass \`limit\` (up to 100) to widen, or \`offset: ${limit}\` for the next page.`
+      : '';
+  }
+  if (offset >= total) return `\n\n> No ${noun} at offset ${offset}; there are ${total}.`;
+  const end = Math.min(total, offset + limit);
+  const next = end < total ? `; pass \`offset: ${end}\` for the next page` : '';
+  return `\n\n> Showing ${noun} ${offset + 1}-${end} of ${total}${next}.`;
+}
+
+/** The first line of a paged per-definition section: which slice of how many. */
+function sectionRange(total: number, offset: number, limit: number): string {
+  if (offset >= total) return `- (none at offset ${offset}; there are ${total})`;
+  return `- (${offset + 1}-${Math.min(total, offset + limit)} of ${total})`;
 }
 
 /**
@@ -3118,9 +3221,9 @@ export class ToolHandler {
     // DEFAULT_MCP_TOOLS for the evidence). An allowlist replaces the
     // default entirely, so any defined tool can be re-enabled.
     const surface = this.defaultSurface();
-    let visible = allow
+    let visible = withExploreBodies(allow
       ? tools.filter(t => allow.has(t.name.replace(/^codegraph_/, '')))
-      : tools.filter(t => surface.has(t.name.replace(/^codegraph_/, '')));
+      : tools.filter(t => surface.has(t.name.replace(/^codegraph_/, ''))));
     // No default project loaded → no-root-index case (#993): a gateway server
     // started outside any repo, or a monorepo root whose indexes live in
     // sub-projects. With nothing to fall back to, EVERY call needs an explicit
@@ -3168,7 +3271,10 @@ export class ToolHandler {
         // Not a code tool; a small repo's session history is as searchable as a large one's.
         'codegraph_sessions',
       ]);
-      if (fileCount < TINY_REPO_FILE_THRESHOLD) {
+      // The gate trims only the default surface. An explicit
+      // CODEGRAPH_MCP_TOOLS allowlist is the operator's choice and wins on
+      // any repo size, so every tool it names stays listed (#3462).
+      if (!allow && fileCount < TINY_REPO_FILE_THRESHOLD) {
         visible = visible.filter(t => TINY_REPO_CORE_TOOLS.has(t.name));
       }
 
@@ -3176,7 +3282,7 @@ export class ToolHandler {
         if (tool.name === 'codegraph_explore') {
           return {
             ...tool,
-            description: `${tool.description} Exploration guidance — advisory only, NOT a quota: ~${budget} focused calls usually cover this project (${fileCount.toLocaleString()} files indexed), and extra calls are never rejected or rate-limited.`,
+            description: `${tool.description} About ${budget} calls usually cover this project (${fileCount.toLocaleString()} files indexed; advisory only, NOT a quota).`,
           };
         }
         return tool;
@@ -3646,28 +3752,9 @@ export class ToolHandler {
     const now = Date.now();
     const hit = this.driftCache.get(key);
     if (hit && now - hit.at < ToolHandler.DRIFT_TTL_MS) return hit.stale;
-    let stale = false;
-    try {
-      const rec = cg.getFile(relPath);
-      const absPath = rec ? validatePathWithinRoot(root, relPath) : null;
-      if (rec && absPath && existsSync(absPath)) {
-        const st = statSync(absPath);
-        // Same freshness test as the sync fast path (extraction/index.ts):
-        // equal size + equal floored mtime ⇒ unchanged, no read needed.
-        if (st.size !== rec.size || Math.floor(st.mtimeMs) !== Math.floor(rec.modifiedAt)) {
-          // A file over the index's size limit is stored as its size stamp
-          // (#1910), so it is compared as one, without reading it.
-          const data = indexedHashInput(st.size, () => content ?? readFileSync(absPath, 'utf-8'));
-          // Must stay byte-identical to extraction's `hashContent` (sha256 over
-          // the utf-8 string) — the identical-rewrite test in
-          // mcp-stale-slice.test.ts pins the parity. Inlined (not imported)
-          // to keep the extraction module off the MCP startup path.
-          stale = createHash('sha256').update(data).digest('hex') !== rec.contentHash;
-        }
-      }
-    } catch {
-      stale = false;
-    }
+    // The check itself is shared with the CLI's read commands (#3260). A file
+    // gone from disk isn't flagged here: the not-found paths answer for it.
+    const stale = fileDrift(cg, relPath, content) === 'changed';
     this.driftCache.set(key, { at: now, stale });
     return stale;
   }
@@ -3824,6 +3911,7 @@ export class ToolHandler {
     exploreMode?: unknown,
     advertisedMode?: unknown,
     indexVersionWarnings?: IndexVersionWarningState,
+    opts: ExecuteOptions = {},
   ): Promise<ToolResult> {
     // A cross-project session search (experimental) names its projects itself and
     // needs no default one: anchor the call on the first listed project that has an
@@ -3835,7 +3923,9 @@ export class ToolHandler {
       if (anchor) args = { ...args, projectPath: anchor };
       else allProjectsSkipped = listed.length > 0;
     }
-    if (this.closing) return this.textResult('This MCP session is closing; retry with a connected session.');
+    if (this.closing) {
+      return opts.startNow ? NOT_STARTED : this.textResult('This MCP session is closing; retry with a connected session.');
+    }
     this.activeCalls++;
     try {
       // Block the first tool call on the engine's post-open reconcile so we
@@ -3847,6 +3937,7 @@ export class ToolHandler {
       // Catch-up failures are logged by the engine; we proceed regardless so a
       // transient sync error never breaks tools.
       if (this.catchUpGate) {
+        if (opts.startNow) return NOT_STARTED;
         const gate = this.catchUpGate;
         await this.awaitCatchUpGate(gate);
       }
@@ -3893,6 +3984,10 @@ export class ToolHandler {
       }
 
       const project = await this.getCodeGraph(args.projectPath as string | undefined);
+      if (opts.startNow && project.hasPendingIndexRecovery?.()) {
+        void this.awaitIndexRecovery(project); // not time-boxed, so started but not waited on
+        return NOT_STARTED;
+      }
       await this.awaitIndexRecovery(project);
       // Recover a watcher disabled by prolonged lock contention on the next call.
       // The stale banner remains until the watcher finishes its full scan;
@@ -3950,13 +4045,25 @@ export class ToolHandler {
       const pooled = !!(
         this.queryPool &&
         this.queryPool.healthy &&
-        (this.queryPool.ready || (await this.queryPool.awaitReady()))
+        (this.queryPool.ready || (!opts.startNow && (await this.queryPool.awaitReady())))
       );
       const projectPath = pooled ? args.projectPath ?? this.cg?.getProjectRoot() : undefined;
       const wasDegraded = project.isWatcherDegraded?.();
-      const raw = (pooled && projectPath)
-        ? await this.queryPool!.run(toolName, { ...dispatchArgs, projectPath })
-        : await this.executeReadTool(toolName, dispatchArgs);
+      let raw: ToolResult;
+      if (pooled && projectPath) {
+        const call = { ...dispatchArgs, projectPath };
+        // `startNow`: an idle worker or none, never a place in the queue.
+        const started = opts.startNow ? this.queryPool!.tryRun(toolName, call) : this.queryPool!.run(toolName, call);
+        if (!started) return NOT_STARTED;
+        raw = await started;
+        // Started, but not done within the pool's own limit: still no answer.
+        if (opts.startNow && isBusyAnswer(raw)) return NOT_STARTED;
+      } else {
+        // A pool that cannot take the call: running it here would hold this
+        // thread, and with it every session the daemon serves.
+        if (opts.startNow && this.queryPool) return NOT_STARTED;
+        raw = await this.executeReadTool(toolName, dispatchArgs);
+      }
       const answeredFrom = raw._cgAnswerFiles;
       delete raw._cgAnswerFiles;
       if (!raw.isError && answeredFrom && (wasDegraded || project.isWatcherDegraded?.())) {
@@ -4154,6 +4261,7 @@ export class ToolHandler {
     const results = cg.searchNodes(query, {
       limit,
       kinds: kind ? [kind as NodeKind] : undefined,
+      listedMembers: true,
     });
 
     if (results.length === 0) {
@@ -4203,7 +4311,8 @@ export class ToolHandler {
     if (typeof symbol !== 'string') return symbol;
 
     const cg = this.getCodeGraph(args.projectPath as string | undefined);
-    const limit = clamp((args.limit as number) || 20, 1, 100);
+    const limit = Math.floor(clamp((args.limit as number) || 20, 1, 100));
+    const offset = listOffset(args.offset);
     const fileFilter = typeof args.file === 'string' ? args.file : undefined;
 
     const allMatches = this.findAllSymbols(cg, symbol);
@@ -4218,7 +4327,9 @@ export class ToolHandler {
       : '';
 
     // Every site of each caller (#2909): one row per caller, at the lines its
-    // calls sit on, and the symbol itself when it calls itself.
+    // calls sit on, and the symbol itself when it calls itself. Callers outside
+    // tests come first, so a cap never shows tests in their place.
+    const isTest = this.testCodeReading(cg);
     const collect = (defNodes: Node[]) => {
       const callers: Node[] = [];
       const labels = new Map<string, string>();
@@ -4240,7 +4351,7 @@ export class ToolHandler {
         }
       }
       const locations = new Map(callers.map((n) => [n.id, this.callSiteLocation(n, sites.get(n.id) ?? [])]));
-      return { callers, labels, locations, recursive };
+      return { callers: nonTestFirst(callers, isTest), labels, locations, recursive };
     };
 
     // Single definition (or same-file overloads): the familiar flat list.
@@ -4254,10 +4365,8 @@ export class ToolHandler {
       const note = fileFilter && !filteredOut ? '' : allMatches.note;
       // Say when the cap cut the list (#1639, #1674): a truncated answer with
       // no marker reads as the complete set, and an agent under-counts from it.
-      const cut = callers.length > limit
-        ? `\n\n> Showing ${limit} of ${callers.length} callers; pass \`limit\` (up to 100) to widen.`
-        : '';
-      const formatted = this.formatNodeList(callers.slice(0, limit), `Callers of ${symbol}`, labels, locations, recursive) + cut + note + filterNote;
+      const cut = pageNote('callers', callers.length, offset, limit);
+      const formatted = this.formatNodeList(callers.slice(offset, offset + limit), `Callers of ${symbol}`, labels, locations, recursive) + cut + note + filterNote;
       return this.answerResult(cg, this.truncateOutput(formatted), answerPaths);
     }
 
@@ -4274,11 +4383,12 @@ export class ToolHandler {
         lines.push('- (no callers)');
         continue;
       }
-      for (const node of callers.slice(0, limit)) {
+      if (offset > 0) lines.push(sectionRange(callers.length, offset, limit));
+      for (const node of callers.slice(offset, offset + limit)) {
         lines.push(this.formatNodeListEntry(node, labels, locations, recursive));
       }
-      if (callers.length > limit) {
-        lines.push(`- … +${callers.length - limit} more (pass \`limit\` to widen)`);
+      if (callers.length > offset + limit) {
+        lines.push(`- … +${callers.length - offset - limit} more (pass \`limit\` to widen, or \`offset: ${offset + limit}\` for the next page)`);
       }
     }
     return this.answerResult(cg, this.truncateOutput(lines.join('\n') + filterNote), answerPaths);
@@ -4292,7 +4402,8 @@ export class ToolHandler {
     if (typeof symbol !== 'string') return symbol;
 
     const cg = this.getCodeGraph(args.projectPath as string | undefined);
-    const limit = clamp((args.limit as number) || 20, 1, 100);
+    const limit = Math.floor(clamp((args.limit as number) || 20, 1, 100));
+    const offset = listOffset(args.offset);
     const fileFilter = typeof args.file === 'string' ? args.file : undefined;
 
     const allMatches = this.findAllSymbols(cg, symbol);
@@ -4338,10 +4449,8 @@ export class ToolHandler {
       const note = fileFilter && !filteredOut ? '' : allMatches.note;
       // Say when the cap cut the list (#1639, #1674): a truncated answer with
       // no marker reads as the complete set, and an agent under-counts from it.
-      const cut = callees.length > limit
-        ? `\n\n> Showing ${limit} of ${callees.length} callees; pass \`limit\` (up to 100) to widen.`
-        : '';
-      const formatted = this.formatNodeList(callees.slice(0, limit), `Callees of ${symbol}`, labels, undefined, recursive) + cut + note + filterNote;
+      const cut = pageNote('callees', callees.length, offset, limit);
+      const formatted = this.formatNodeList(callees.slice(offset, offset + limit), `Callees of ${symbol}`, labels, undefined, recursive) + cut + note + filterNote;
       return this.answerResult(cg, this.truncateOutput(formatted), answerPaths);
     }
 
@@ -4356,11 +4465,12 @@ export class ToolHandler {
         lines.push('- (no callees)');
         continue;
       }
-      for (const node of callees.slice(0, limit)) {
+      if (offset > 0) lines.push(sectionRange(callees.length, offset, limit));
+      for (const node of callees.slice(offset, offset + limit)) {
         lines.push(this.formatNodeListEntry(node, labels, undefined, recursive));
       }
-      if (callees.length > limit) {
-        lines.push(`- … +${callees.length - limit} more (pass \`limit\` to widen)`);
+      if (callees.length > offset + limit) {
+        lines.push(`- … +${callees.length - offset - limit} more (pass \`limit\` to widen, or \`offset: ${offset + limit}\` for the next page)`);
       }
     }
     return this.answerResult(cg, this.truncateOutput(lines.join('\n') + filterNote), answerPaths);
@@ -4960,6 +5070,11 @@ export class ToolHandler {
     return `candidates for key \`${site.key}\`: ${list.join(', ')}`;
   }
 
+  /** Whether a caller is test code, for one answer; each file is read once. */
+  private testCodeReading(cg: CodeGraph): (node: Node) => boolean {
+    return testCodeReading(cg.getProjectRoot());
+  }
+
   /**
    * Compact "blast radius" for the entry symbols of an explore result: who
    * depends on each (callers) and which test files cover it — LOCATIONS ONLY,
@@ -5046,16 +5161,15 @@ export class ToolHandler {
    * The rationale behind a symbol ("why is it like this") lives there, and
    * `codegraph_sessions` with the name reads it.
    */
-  private buildDiscussedSection(projectRoot: string, subgraph: Subgraph): string {
-    const names = subgraph.roots
-      .map((id) => subgraph.nodes.get(id)?.name)
-      .filter((n): n is string => !!n)
-      .slice(0, 5);
+  private buildDiscussedSection(projectRoot: string, names: readonly string[]): string {
     // Never let history break a code answer: any failure drops the section.
     try {
       const mentions = sessionsMentioning(projectRoot, names);
       if (mentions.size === 0) return '';
-      const lines = ['**Discussed in earlier sessions** (codegraph_sessions with the name reads them)', ''];
+      const how = this.isToolServed('codegraph_sessions')
+        ? 'codegraph_sessions with the name reads them'
+        : `\`codegraph sessions <name> --path ${JSON.stringify(projectRoot)}\` in a shell reads them`;
+      const lines = [`**Discussed in earlier sessions** (${how})`, ''];
       for (const [name, { total, recent }] of mentions) {
         const list = recent.map((m) => `${m.session} (${String(m.ts).slice(0, 10)})`).join(', ');
         const more = total > recent.length ? `, +${total - recent.length} more` : '';
@@ -5077,6 +5191,7 @@ export class ToolHandler {
     const FILE_CAP = 4; // caller files listed per symbol before "+N more"
     const TEMPLATE_VIEW_FILE = /\.(?:cshtml|razor|vue|svelte|astro)$/i;
     const rel = (p: string) => p.replace(/\\/g, '/');
+    const isTest = this.testCodeReading(cg);
     const entries: string[] = [];
     for (const root of roots) {
       const dups = this.nearDuplicateNote(cg, root);
@@ -5095,9 +5210,10 @@ export class ToolHandler {
         continue;
       }
 
-      const callerFiles = [...new Set(uniq.map((n) => rel(n.filePath)))];
-      const testFiles = callerFiles.filter((f) => isTestFile(f));
-      const nonTest = callerFiles.filter((f) => !isTestFile(f));
+      // By caller, not by file: a Rust file holds its `#[cfg(test)] mod tests`
+      // next to the production code it tests.
+      const testFiles = [...new Set(uniq.filter(isTest).map((n) => rel(n.filePath)))];
+      const nonTest = [...new Set(uniq.filter((n) => !isTest(n)).map((n) => rel(n.filePath)))];
 
       // A view depends on a helper across a layer, and is easily outnumbered by
       // same-language callers: one flat cap showed none of a helper's 22 views
@@ -5112,7 +5228,7 @@ export class ToolHandler {
       const where = (codeFiles.length > 0 ? ` in ${shown}${more}` : '') + views;
       const tests = testFiles.length > 0
         ? `; tests: ${testFiles.slice(0, FILE_CAP).map((f) => `\`${f}\``).join(', ')}${testFiles.length > FILE_CAP ? ` +${testFiles.length - FILE_CAP}` : ''}`
-        : this.indirectTestNote(cg, callers, rel);
+        : this.indirectTestNote(cg, callers, rel, isTest);
 
       entries.push(
         `- \`${root.name}\` (${rel(root.filePath)}:${root.startLine}) — ${uniq.length} caller${uniq.length === 1 ? '' : 's'}${where}${tests}${dupNote}`,
@@ -5185,13 +5301,17 @@ export class ToolHandler {
    * A production helper can reach a test through another caller, so search
    * up to three hops. Report exhaustion separately to keep absence claims honest.
    */
-  private callerTests(cg: CodeGraph, directCallers: Array<{ node: Node; edge: Edge }>): {
+  private callerTests(
+    cg: CodeGraph,
+    directCallers: Array<{ node: Node; edge: Edge }>,
+    isTest: (n: Node) => boolean = (n) => isTestPath(n.filePath),
+  ): {
     callers: Array<{ node: Node; edge: Edge }>; exhausted: boolean;
   } {
     const MAX_HOPS = 3; // direct callers are hop 1
     const BUDGET = 64;  // getCallers lookups per entry — bounds god-fan-in symbols
     let budget = BUDGET;
-    const direct = directCallers.filter(c => isTestPath(c.node.filePath));
+    const direct = directCallers.filter(c => isTest(c.node));
     if (direct.length > 0) return { callers: direct, exhausted: false };
     const visited = new Set(directCallers.map(c => c.node.id));
     let frontier = directCallers;
@@ -5208,7 +5328,7 @@ export class ToolHandler {
         const n = c?.node;
         if (!n || visited.has(n.id)) continue;
         visited.add(n.id);
-        if (isTestPath(n.filePath)) found.push(c);
+        if (isTest(n)) found.push(c);
         else next.push(c);
       }
       if (found.length > 0) return { callers: found, exhausted: budget <= 0 };
@@ -5217,8 +5337,10 @@ export class ToolHandler {
     return { callers: [], exhausted: budget <= 0 };
   }
 
-  private indirectTestNote(cg: CodeGraph, directCallers: Array<{ node: Node; edge: Edge }>, rel: (p: string) => string): string {
-    const found = this.callerTests(cg, directCallers);
+  private indirectTestNote(cg: CodeGraph, directCallers: Array<{ node: Node; edge: Edge }>, rel: (p: string) => string, isTest: (n: Node) => boolean): string {
+    // An example or a fixture is no test, so a path still counts only by isTestPath.
+    const found = this.callerTests(cg, directCallers,
+      (n) => isTestPath(n.filePath) || (isTest(n) && !isTestFile(n.filePath)));
     const files = [...new Set(found.callers.map(c => rel(c.node.filePath)))];
     if (files.length > 0) {
       const shown = files.slice(0, 2).map(f => `\`${f}\``).join(', ');
@@ -5361,6 +5483,37 @@ export class ToolHandler {
     }
   }
 
+  /**
+   * The map for a query that is one symbol's name, or null when it is another
+   * kind of query or a file changed since it was indexed: the general map then
+   * answers, with its handling of changed files.
+   */
+  private oneNameMap(cg: CodeGraph, membersNamed: MemberLookup, query: string, nodeServed: boolean): ToolResult | null {
+    const symbol = onlyNamed(query, (name, withOwner) => withMembersNamed(cg.getNodesByName(name), membersNamed, name, withOwner), goPackageReaderFor(cg));
+    if (!symbol) return null;
+    const isTest = this.testCodeReading(cg);
+    const heading = `**Exploration: ${query.replace(/\s+/g, ' ').trim().slice(0, 160)}**\n\n`;
+    const discussed = this.buildDiscussedSection(cg.getProjectRoot(), [symbol.name]).trimEnd();
+    const answer = oneNameAnswer({
+      cg,
+      maxChars: EXPLORE_MAP_MAX_CHARS - heading.length - discussed.length,
+      readLines: (file) => {
+        const absolute = validatePathWithinRoot(cg.getProjectRoot(), file);
+        if (!absolute || this.isFileStaleOnDisk(cg, file)) return null;
+        try { return readFileSync(absolute, 'utf8').split(/\r?\n/); } catch { return null; }
+      },
+      isTest,
+      isStale: (file) => this.isFileStaleOnDisk(cg, file),
+      label: (edge) => this.synthEdgeNote(edge) ?? this.edgeLabel(edge),
+      indirectTests: (users) => this.indirectTestNote(cg, users.map((node) => ({ node, edge: null! })), (p) => p, isTest),
+    }, symbol);
+    if (!answer) return null;
+    const text = `${heading}${answer.text}${discussed && `\n\n${discussed}`}\n\n> ${nodeServed ? MAP_FOLLOW_UP_NODE : MAP_FOLLOW_UP_SOURCE}\n`;
+    const result = this.answerResult(cg, text, answer.files);
+    result[EXPLORE_EMISSION_KEY] = { projectRoot: cg.getProjectRoot(), query, files: [], sourceBytes: 0, responseBytes: text.length };
+    return result;
+  }
+
   private async handleExplore(
     args: Record<string, unknown>,
     sessionMode?: unknown,
@@ -5386,6 +5539,7 @@ export class ToolHandler {
     ) ?? this.servedExploreMode();
     const allow = this.toolAllowlist();
     const nodeServed = allow ? allow.has('node') : defaultSurfaceFor(advertised).has('node');
+    const membersNamed = memberLookup(cg);
 
     // Resolve adaptive output budget from project size. Falls back to the
     // largest-tier defaults if stats aren't available, which preserves
@@ -5479,6 +5633,10 @@ export class ToolHandler {
         if (pinnedFiles.length >= maxFiles) break;
         if (!pinnedFiles.includes(file.filePath)) pinnedFiles = [...pinnedFiles, file.filePath];
       }
+    }
+    if (mode === 'map' && !changes && pinnedFiles.length === 0 && matchQuery === query && namedCopybooks.length === 0) {
+      const answer = this.oneNameMap(cg, membersNamed, query, nodeServed);
+      if (answer) return answer;
     }
     // A same-named file the span did not pin is named in the summary line, so
     // an agent that did mean it sees where it went instead of a silent drop.
@@ -5972,7 +6130,14 @@ export class ToolHandler {
             .sort((a, b) => a.name.length - b.name.length)
             .slice(0, 3);
         }
-        if (raw.length === 0 && cands.length === 0 && isIdentifierShapedToken(t)) unresolvedNamedTokens.push(t);
+        // A name only an object literal's member has, written as a name (`mobile` is a
+        // word): asked for as surely as a function.
+        const members = raw.every(isObjectDataMember) && isIdentifierShapedToken(t) ? membersNamed(t) : [];
+        for (const member of members) {
+          subgraph.nodes.set(member.id, member);
+          for (const ids of [namedSeedIds, tierSeedIds, preciseValueSeedIds]) ids.add(member.id);
+        }
+        if (raw.length === 0 && cands.length === 0 && isIdentifierShapedToken(t) && members.length === 0) unresolvedNamedTokens.push(t);
         // Bare lowercase words only seed defs their query-siblings corroborate
         // (see the NL-stopword guard above). Filtering CANDS (not picks) applies
         // the guard uniformly to both branches below, including the >3-def
@@ -6985,7 +7150,7 @@ export class ToolHandler {
       ? this.buildChangesSection(cg, changes, changedNodes)
       : this.buildBlastRadiusSection(cg, subgraph, exactNodeIds);
     if (blastRadius) graphLines.push(blastRadius);
-    const discussed = this.buildDiscussedSection(projectRoot, subgraph);
+    const discussed = this.buildDiscussedSection(projectRoot, subgraph.roots.flatMap((id) => subgraph.nodes.get(id)?.name || []).slice(0, 5));
     if (discussed) graphLines.push(discussed);
 
     // Relationship map — show how symbols connect
@@ -9816,7 +9981,17 @@ export class ToolHandler {
         if (rows.length > 0) tables.set(fp, rows);
       }
       finalText = injectCompactSymbolTables(finalText, tables);
-      finalText = compactExploreText(finalText, mode, nodeServed);
+      const named = mode === 'map' ? namedSymbols(matchQuery, (name, withOwner) => withMembersNamed(cg.getNodesByName(name), membersNamed, name, withOwner), goPackageReaderFor(cg)) : [];
+      const compact = (text: string) => compactExploreText(text, mode, nodeServed, named);
+      // (A file that changed since it was indexed has other lines at the indexed
+      // places: the full map handles it.)
+      if (staleRendered.length + staleOmitted.length === 0 && named.length > 1 && asksOnlyForNamed(matchQuery, named)) {
+        // Short bodies only when everything still fits with them.
+        const [withBodies, without] = [true, false].map((bodies) => compact(sizeToNamed(finalText, named, pinnedSet, bodies)));
+        finalText = withBodies!.includes('(compact response truncated;') ? without! : withBodies!;
+      } else {
+        finalText = compact(finalText);
+      }
     }
 
     // Emit the allocation diagnostic from the FINAL text, so per-file bytes and
@@ -10154,7 +10329,11 @@ export class ToolHandler {
     if (opts.symbolsOnly) {
       const out = [`**${filePath}**${testLabel} — ${nodes.length} symbol${nodes.length === 1 ? '' : 's'}, ${depSummary}`, ''];
       if (nodes.length) out.push(...symbolMap('**Symbols**'));
-      else out.push('_No indexed symbols in this file._');
+      // A file over the size limit is tracked but never parsed. Say that, so
+      // an empty map is not read as an empty file.
+      else if (isLeftOutForSize(resolved)) {
+        out.push(`_Not indexed: at ${(resolved.size / 1024 / 1024).toFixed(1)} MB this file is over the size limit for source files, so the graph holds none of its symbols and no caller of them._`);
+      } else out.push('_No indexed symbols in this file._');
       out.push('', '> Drop `symbolsOnly` (or pass `offset`/`limit`) to read the source, like Read.');
       return this.textResult(this.truncateOutput(out.join('\n')));
     }
@@ -10247,7 +10426,7 @@ export class ToolHandler {
         outline = this.buildContainerOutline(cg, node);
       }
       if (!outline) {
-        code = await cg.getCode(node.id);
+        code = await cg.getCode(node);
       }
     }
     return this.formatNodeDetails(node, code, outline) + this.formatTrail(cg, node);
@@ -10335,9 +10514,11 @@ export class ToolHandler {
     // A callee reads at its declaration, where following it leads. A caller
     // reads at the lines its calls sit on, every one a line to edit when this
     // symbol changes (#2909), and a symbol that calls itself is among its own
-    // callers, once.
+    // callers, once. Callers outside tests come first, so the cap never shows
+    // tests in their place.
     const callees = cg.getCallSites(node.id, 'callees').filter((row) => !row.recursive);
-    const callers = cg.getCallSites(node.id, 'callers');
+    const isTest = this.testCodeReading(cg);
+    const callers = nonTestFirst(cg.getCallSites(node.id, 'callers'), (row) => isTest(row.node));
     const dups = this.nearDuplicateNote(cg, node);
     if (callees.length === 0 && callers.length === 0 && !dups) return '';
     const callee = (row: CallSiteRow) => fmt(row, `${row.node.filePath}:${row.node.startLine}`);
@@ -10773,7 +10954,7 @@ export class ToolHandler {
     // and the agent Read it. With the full set, the multi-overload render + the
     // file/line filter can both reach it.
     if (!isQualified) {
-      const exact = cg.getNodesByName(symbol);
+      const exact = withMembersNamed(cg.getNodesByName(symbol), (name) => cg.getMembersNamed(name), symbol);
       if (exact.length > 0) {
         const isGen = cg.generatedFilePredicate(exact.map((n) => n.filePath));
         return [...exact].sort((a, b) => (isGen(a.filePath) ? 1 : 0) - (isGen(b.filePath) ? 1 : 0));
@@ -10787,7 +10968,7 @@ export class ToolHandler {
     // `refresh.Discovery.refresh`): the search's matching hits, else the
     // exact-name index's — shared with explore's resolution. No match is no
     // match: a qualified lookup must not fall back to a fuzzy file hit (#173).
-    const exactMatches = qualifiedSymbolMatches(cg, symbol, goPackageReaderFor(cg));
+    const exactMatches = withMembersNamed(qualifiedSymbolMatches(cg, symbol, goPackageReaderFor(cg)), (name) => cg.getMembersNamed(name), symbol);
     if (exactMatches.length === 0) return [];
 
     // Down-rank generated files (.pb.go, .pulsar.go, _grpc.pb.go, and anything

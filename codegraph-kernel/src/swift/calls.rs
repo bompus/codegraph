@@ -157,8 +157,7 @@ impl<'t> Walker<'t> {
     /// (conformances included; `: Module.Base` takes `Module`).
     pub(super) fn extract_inheritance(&mut self, node: Node<'t>, class_row: u32) {
         let extends_kind = crate::buffers::EDGE_EXTENDS;
-        for i in 0..node.named_child_count() {
-            let Some(child) = node.named_child(i) else { continue };
+        for child in crate::walker::named_kids(node) {
             if child.kind() != "inheritance_specifier" {
                 continue;
             }
@@ -199,7 +198,7 @@ impl<'t> Walker<'t> {
 /// member's leading `.` (`.success(x)`) is part of the name.
 fn is_call_wrapper(node: Node, src: &str) -> bool {
     match node.kind() {
-        "try_expression" | "await_expression" => true,
+        "try_expression" | "await_expression" | "unsafe_expression" => true,
         "prefix_expression" => !src[node.byte_range()].starts_with('.'),
         _ => false,
     }

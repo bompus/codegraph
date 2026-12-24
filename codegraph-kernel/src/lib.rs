@@ -179,8 +179,7 @@ macro_rules! decorators_impl {
     () => {
         /// extractDecoratorsFor — Java annotations live inside `modifiers`.
         fn extract_decorators_for(&mut self, decl: Node<'t>, decorated_row: u32) {
-            for i in 0..decl.named_child_count() {
-                let Some(child) = decl.named_child(i) else { continue };
+            for child in crate::walker::named_kids(decl) {
                 self.consider_decorator(child, decorated_row);
                 if child.kind() == "modifiers" {
                     for m in $crate::walker::named_kids(child) {
@@ -190,30 +189,8 @@ macro_rules! decorators_impl {
             }
             // Preceding-sibling scan (TS-style class decorators) — Java annotations
             // are inside modifiers, so this is inert here; kept for parity of shape.
-            let Some(parent) = decl.parent() else { return };
-            let decl_start = decl.start_byte();
-            let mut decl_idx: isize = -1;
-            for i in 0..parent.named_child_count() {
-                if let Some(sib) = parent.named_child(i) {
-                    if sib.start_byte() == decl_start {
-                        decl_idx = i as isize;
-                        break;
-                    }
-                }
-            }
-            if decl_idx > 0 {
-                let mut j = decl_idx - 1;
-                while j >= 0 {
-                    let Some(sib) = parent.named_child(j as usize) else {
-                        j -= 1;
-                        continue;
-                    };
-                    if !matches!(sib.kind(), "decorator" | "annotation" | "marker_annotation") {
-                        break;
-                    }
-                    self.consider_decorator(sib, decorated_row);
-                    j -= 1;
-                }
+            for sib in $crate::walker::decorators_before(decl, &[]) {
+                self.consider_decorator(sib, decorated_row);
             }
         }
         fn consider_decorator(&mut self, n: Node<'t>, decorated_row: u32) {
@@ -221,8 +198,7 @@ macro_rules! decorators_impl {
                 return;
             }
             let mut target: Option<Node> = None;
-            for i in 0..n.named_child_count() {
-                let Some(child) = n.named_child(i) else { continue };
+            for child in crate::walker::named_kids(n) {
                 if child.kind() == "call_expression" {
                     target = child.child_by_field_name("function").or_else(|| child.named_child(0));
                     if target.is_some() {
@@ -502,8 +478,12 @@ pub fn grammar_info(language: String) -> Option<GrammarInfo> {
 /// side answers the same way (generic extractor for that file); the crate
 /// must therefore never build with `panic = "abort"`.
 fn walk_file(file_path: &str, content: &str, language: &str) -> std::result::Result<buffers::EmitOut, String> {
-    stack::run_guarded(|| {
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| dispatch_walker(file_path, content, language)))
+    guarded(file_path, content.len(), || dispatch_walker(file_path, content, language))
+}
+
+fn guarded<T>(file_path: &str, source_len: usize, walk: impl FnOnce() -> std::result::Result<T, String>) -> std::result::Result<T, String> {
+    stack::run_guarded(source_len, || {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(walk))
             .unwrap_or_else(|panic| {
                 let msg = panic
                     .downcast_ref::<&str>()
@@ -556,14 +536,52 @@ fn to_buffers(out: NativeExtractBuffers) -> ExtractBuffers {
 /// attach by name and line. A file too deep for the walk yields `defer:` and
 /// no rows, like its nodes.
 #[cfg_attr(feature = "addon", napi)]
-pub fn bindings_file(file_path: String, content: String, language: String) -> Result<ExtractBuffers> {
-    let out = extract_native(&file_path, &content, &language).map_err(|e| Error::from_reason(e.to_string()))?;
+pub fn bindings_file(
+    file_path: String,
+    content: String,
+    language: String,
+    parse_budget_ms: Option<u32>,
+) -> Result<ExtractBuffers> {
+    let out = langs::with_parse_budget(parse_budget_ms, || extract_native(&file_path, &content, &language)).map_err(|e| Error::from_reason(e.to_string()))?;
     Ok(to_buffers(out.bindings_only()))
 }
 
+/// A reference `rustlang::macro_calls` reads in a macro's arguments. Lines are
+/// 1-based and columns UTF-16; `macro_*` is where the macro starts.
+#[cfg_attr(feature = "addon", napi(object))]
+pub struct RustMacroRef {
+    pub macro_line: u32,
+    pub macro_column: u32,
+    pub name: String,
+    pub is_call: bool,
+    pub line: u32,
+    pub column: u32,
+}
+
 #[cfg_attr(feature = "addon", napi)]
-pub fn extract_file(file_path: String, content: String, language: String) -> Result<ExtractBuffers> {
-    let out = extract_native(&file_path, &content, &language).map_err(|e| Error::from_reason(e.to_string()))?;
+pub fn rust_macro_refs(content: String, parse_budget_ms: Option<u32>) -> Result<Vec<RustMacroRef>> {
+    let read = || Ok(rustlang::macro_calls::refs(&rustlang::Walker::new(&content, ""), &langs::parse("rust", &content)?));
+    let refs = langs::with_parse_budget(parse_budget_ms, || guarded("macro arguments", content.len(), read)).map_err(Error::from_reason)?;
+    let cols = textutil::Cols::new(&content);
+    Ok(refs
+        .into_iter()
+        .filter(|r| r.kind != buffers::FUNCTION_REF_CODE)
+        .map(|r| {
+            let (macro_line, macro_column) = cols.position(&content, r.macro_start);
+            let (line, column) = cols.position(&content, r.start);
+            RustMacroRef { macro_line, macro_column, name: r.name, is_call: r.kind == buffers::EDGE_CALLS, line, column }
+        })
+        .collect())
+}
+
+#[cfg_attr(feature = "addon", napi)]
+pub fn extract_file(
+    file_path: String,
+    content: String,
+    language: String,
+    parse_budget_ms: Option<u32>,
+) -> Result<ExtractBuffers> {
+    let out = langs::with_parse_budget(parse_budget_ms, || extract_native(&file_path, &content, &language)).map_err(|e| Error::from_reason(e.to_string()))?;
     Ok(to_buffers(out))
 }
 

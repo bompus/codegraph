@@ -117,7 +117,7 @@ impl KernelResolver {
     /// `::`-rooted name. Production code never names a constant only a test
     /// declares.
     fn ruby_constants_named(&mut self, path: &str, r: &ResolveRefIn, absolute: bool) -> Res<Vec<Arc<KNode>>> {
-        let production = !super::resolver_upstream::test_suite_path(&r.file_path);
+        let run = super::ruby_suites::ruby_run_of(&r.file_path);
         let mut prefix = if absolute { String::new() } else { self.ruby_lexical_scope(r)? };
         loop {
             let qn = if prefix.is_empty() { path.to_string() } else { format!("{prefix}::{path}") };
@@ -127,7 +127,7 @@ impl KernelResolver {
                 .filter(|n| {
                     n.language == "ruby"
                         && matches!(n.kind.as_str(), "class" | "module" | "variable" | "constant")
-                        && !(production && super::resolver_upstream::test_suite_path(&n.file_path))
+                        && super::ruby_suites::ruby_declared_in(n, run)
                 })
                 .cloned()
                 .collect();
@@ -238,14 +238,14 @@ impl KernelResolver {
     /// Returns the method and whether it is the owner's own. `r` is the call
     /// site: production code never reaches a method only a test declares.
     pub(super) fn ruby_method_of(&mut self, owner_qn: &str, name: &str, r: &ResolveRefIn, kind: &str) -> Res<Option<(Arc<KNode>, bool)>> {
-        let production = !super::resolver_upstream::test_suite_path(&r.file_path);
+        let run = super::ruby_suites::ruby_run_of(&r.file_path);
         let own: Vec<Arc<KNode>> = self
             .nodes_by_qualified_name(&format!("{owner_qn}::{name}"))?
             .iter()
             // A receiver bound to an instance (`new C().m`, a typed `@x`) can
             // only reach instance methods: an own class method does not stand
             // in for one an ancestor declares.
-            .filter(|n| n.language == "ruby" && n.kind == "method" && !(kind == "instance" && n.is_static) && !(production && super::resolver_upstream::test_suite_path(&n.file_path)))
+            .filter(|n| n.language == "ruby" && n.kind == "method" && !(kind == "instance" && n.is_static) && super::ruby_suites::ruby_declared_in(n, run))
             .cloned()
             .collect();
         let own_pick = if kind == "value" {
@@ -257,11 +257,11 @@ impl KernelResolver {
             return Ok(Some((m, true)));
         }
         let found = if kind == "class" {
-            self.ruby_class_method_of(owner_qn, name)?
+            self.ruby_class_method_of(owner_qn, name, run)?
         } else if kind == "value" {
-            self.ruby_ancestor_method(owner_qn, name, None)?
+            self.ruby_ancestor_method(owner_qn, name, None, run)?
         } else {
-            self.ruby_ancestor_method(owner_qn, name, Some("instance"))?
+            self.ruby_ancestor_method(owner_qn, name, Some("instance"), run)?
         };
         Ok(found.map(|m| (m, false)))
     }
@@ -320,8 +320,9 @@ impl KernelResolver {
             return Ok(None);
         }
         let Some(owner) = self.ruby_innermost_namespace(r)? else { return Ok(None) };
-        for qn in self.ruby_ancestry_ordered(&owner.qualified_name, true)?.iter() {
-            let methods = self.ruby_methods_named(qn, receiver)?;
+        let run = super::ruby_suites::ruby_run_of(&r.file_path);
+        for qn in self.ruby_ancestry_ordered(&owner.qualified_name, true, run)?.iter() {
+            let methods = self.ruby_methods_named(qn, receiver, run)?;
             let Some(method) = methods.iter().find(|m| !m.is_static) else { continue };
             let Some(lines) = self.read_file(&method.file_path) else { return Ok(None) };
             let from = (method.start_line - 1).max(0) as usize;

@@ -3,8 +3,12 @@
  * exposed MCP tool surface without touching the client config. Inert when unset.
  * Filtering happens in ListTools (getTools) and is enforced again on execute().
  */
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, beforeEach } from 'vitest';
+import * as fs from 'fs';
+import * as path from 'path';
+import * as os from 'os';
 import { ToolHandler } from '../src/mcp/tools';
+import { CodeGraph } from '../src';
 
 const ENV = 'CODEGRAPH_MCP_TOOLS';
 
@@ -17,14 +21,12 @@ describe('CODEGRAPH_MCP_TOOLS allowlist', () => {
 
   const listed = () => new ToolHandler(null).getTools().map(t => t.name).sort();
 
-  it('exposes codegraph_explore and codegraph_sessions by default when unset', () => {
+  it('exposes only codegraph_explore by default when unset (source mode)', () => {
     delete process.env[ENV];
-    // The default set (see DEFAULT_MCP_TOOLS) is explore — the one code tool that
-    // earns its place (verbatim source grouped by file) — plus sessions, which
-    // searches a different corpus (the project's agent transcripts).
-    // node/search/callers/callees/impact/files/status stay defined and executable
-    // but unlisted; CODEGRAPH_MCP_TOOLS re-enables them.
-    expect(listed()).toEqual(['codegraph_explore', 'codegraph_sessions']);
+    // The suite runs in source mode, where explore returns the bodies itself.
+    // Every other tool, sessions included, costs its definition on each request
+    // (see DEFAULT_MCP_TOOLS), so it stays unlisted until CODEGRAPH_MCP_TOOLS names it.
+    expect(listed()).toEqual(['codegraph_explore']);
   });
 
   it('re-enables an unlisted tool via the allowlist (impact)', () => {
@@ -44,7 +46,7 @@ describe('CODEGRAPH_MCP_TOOLS allowlist', () => {
 
   it('treats an empty/whitespace value as unset (default surface)', () => {
     process.env[ENV] = '   ';
-    expect(listed()).toEqual(['codegraph_explore', 'codegraph_sessions']);
+    expect(listed()).toEqual(['codegraph_explore']);
   });
 
   it('rejects a disabled tool on execute (defense in depth)', async () => {
@@ -60,5 +62,46 @@ describe('CODEGRAPH_MCP_TOOLS allowlist', () => {
     // "disabled" message must NOT appear, proving the guard passed it through.
     const res = await new ToolHandler(null).execute('codegraph_search', { query: 'x' });
     expect(res.content[0].text).not.toMatch(/disabled via CODEGRAPH_MCP_TOOLS/);
+  });
+});
+
+describe('CODEGRAPH_MCP_TOOLS allowlist on a small indexed repo (#3462)', () => {
+  // A one-file project sits far under the small-repo threshold, so the
+  // small-repo gate in getTools() is in play.
+  let tempDir: string;
+  let cg: CodeGraph;
+  const original = process.env[ENV];
+
+  beforeEach(async () => {
+    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'codegraph-allowlist-'));
+    fs.writeFileSync(
+      path.join(tempDir, 'pay.ts'),
+      'export function processPayment(amount: number): boolean { return amount > 0; }\n'
+    );
+    cg = await CodeGraph.init(tempDir, { index: true });
+  });
+
+  afterEach(() => {
+    cg.close();
+    fs.rmSync(tempDir, { recursive: true, force: true });
+    if (original === undefined) delete process.env[ENV];
+    else process.env[ENV] = original;
+  });
+
+  const listed = () => new ToolHandler(cg).getTools().map(t => t.name).sort();
+
+  it('lists every explicitly allowlisted tool, even ones outside the small-repo set', () => {
+    process.env[ENV] = 'search,callers,callees,impact';
+    expect(listed()).toEqual([
+      'codegraph_callees',
+      'codegraph_callers',
+      'codegraph_impact',
+      'codegraph_search',
+    ]);
+  });
+
+  it('shows only the default surface when no allowlist is set', () => {
+    delete process.env[ENV];
+    expect(listed()).toEqual(['codegraph_explore']);
   });
 });

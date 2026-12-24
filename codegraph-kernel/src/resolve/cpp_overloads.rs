@@ -107,6 +107,22 @@ pub(super) fn cpp_parameter_type(param: &str) -> String {
     text.to_string()
 }
 
+/// What a parameter a string literal converts to points at: `char` for `const char* text`, for the
+/// array `const char text[]` that decays to it and for `const char* const& text`. `None` for a
+/// parameter no literal converts to: `char*`, `const unsigned char*`, a plain `const char*&`.
+pub(super) fn cpp_literal_pointee(param: &str) -> Option<String> {
+    let mut ty = cpp_parameter_type(param);
+    if re!(r"^[^=\[]*\[[^\]]*\]\s*(?:=|$)").is_match(param) {
+        ty = format!("{}*", ty.split('[').next().unwrap_or(""));
+    }
+    let (before, after) = ty.split_once('*')?;
+    let has = |text: &str, word: &str| text.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| w == word);
+    if !re!(r"^[\w\s]*&{0,2}\s*$").is_match(after) || (after.matches('&').count() == 1 && !has(after, "const")) { return None; }
+    if !has(before, "const") || has(before, "signed") || has(before, "unsigned") { return None; }
+    let word = before.split_whitespace().rfind(|w| !matches!(*w, "const" | "volatile"))?;
+    (word == "void" || CHAR_TYPES.contains(&word) || matches!(word, "Char" | "CharT")).then(|| word.to_string())
+}
+
 /// How a literal fits a parameter of each category. `nullptr` is a `std::nullptr_t` exactly, and a
 /// pointer only by conversion: protobuf's `ptr.reset(nullptr)` is `reset(std::nullptr_t)`, not
 /// `reset(T*)` (#2554).
@@ -204,6 +220,9 @@ impl KernelResolver {
     /// call. A function hides a class of its name, so a call is to the function when `chosen` is
     /// that class. `chosen` itself for anything but a C or C++ call, or when no function is in sight.
     pub(super) fn cpp_function_overload(&mut self, chosen: Arc<KNode>, candidates: &[Arc<KNode>], r: &ResolveRefIn) -> Res<Arc<KNode>> {
+        // Objective-C code in a `.mm` file calls a C++ function as C++ code does.
+        let as_cpp = as_cpp_site(r, std::slice::from_ref(&chosen));
+        let r = as_cpp.as_ref().unwrap_or(r);
         if !matches!(r.language.as_str(), "c" | "cpp") || r.reference_kind != "calls" { return Ok(chosen); }
         let mut overloads = Vec::new();
         for n in candidates {

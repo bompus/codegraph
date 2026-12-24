@@ -7,7 +7,7 @@ alwaysApply: true
 
 Use `codegraph_explore` first for structural questions about indexed code and
 Markdown. Name a file or symbol in the query to read its current source.
-`codegraph_sessions` searches earlier agent sessions.
+`codegraph sessions <words>` in a shell searches earlier agent sessions.
 
 Detailed tool behavior, indexed-file coverage, freshness and fallback rules live
 in [`src/mcp/server-instructions.ts`](../../src/mcp/server-instructions.ts).

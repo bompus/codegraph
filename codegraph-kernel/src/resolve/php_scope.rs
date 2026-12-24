@@ -4,6 +4,7 @@
 //! and in Lua (a `local` belongs to its chunk: isLuaLocal).
 
 use super::*;
+use super::iteration::named_children;
 
 const PHP_ANCESTRY_CAP: usize = 80;
 
@@ -29,10 +30,12 @@ pub(super) fn collect_php_file_scope(text: &str) -> PhpFileScope {
         .unwrap_or(text.len());
     let mut uses = HashMap::new();
     // `use A\B [as C], D\E;` and the grouped `use A\{B, C as D};`.
-    for m in re!(r"(?m)^\s*use\s+(?:function\s+|const\s+)?([A-Za-z0-9_\\\s,{}]+?)\s*;")
-        .captures_iter(&text[..header_end])
-    {
+    // `use function` and `use const` name no class.
+    for m in re!(r"(?m)^\s*use\s+([A-Za-z0-9_\\\s,{}]+?)\s*;").captures_iter(&text[..header_end]) {
         let body = &m[1];
+        if re!(r"(?i)^(?:function|const)\s").is_match(body) {
+            continue;
+        }
         let (prefix, items) = match (body.find('{'), body.rfind('}')) {
             (Some(open), Some(close)) if open < close => (body[..open].trim(), &body[open + 1..close]),
             _ => ("", body),
@@ -81,6 +84,114 @@ pub(super) enum PhpScope {
     Out,
 }
 
+/// What a PHP anonymous class (`new class($x) extends Base { use T; … }`) is
+/// made of; the index holds no node for it or for its methods.
+pub(super) struct PhpAnonymousClass {
+    /// Where its body starts and ends, zero-based (line, UTF-16 column).
+    from: (i64, i64),
+    to: (i64, i64),
+    /// The qualified names of the traits it uses.
+    traits: Vec<String>,
+    /// The qualified name of the class it extends.
+    parent: Option<String>,
+    /// The methods its body declares, lowercased.
+    own: HashSet<String>,
+}
+
+/// The index of the `)` closing the `(` that starts `text`, quoted strings
+/// skipped.
+fn php_closing_paren(text: &str) -> Option<usize> {
+    let mut depth = 0i32;
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for (i, c) in text.char_indices() {
+        if let Some(q) = quote {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == q {
+                quote = None;
+            }
+            continue;
+        }
+        match c {
+            '"' | '\'' => quote = Some(c),
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// `text` with each PHP comment outside a string as one space.
+fn php_without_comments(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut quote: Option<char> = None;
+    let mut chars = text.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        let rest = &text[i..];
+        if let Some(q) = quote {
+            out.push(c);
+            if c == '\\' {
+                out.extend(chars.next().map(|(_, escaped)| escaped));
+            } else if c == q {
+                quote = None;
+            }
+            continue;
+        }
+        let end = if rest.starts_with("/*") {
+            rest.find("*/").map_or(rest.len(), |at| at + 2)
+        } else if rest.starts_with("//") || (c == '#' && !rest.starts_with("#[")) {
+            rest.find('\n').unwrap_or(rest.len())
+        } else {
+            quote = matches!(c, '"' | '\'').then_some(c);
+            out.push(c);
+            continue;
+        };
+        while chars.peek().is_some_and(|&(at, _)| at < i + end) {
+            chars.next();
+        }
+        out.push(' ');
+    }
+    out
+}
+
+/// `(new Foo(…)).bar` or PHP 8.4's `new Foo(…).bar`, the way the extractor
+/// records a call on a new object: the class as written and the method. None
+/// for any other shape, such as a call further down a chain, or an anonymous
+/// class.
+fn php_new_receiver_shape(name: &str) -> Option<(String, String)> {
+    if !re!(r"(?i)^(?:\(\s*)?new\b").is_match(name) {
+        return None;
+    }
+    let name = php_without_comments(name);
+    let (built, method) = name.rsplit_once('.')?;
+    if !re!(r"^\w+$").is_match(method) {
+        return None;
+    }
+    let wrapped = built.starts_with('(');
+    let inner = if wrapped {
+        (php_closing_paren(built)? == built.len() - 1).then(|| &built[1..built.len() - 1])?
+    } else {
+        built
+    };
+    let head = re!(r"(?i)^\s*new\s+(\\?[A-Za-z_]\w*(?:\\[A-Za-z_]\w*)*)\s*").captures(inner)?;
+    if head[1].eq_ignore_ascii_case("class") {
+        return None;
+    }
+    // Past the class name, only its argument list: `(new Foo($a) . 'x')` builds nothing to call.
+    let args = inner[head[0].len()..].trim_end();
+    let only_args = (wrapped && args.is_empty()) || (args.starts_with('(') && php_closing_paren(args) == Some(args.len() - 1));
+    only_args.then(|| (head[1].to_string(), method.to_string()))
+}
+
 /// A method a Vue Options API component declares for itself
 /// (`index::handleLogin` in `index.vue`).
 pub(super) fn is_vue_component_method(n: &KNode) -> bool {
@@ -125,6 +236,16 @@ impl KernelResolver {
         let Some(lines) = self.read_file(&r.file_path) else { return Ok(None) };
         let Some(line) = lines.get((r.line - 1) as usize) else { return Ok(None) };
         let name = &r.reference_name;
+        // The call starts at the reference's column, so another call of the
+        // name on the line (`$this->x() ?? parent::x()`) has no say.
+        let call = names::js_slice(line, r.column.max(0) as usize);
+        if let Some(m) = Self::cached_regex(&format!(
+            r"(?i)^(?:(\$this\s*\??->|(?:self|static)\s*::)|(parent\s*::))?\s*{name}\s*\("
+        ))?
+        .captures(call)
+        {
+            return Ok(m.get(1).map(|_| PhpVia::SelfClass).or(m.get(2).map(|_| PhpVia::Parent)));
+        }
         if Self::cached_regex(&format!(
             r"\$this\s*\??->\s*{name}\s*\(|(?-u:\b)(?:self|static)\s*::\s*{name}\s*\("
         ))?
@@ -146,16 +267,21 @@ impl KernelResolver {
     pub(super) fn php_method_scope(&mut self, method: &KNode, r: &ResolveRefIn, via: PhpVia) -> Res<PhpScope> {
         let Some(cut) = method.qualified_name.rfind("::") else { return Ok(PhpScope::Bound) };
         let owner = method.qualified_name[..cut].to_string();
-        let mut enclosing: Option<Arc<KNode>> = None;
-        for n in self.nodes_in_file(&r.file_path)?.iter() {
-            if is_php_type_kind(&n.kind)
-                && n.start_line <= r.line
-                && n.end_line >= r.line
-                && enclosing.as_ref().is_none_or(|e| n.start_line > e.start_line)
-            {
-                enclosing = Some(n.clone());
+        // Inside `new class … { … }` the class is that anonymous one.
+        if let Some(anonymous) = self.php_anonymous_class_at(r)? {
+            // `parent::` starts past the traits the class itself uses.
+            let mut start = if via == PhpVia::Parent { Vec::new() } else { anonymous.traits.clone() };
+            start.extend(anonymous.parent.clone());
+            let (up, leaves_repo) = self.php_ancestry(start)?;
+            if up.contains(&owner) {
+                return Ok(PhpScope::Bound);
             }
+            if via == PhpVia::SelfClass && leaves_repo && self.nodes_by_qualified_name(&owner)?.iter().any(|d| d.kind == "trait") {
+                return Ok(PhpScope::UnseenAncestor);
+            }
+            return Ok(PhpScope::Out);
         }
+        let enclosing = self.php_enclosing_type(r)?;
         // Inside a trait, `$this` is whichever class uses it.
         let Some(enclosing) = enclosing.filter(|e| e.kind != "trait") else { return Ok(PhpScope::Bound) };
         let start = match via {
@@ -182,6 +308,231 @@ impl KernelResolver {
             return Ok(PhpScope::UnseenAncestor);
         }
         Ok(PhpScope::Out)
+    }
+
+    /// `(new SettingClient())->getSet(1)`: the method of the class the written
+    /// name means where the call is written, or of the class around the call
+    /// for `new self` / `new static`, its own or one it inherits. `Some(None)`
+    /// when that class has none or is from outside the project; `None` for any
+    /// other shape, and for those keywords inside an anonymous class.
+    pub(super) fn match_php_new_receiver_call(&mut self, r: &ResolveRefIn) -> Res<Option<Option<KCand>>> {
+        if r.language != "php" || r.reference_kind != "calls" {
+            return Ok(None);
+        }
+        let Some((written, method)) = php_new_receiver_shape(&r.reference_name) else { return Ok(None) };
+        let qn = if matches!(written.to_ascii_lowercase().as_str(), "self" | "static" | "parent") {
+            if self.php_anonymous_class_at(r)?.is_some() {
+                return Ok(None);
+            }
+            // Inside a trait, they are whichever class uses it.
+            let Some(enclosing) = self.php_enclosing_type(r)?.filter(|e| e.kind == "class") else { return Ok(Some(None)) };
+            if written.eq_ignore_ascii_case("parent") {
+                // The class it extends, past the traits it uses.
+                let mut parent = None;
+                for qn in self.php_supertype_qns(&enclosing)?.iter() {
+                    let qn = self.php_declared_case(qn.clone())?;
+                    if self.nodes_by_qualified_name(&qn)?.iter().any(|d| d.language == "php" && d.kind == "class") {
+                        parent = Some(qn);
+                        break;
+                    }
+                }
+                let Some(parent) = parent else { return Ok(Some(None)) };
+                parent
+            } else {
+                enclosing.qualified_name.clone()
+            }
+        } else {
+            self.php_written_type_qn(&written, &r.file_path)?
+        };
+        let found = self.php_type_method(&qn, &method)?.flatten();
+        Ok(Some(found.map(|node| KCand { node, confidence: 0.9, resolved_by: "instance-method" })))
+    }
+
+    /// The innermost named PHP type whose lines hold the reference.
+    fn php_enclosing_type(&mut self, r: &ResolveRefIn) -> Res<Option<Arc<KNode>>> {
+        let nodes = self.nodes_in_file(&r.file_path)?;
+        let holds = |n: &&Arc<KNode>| is_php_type_kind(&n.kind) && n.start_line <= r.line && n.end_line >= r.line;
+        Ok(nodes.iter().filter(holds).max_by_key(|n| n.start_line).cloned())
+    }
+
+    /// The project's declarations of the class a PHP file's `use` gives the
+    /// short name `name`: empty for a class from outside the project. None
+    /// when no `use` does, or it names a Laravel facade, whose name what it
+    /// hands out shares (`$validator = Validator::make(…)`).
+    pub(super) fn php_imported_class(&mut self, name: &str, file: &str) -> Res<Option<Vec<Arc<KNode>>>> {
+        let Some(source) = self.read_file(file) else { return Ok(None) };
+        let Some(fqn) = source.php_file_scope().uses.get(&name.to_lowercase()).cloned() else { return Ok(None) };
+        let qn = self.php_type_qn(&format!("\\{fqn}"), file);
+        // PHP reads a class name without regard to case.
+        let short = qn.rsplit("::").next().unwrap_or(&qn).to_lowercase();
+        let nodes: Vec<Arc<KNode>> = self
+            .nodes_by_lower_name(&short)?
+            .iter()
+            .filter(|n| n.language == "php" && is_php_type_kind(&n.kind) && n.qualified_name.eq_ignore_ascii_case(&qn))
+            .cloned()
+            .collect();
+        for node in nodes.iter().filter(|n| n.kind == "class") {
+            if self.php_supertype_qns(node)?.iter().any(|qn| qn.ends_with("::Facade")) {
+                return Ok(None);
+            }
+        }
+        Ok(Some(nodes))
+    }
+
+    /// The qualified names of every PHP type the project declares by a short
+    /// name, in any letter case.
+    pub(super) fn php_types_of_name(&mut self, name: &str) -> Res<Vec<String>> {
+        let named = self.nodes_by_lower_name(&name.to_lowercase())?;
+        Ok(named.iter().filter(|n| n.language == "php" && is_php_type_kind(&n.kind)).map(|n| n.qualified_name.clone()).collect())
+    }
+
+    /// Whether a PHP class declares `method` itself or takes it from a trait it
+    /// uses, directly or through another trait, rather than from a parent.
+    pub(super) fn php_declares_or_uses(&mut self, cls: &KNode, method: &KNode) -> Res<bool> {
+        let owner = method.qualified_name.rsplit_once("::").map_or("", |(owner, _)| owner);
+        if owner == cls.qualified_name {
+            return Ok(true);
+        }
+        let mut queue: Vec<String> = self.php_supertype_qns(cls)?.as_ref().clone();
+        let mut seen: HashSet<String> = HashSet::new();
+        while let Some(qn) = queue.pop() {
+            let traits: Vec<Arc<KNode>> =
+                self.nodes_by_qualified_name(&qn)?.iter().filter(|n| n.language == "php" && n.kind == "trait").cloned().collect();
+            if traits.is_empty() || !seen.insert(qn.clone()) {
+                continue;
+            }
+            if qn == owner {
+                return Ok(true);
+            }
+            for used in &traits {
+                queue.extend(self.php_supertype_qns(used)?.iter().cloned());
+            }
+        }
+        Ok(false)
+    }
+
+    /// The PHP anonymous class whose body holds the reference, the innermost;
+    /// None when none does. There `$this`, `self`, `static` and `parent` are
+    /// that class, never the named class whose method writes `new class`.
+    fn php_anonymous_class_at(&mut self, r: &ResolveRefIn) -> Res<Option<Rc<PhpAnonymousClass>>> {
+        let Some(source) = self.read_file(&r.file_path) else { return Ok(None) };
+        if !source.php_has_anonymous_class() {
+            return Ok(None);
+        }
+        let classes = match self.php_anonymous_memo.get(&r.file_path) {
+            Some(classes) => classes.clone(),
+            None => {
+                let classes = Rc::new(self.php_anonymous_classes(&source, r)?);
+                self.php_anonymous_memo.insert(r.file_path.clone(), classes.clone());
+                classes
+            }
+        };
+        let at = (r.line - 1, r.column);
+        // In source order, so the last body around the call is the innermost.
+        Ok(classes.iter().rev().find(|c| c.from < at && at < c.to).cloned())
+    }
+
+    /// A PHP file's anonymous classes, in source order, read from its tree.
+    fn php_anonymous_classes(&mut self, source: &Rc<SourceFile>, r: &ResolveRefIn) -> Res<Vec<Rc<PhpAnonymousClass>>> {
+        let Some(tree) = self.parsed_tree(source, r) else { return Ok(Vec::new()) };
+        let text = |n: tree_sitter::Node| source.text()[n.byte_range()].to_string();
+        let names = |n: tree_sitter::Node| -> Vec<String> {
+            named_children(n).into_iter().filter(|c| matches!(c.kind(), "name" | "qualified_name")).map(text).collect()
+        };
+        let position = |p: tree_sitter::Point| {
+            let line = source.get(p.row).map(String::as_str).unwrap_or("");
+            (p.row as i64, utf16_len(&line[..p.column.min(line.len())]) as i64)
+        };
+        let mut found = Vec::new();
+        let mut stack = vec![tree.root_node()];
+        while let Some(node) = stack.pop() {
+            stack.extend(named_children(node).into_iter().rev());
+            let Some(body) = node.child_by_field_name("body").filter(|_| node.kind() == "anonymous_class") else { continue };
+            let mut traits = Vec::new();
+            let mut own = HashSet::new();
+            for member in named_children(body) {
+                match member.kind() {
+                    "use_declaration" => traits.extend(names(member)),
+                    "method_declaration" => {
+                        own.extend(member.child_by_field_name("name").map(|n| text(n).to_lowercase()));
+                    }
+                    _ => {}
+                }
+            }
+            let mut parent = named_children(node).into_iter().find(|n| n.kind() == "base_clause").and_then(|n| names(n).into_iter().next());
+            for name in traits.iter_mut().chain(&mut parent) {
+                *name = self.php_written_type_qn(name, &r.file_path)?;
+            }
+            found.push(Rc::new(PhpAnonymousClass {
+                from: position(body.start_position()),
+                to: position(body.end_position()),
+                traits,
+                parent,
+                own,
+            }));
+        }
+        Ok(found)
+    }
+
+    /// `php_type_qn` in the letter case the project declares the type in: PHP
+    /// reads a type name without regard to case.
+    fn php_written_type_qn(&mut self, name: &str, file: &str) -> Res<String> {
+        let qn = self.php_type_qn(name, file);
+        self.php_declared_case(qn)
+    }
+
+    /// A type's qualified name as the project declares it, given in any letter case.
+    fn php_declared_case(&mut self, qn: String) -> Res<String> {
+        let short = qn.rsplit("::").next().unwrap_or(&qn).to_lowercase();
+        let declared = self.nodes_by_lower_name(&short)?;
+        let declared = declared.iter().find(|n| n.language == "php" && is_php_type_kind(&n.kind) && n.qualified_name.eq_ignore_ascii_case(&qn));
+        Ok(declared.map_or(qn, |n| n.qualified_name.clone()))
+    }
+
+    /// `parent::x()`, `self::x()`, `static::x()` or `$this->x()` inside a PHP
+    /// anonymous class, looked up as PHP does: `parent::` in what the class
+    /// extends, the others in the class's own methods (which have no node),
+    /// then its traits, then what it extends. `Some(None)` links nothing;
+    /// `None` outside an anonymous class, or past a parent from outside the
+    /// project, where the name strategies decide as for a named class.
+    pub(super) fn match_php_anonymous_class_call(&mut self, r: &ResolveRefIn) -> Res<Option<Option<KCand>>> {
+        if r.language != "php" || r.reference_kind != "calls" {
+            return Ok(None);
+        }
+        let Some(anonymous) = self.php_anonymous_class_at(r)? else { return Ok(None) };
+        let Some(via) = self.php_self_receiver(r)? else { return Ok(None) };
+        let name = r.reference_name.as_str();
+        let hit = |node: Arc<KNode>| Ok(Some(Some(KCand { node, confidence: 0.9, resolved_by: "exact-match" })));
+        // Every type looked in so far is the project's, so its methods are all seen.
+        let mut seen_all = true;
+        let mut from_traits: Vec<Arc<KNode>> = Vec::new();
+        if via == PhpVia::SelfClass {
+            if anonymous.own.contains(&name.to_lowercase()) {
+                return Ok(Some(None));
+            }
+            for qn in &anonymous.traits {
+                match self.php_type_method(qn, name)? {
+                    Some(Some(method)) => from_traits.push(method),
+                    Some(None) => {}
+                    None => seen_all = false,
+                }
+            }
+            // Two traits that both supply it: an `insteadof` picks one, unread here.
+            from_traits.dedup_by(|a, b| a.id == b.id);
+            if from_traits.len() > 1 {
+                return Ok(Some(None));
+            }
+            if let Some(method) = from_traits.pop() {
+                return hit(method);
+            }
+        }
+        let Some(parent) = &anonymous.parent else { return Ok(seen_all.then_some(None)) };
+        match self.php_type_method(parent, name)? {
+            Some(Some(method)) => hit(method),
+            // A parent the project declares, through ancestors it declares too, lacks it.
+            Some(None) if !self.php_ancestry(vec![parent.clone()])?.1 => Ok(Some(None)),
+            _ => Ok(None),
+        }
     }
 
     /// phpReceiverReaches (name-matcher.ts): whether a PHP receiver is named
@@ -362,13 +713,17 @@ impl KernelResolver {
         Ok(qns)
     }
 
-    /// The method `name` a PHP type declares itself, in its own file.
+    /// The method `name` a PHP type declares itself, in its own file. PHP finds
+    /// a method without regard to letter case.
     pub(super) fn php_own_method(&mut self, cls: &KNode, name: &str) -> Res<Option<Arc<KNode>>> {
-        let owner = format!("{}::{name}", cls.qualified_name);
         Ok(self
             .nodes_in_file(&cls.file_path)?
             .iter()
-            .find(|n| n.kind == "method" && n.name == name && n.qualified_name == owner)
+            .find(|n| {
+                n.kind == "method"
+                    && n.name.eq_ignore_ascii_case(name)
+                    && n.qualified_name.rsplit_once("::").is_some_and(|(owner, _)| owner == cls.qualified_name)
+            })
             .cloned())
     }
 
@@ -446,7 +801,8 @@ impl KernelResolver {
         } else {
             format!("{}\\{}", scope.namespace, cls.name).to_ascii_lowercase()
         };
-        if fqn == short {
+        // An import of the short name hides the namespace's own class.
+        if fqn == short && scope.uses.get(&cls.name.to_lowercase()).is_none_or(|used| used.eq_ignore_ascii_case(&fqn)) {
             return Ok(true);
         }
         Ok(scope.uses.values().any(|used| used.to_ascii_lowercase() == fqn))
@@ -493,7 +849,8 @@ impl KernelResolver {
     }
 
     /// Eloquent's static methods that hand back a model of the class they are
-    /// called on: `$post = PostStringPrimaryKey::query()->create([…])`.
+    /// called on: `$post = PostStringPrimaryKey::query()->create([…])`, through
+    /// Laravel's `tap(…)`, which hands back what it is given.
     pub(super) fn php_model_factory_local_type(&mut self, receiver: &str, r: &ResolveRefIn) -> Res<Option<String>> {
         if !re!(r"^\w+$").is_match(receiver) {
             return Ok(None);
@@ -503,7 +860,7 @@ impl KernelResolver {
         let to = ((r.line - 1).max(0) as usize).min(lines.len());
         let variable = format!("${receiver}");
         let pattern = Self::cached_regex(
-            r"^\s*(?:(?:\$\w+\s*=\s*)*)(\\?[A-Z][\w\\]*)::(?:query\(\)\s*->\s*)?(?:create|forceCreate|firstOrCreate|firstOrNew|updateOrCreate|find|findOrFail)\s*\(",
+            r"^\s*(?:(?:\$\w+\s*=\s*)*)(?:tap\s*\(\s*)?(\\?[A-Z][\w\\]*)::(?:query\(\)\s*->\s*)?(?:create|createQuietly|forceCreate|forceCreateQuietly|createOrFirst|firstOrCreate|firstOrNew|updateOrCreate|incrementOrCreate|find|findOrFail|findOrNew|findSole|firstOrFail|sole)\s*\(",
         )?;
         for i in (from..=to).rev() {
             let Some(line) = lines.get(i) else { continue };

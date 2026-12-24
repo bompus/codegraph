@@ -19,6 +19,17 @@ impl KernelResolver {
     /// there: `lambda other: other.f()`, `[other.f() for other in items]`.
     /// A comprehension's first iterable is evaluated outside its scope.
     pub(super) fn python_expression_binds(&mut self, name: &str, r: &ResolveRefIn) -> bool {
+        // Asked for each namesake of one call.
+        let key = (r.file_path.clone(), r.line, r.column, name.to_string());
+        if let Some((_, hit)) = self.python_expression.as_ref().filter(|(at, _)| *at == key) {
+            return *hit;
+        }
+        let hit = self.python_expression_binds_uncached(name, r);
+        self.python_expression = Some((key, hit));
+        hit
+    }
+
+    fn python_expression_binds_uncached(&mut self, name: &str, r: &ResolveRefIn) -> bool {
         let Some(file) = self.read_file(&r.file_path) else { return false };
         let text = file.text();
         let Some(tree) = self.parsed_tree(&file, r) else { return false };

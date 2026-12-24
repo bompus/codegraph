@@ -17,6 +17,7 @@
 import type { Language } from '../types';
 import { parseNativeTree } from './kernel/tree';
 import { requireKernel } from './kernel/loader';
+import { indexParseBudgetMs, noteParseTimeout, timedOutBudgetMs } from './parse-timeout';
 
 export interface TreePoint {
   row: number;
@@ -63,7 +64,7 @@ export interface ParsedTree {
   delete(): void;
 }
 
-/** Parse with the kernel. An optional budget bounds cooperative parsing; cancellation returns null. */
+/** Parse with the kernel, within `budgetMs` or the file's indexing budget; a cancelled parse returns null. */
 export async function parseSourceTree(source: string, language: Language, budgetMs?: number): Promise<ParsedTree | null> {
   return parseSourceTreeSync(source, language, budgetMs);
 }
@@ -71,5 +72,11 @@ export async function parseSourceTree(source: string, language: Language, budget
 /** Synchronous form; the kernel path is always synchronous. */
 export function parseSourceTreeSync(source: string, language: Language, budgetMs?: number): ParsedTree | null {
   requireKernel();
-  return parseNativeTree(source, language, budgetMs) as ParsedTree | null;
+  if (budgetMs !== undefined) return parseNativeTree(source, language, budgetMs) as ParsedTree | null;
+  if (timedOutBudgetMs(source, language) !== null) return null;
+  const indexBudgetMs = indexParseBudgetMs(source.length);
+  const startedAt = performance.now();
+  const tree = parseNativeTree(source, language, indexBudgetMs) as ParsedTree | null;
+  if (!tree && performance.now() - startedAt >= indexBudgetMs) noteParseTimeout(source, language, indexBudgetMs);
+  return tree;
 }

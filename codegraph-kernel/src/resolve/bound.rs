@@ -216,7 +216,7 @@ impl KernelResolver {
         };
         let mut candidates: Vec<Arc<KNode>> = Vec::new();
         for n in raw.iter() {
-            if !TYPE_OWNER_KINDS.contains(&n.kind.as_str()) || n.language != r.language {
+            if !TYPE_OWNER_KINDS.contains(&n.kind.as_str()) || !(n.language == r.language || objcpp_reaches(n, r)) {
                 continue;
             }
             if !self.is_visible_across_files(n, r)? {
@@ -224,6 +224,8 @@ impl KernelResolver {
             }
             candidates.push(n.clone());
         }
+        // A type of the caller's own language comes before the other half of a `.mm` file.
+        if candidates.iter().any(|n| n.language == r.language) { candidates.retain(|n| n.language == r.language); }
         let local: Vec<Arc<KNode>> = candidates
             .iter()
             .filter(|n| n.file_path == r.file_path)
@@ -321,9 +323,11 @@ if site.language == "dart" && site.reference_kind == "calls" {
         // Specializations of the class's own member template, none the call's: what C++ finds is
         // the template, which has no body here, not a base's namesake (`IntCodec::Put` hides
         // `Codec::Put`).
-        if site.language == "cpp" && site.reference_kind == "calls" {
+        if matches!(site.language.as_str(), "cpp" | "objc") && site.reference_kind == "calls" {
             let family = self.nodes_by_qualified_name(&format!("{}::{}", owner.qualified_name, method))?;
             let family: Vec<_> = family.iter().filter(|n| n.kind == "method" && n.language == "cpp").cloned().collect();
+            let as_cpp = as_cpp_site(site, &family);
+            let site = as_cpp.as_ref().unwrap_or(site);
             if !family.is_empty() && self.cpp_specialization_pool(family, site).is_empty() { return Ok(None); }
         }
         // A db that may lack supertype edges (a pool worker's snapshot taken
@@ -729,7 +733,7 @@ if site.language == "dart" && site.reference_kind == "calls" {
     /// assignment (tuple targets included), an import, a loop or `with`
     /// target, a nested class. Statements of its methods and nested classes
     /// don't count.
-    fn python_class_body_binds(&mut self, class: &KNode, name: &str) -> Res<bool> {
+    pub(super) fn python_class_body_binds(&mut self, class: &KNode, name: &str) -> Res<bool> {
         let Some(source) = self.read_file(&class.file_path) else {
             return Ok(true);
         };
@@ -742,6 +746,16 @@ if site.language == "dart" && site.reference_kind == "calls" {
             return Ok(true);
         }
         Ok(file.stmts.iter().any(|(i, s)| file.scope[*i] == Some(h) && !re!(r"^\s*(?:async\s+)?def\b").is_match(s) && binds(s)))
+    }
+
+    /// Whether a Python file binds `name` at its own level: a function, a
+    /// class, an import, an assignment, a loop, `with` or `except` target.
+    /// Nothing in a function or a class body counts.
+    pub(super) fn python_module_binds(&mut self, file_path: &str, name: &str) -> Res<bool> {
+        let Some(source) = self.read_file(file_path) else { return Ok(true) };
+        let file = source.python_file();
+        let binds = python_binder(name, true)?;
+        Ok(file.stmts.iter().any(|(i, s)| file.scope[*i].is_none() && binds(s)))
     }
 
     /// Whether a Python method is a property (`@property`, `@cached_property`,
@@ -776,6 +790,10 @@ if site.language == "dart" && site.reference_kind == "calls" {
     /// declared in the owner's file (Go: its package directory; C++: anywhere),
     /// the lone candidate or the owner-file one.
     fn own_bound_member(&mut self, owner: &KNode, method: &str, site: &ResolveRefIn) -> Res<Option<Arc<KNode>>> {
+        // PHP method names ignore case.
+        if site.language == "php" {
+            return self.php_own_method(owner, method);
+        }
         let members: Vec<Arc<KNode>> = self
             .nodes_by_qualified_name(&format!("{}::{}", owner.qualified_name, method))?
             .iter()
@@ -783,14 +801,18 @@ if site.language == "dart" && site.reference_kind == "calls" {
                 (n.kind == "method"
                     || (n.kind == "field"
                         && (site.language == "c" || site.language == "cpp")))
-                    && same_language_family(&n.language, &site.language)
+                    && member_reaches(n, site)
                     && (n.file_path == owner.file_path
                         || (site.language == "go"
                             && pos_dirname(&n.file_path) == pos_dirname(&owner.file_path))
-                        || site.language == "cpp")
+                        || site.language == "cpp"
+                        || objcpp_reaches(n, site))
             })
             .cloned()
             .collect();
+        // Objective-C code in a `.mm` file calls them as C++ code does.
+        let as_cpp = as_cpp_site(site, &members);
+        let site = as_cpp.as_ref().unwrap_or(site);
         // Of a member template's explicit specializations, the one the call's template arguments
         // name (cpp_specialization_pool).
         let members = self.cpp_specialization_pool(members, site);
@@ -877,7 +899,7 @@ if site.language == "dart" && site.reference_kind == "calls" {
             // `View`) resolves to nothing — the extension is not the type — yet
             // the members its extensions add are still the conformer's.
             if tn.language == "swift" {
-                for name in self.swift_extended_conformances(&tn)?.iter() {
+                for name in self.swift_extended_conformances(&tn, r)?.iter() {
                     if name != type_name && !names.contains(name) {
                         names.push(name.clone());
                     }
@@ -896,7 +918,8 @@ if site.language == "dart" && site.reference_kind == "calls" {
             .iter()
             // Scala singletons can inherit members even though they cannot be parents.
             .filter(|n| {
-                n.language == r.language
+                // (Objective-C code in a `.mm` file has C++ types too.)
+                (n.language == r.language || (r.language == "objc" && objcpp_reaches(n, r)))
                     && (is_supertype_bearing_kind(&n.kind) || (n.language == "scala" && n.kind == "module"))
             })
             .cloned()
@@ -926,12 +949,12 @@ if site.language == "dart" && site.reference_kind == "calls" {
     /// extends — `View` for `struct HomeView: View` when `extension View {}`
     /// is all the index holds of it. Read from the declaration head once per
     /// node: the resolved edges it would otherwise come from do not exist.
-    fn swift_extended_conformances(&mut self, node: &KNode) -> Res<Rc<Vec<String>>> {
+    fn swift_extended_conformances(&mut self, node: &KNode, r: &ResolveRefIn) -> Res<Rc<Vec<String>>> {
         if let Some(hit) = self.swift_conformance_memo.get(&node.id) {
             return Ok(hit.clone());
         }
         let mut out = Vec::new();
-        for name in self.swift_declared_supertypes(node) {
+        for name in self.swift_declared_supertypes(node, r) {
             let typed: Vec<Arc<KNode>> = self
                 .nodes_by_name(&name)?
                 .iter()
@@ -958,17 +981,24 @@ if site.language == "dart" && site.reference_kind == "calls" {
     }
 
     /// The supertypes a Swift type node's own declaration names: `View`,
-    /// `Sendable` for `struct HomeView: View, Sendable {`.
-    fn swift_declared_supertypes(&mut self, node: &KNode) -> Vec<String> {
-        let head = self.swift_declaration_head(node, 6);
-        let Some(clause) = swift_inheritance_clause_re().captures(&head).and_then(|c| c.get(1)) else {
-            return Vec::new();
-        };
-        clause
-            .as_str()
-            .split(',')
-            .filter_map(|part| {
-                let bare = swift_generic_args_re().replace_all(part, "");
+    /// `Sendable` for `struct HomeView: View, Sendable {`. Read from the
+    /// syntax tree: the lines below a header with no clause hold its members,
+    /// and a nested type's clause there is not the outer type's (#3213).
+    fn swift_declared_supertypes(&mut self, node: &KNode, r: &ResolveRefIn) -> Vec<String> {
+        let Some(file) = self.read_file(&node.file_path) else { return Vec::new() };
+        let Some(tree) = self.parsed_tree(&file, &r.clone().at(node)) else { return Vec::new() };
+        let at = ((node.start_line - 1).max(0) as usize, node.start_column.max(0) as usize);
+        let mut declaration = super::iteration::descendant_for_position(tree.root_node(), file.text(), at);
+        while !matches!(declaration.kind(), "class_declaration" | "protocol_declaration") {
+            let Some(parent) = declaration.parent() else { return Vec::new() };
+            declaration = parent;
+        }
+        super::iteration::named_children(declaration)
+            .into_iter()
+            .filter(|c| c.kind() == "inheritance_specifier")
+            .filter_map(|c| {
+                let written = &file.text()[c.start_byte()..c.end_byte()];
+                let bare = swift_generic_args_re().replace_all(written, "");
                 let name = bare.trim().rsplit('.').next().unwrap_or("").trim().to_string();
                 swift_type_name_re().is_match(&name).then_some(name)
             })
@@ -1324,7 +1354,7 @@ Ok(self.dart_member_of(type_name, method, r, false)?
             .iter()
             .filter(|m| {
                 m.kind == "method"
-                    && same_language_family(&m.language, &r.language)
+                    && member_reaches(m, r)
                     && (m.qualified_name == want
                         || (!exact && m.qualified_name.ends_with(&format!("::{}", want))))
             })
@@ -1360,7 +1390,7 @@ Ok(self.dart_member_of(type_name, method, r, false)?
                 if !qualified && walks_supertype_nodes(&r.language) {
                     let mut items: Vec<SupertypeItem> = Vec::new();
                     for tn in self.supertype_type_nodes(type_name, r, depth == 0, false)? {
-                        let own = self.supertype_items(&tn)?;
+                        let own = self.supertype_items(&tn, r)?;
                         for item in own {
                             if matches!(&item, SupertypeItem::Node(n) if n.id == tn.id) {
                                 continue;
@@ -1383,6 +1413,9 @@ Ok(self.dart_member_of(type_name, method, r, false)?
             }
             return Ok(None);
         }
+        // Objective-C code in a `.mm` file calls them as C++ code does.
+        let as_cpp = as_cpp_site(r, &matches);
+        let r = as_cpp.as_ref().unwrap_or(r);
         // Of a member template's explicit specializations, the one the call's template arguments
         // name; none of them when it names another (cpp_specialization_pool).
         let matches = self.cpp_specialization_pool(matches, r);
@@ -1461,7 +1494,7 @@ Ok(self.dart_member_of(type_name, method, r, false)?
     /// What a type's own declaration hands the supertype walk: the types its
     /// `extends`/`implements` edges point at (mixins first), then, for Swift,
     /// the conformances the project only extends, which have no node.
-    fn supertype_items(&mut self, tn: &KNode) -> Res<Vec<SupertypeItem>> {
+    fn supertype_items(&mut self, tn: &KNode, r: &ResolveRefIn) -> Res<Vec<SupertypeItem>> {
         let mut targets = self.mixin_nodes(tn)?;
         for n in self.supertype_nodes(&tn.id)? {
             if !targets.iter().any(|t| t.id == n.id) {
@@ -1470,7 +1503,7 @@ Ok(self.dart_member_of(type_name, method, r, false)?
         }
         let mut items: Vec<SupertypeItem> = targets.into_iter().map(SupertypeItem::Node).collect();
         if tn.language == "swift" {
-            for name in self.swift_extended_conformances(tn)?.iter() {
+            for name in self.swift_extended_conformances(tn, r)?.iter() {
                 if *name != tn.name && !items.iter().any(|i| matches!(i, SupertypeItem::Name(n) if n == name)) {
                     items.push(SupertypeItem::Name(name.clone()));
                 }
@@ -1516,7 +1549,7 @@ Ok(self.dart_member_of(type_name, method, r, false)?
             let inherits = node.language == r.language
                 && (is_supertype_bearing_kind(&node.kind) || (node.language == "scala" && node.kind == "module"));
             if depth < 4 && inherits {
-                let next = self.supertype_items(&node)?;
+                let next = self.supertype_items(&node, r)?;
                 if let Some(via) = self.resolve_method_on_supertype_items(next, method, r, confidence, resolved_by, preferred_fqn, depth + 1)? {
                     return Ok(Some(via));
                 }
@@ -1535,7 +1568,7 @@ Ok(self.dart_member_of(type_name, method, r, false)?
         let mut members: Vec<Arc<KNode>> = self
             .nodes_by_qualified_name(&format!("{}::{}", ty.qualified_name, method))?
             .iter()
-            .filter(|m| m.kind == "method" && same_language_family(&m.language, &r.language))
+            .filter(|m| m.kind == "method" && member_reaches(m, r))
             .cloned()
             .collect();
         // An extension member is qualified by its receiver type's written
@@ -1553,7 +1586,7 @@ Ok(self.dart_member_of(type_name, method, r, false)?
                 let extension: Vec<Arc<KNode>> = self
                     .nodes_by_qualified_name(&format!("{}::{}", ty.name, method))?
                     .iter()
-                    .filter(|m| m.kind == "method" && same_language_family(&m.language, &r.language))
+                    .filter(|m| m.kind == "method" && member_reaches(m, r))
                     .cloned()
                     .collect();
                 members.extend(extension);

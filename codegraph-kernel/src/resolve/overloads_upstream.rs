@@ -94,7 +94,10 @@ impl KernelResolver {
     }
 
     pub(super) fn call_arguments(&mut self, r: &ResolveRefIn, name: &str) -> Option<Vec<String>> {
-        if let Some(source) = self.read_file(&r.file_path) {
+        // The C++ of a `.mm` file holds blocks and message sends, which the C++
+        // grammar has no rule for: `Run(^{ [x go]; })` is read from its text.
+        let objcpp = r.language == "cpp" && r.file_path.to_ascii_lowercase().ends_with(".mm");
+        if let Some(source) = self.read_file(&r.file_path).filter(|_| !objcpp) {
             if let Some(tree) = self.parsed_tree(&source, r) {
                 if let Some(line) = source.get((r.line - 1).max(0) as usize) {
                     let point = tree_sitter::Point::new(
@@ -221,6 +224,10 @@ impl KernelResolver {
             if fits.len() == 1 {
                 hit.node = fits[0].clone();
             }
+            return Ok(hit);
+        }
+        // fit_csharp_extension chose it already; the count below would take its `this` for an argument.
+        if r.language == "csharp" && self.is_csharp_extension_method(&hit.node) {
             return Ok(hit);
         }
         let Some(own) = self.declaration_arity(&hit.node, r) else {
@@ -746,9 +753,29 @@ impl KernelResolver {
             // no pointer to anything else (rocksdb's `std::string* value`), number or character
             // takes it, which counts for more than a class of another name.
             let category = super::cpp_overloads::cpp_type_category(&super::cpp_overloads::cpp_parameter_type(param));
+            let pointee = super::cpp_overloads::cpp_literal_pointee(param);
+            // Only literals, side by side or with macros between them (`"%" PRIu64`): not `"x" + y`.
+            let plain = re!(r#"^(?s:\s*(?:(?:u8|u|U|L)?(?:R"[^(]*\(.*\)[^")]*"|"(?:[^"\\]|\\.)*")|\b[A-Z]\w*\b))+\s*$"#).is_match(arg);
+            // `"x"s`, `"x"_sv`: what the operator returns, a string more likely than a pointer.
+            let suffixed = re!(r#""(?:s|sv|_\w+)$"#).is_match(arg);
             if wide_arg != wide_param && re!(r"string|char|Char|format").is_match(param) {
                 score -= 2;
-            } else if n.language == "cpp" && matches!(category, CppTypeCategory::Pointer | CppTypeCategory::Number | CppTypeCategory::Bool | CppTypeCategory::Char) {
+            } else if n.language == "cpp" && suffixed && category == CppTypeCategory::CString {
+                score -= 3;
+            } else if n.language == "cpp" && plain && pointee.as_deref() == Some("void") {
+                // After `const char*` itself, and ahead of a class it converts to (`std::string`).
+                score += 4;
+            } else if let Some(pointee) = pointee.filter(|_| n.language == "cpp" && plain) {
+                // The literal's own character type, or a template's.
+                let own = match re!(r#"^(u8|u|U|L)?R?""#).captures(arg).and_then(|c| c.get(1)).map_or("", |m| m.as_str()) {
+                    "u" => re!(r"^(?:char16_t|Char|CharT)$"),
+                    "U" => re!(r"^(?:char32_t|Char|CharT)$"),
+                    "L" => re!(r"^(?:wchar_t|Char|CharT)$"),
+                    "u8" => re!(r"^(?:char(?:8_t)?|Char|CharT)$"),
+                    _ => re!(r"^(?:char|Char|CharT)$"),
+                };
+                score += if own.is_match(&pointee) { 5 } else { -3 };
+            } else if n.language == "cpp" && plain && matches!(category, CppTypeCategory::CString | CppTypeCategory::Pointer | CppTypeCategory::Number | CppTypeCategory::Bool | CppTypeCategory::Char) {
                 score -= 3;
             } else {
                 score += if re!(r"string|char|Char|\bstr\b").is_match(param) {
@@ -1023,7 +1050,7 @@ impl KernelResolver {
     }
 
     /// The innermost class around a call site.
-    fn python_enclosing_class(&mut self, r: &ResolveRefIn) -> Res<Option<Arc<KNode>>> {
+    pub(super) fn python_enclosing_class(&mut self, r: &ResolveRefIn) -> Res<Option<Arc<KNode>>> {
         Ok(self
             .nodes_in_file(&r.file_path)?
             .iter()
@@ -1036,7 +1063,7 @@ impl KernelResolver {
     /// in its body (`get_ip = staticmethod(get_ip)`, `from m import get_ip`)
     /// or an assignment to `self.get_ip` anywhere in it. A local of the same
     /// name inside a method does not count.
-    fn python_class_rebinds(&mut self, cls: &KNode, name: &str) -> Res<bool> {
+    pub(super) fn python_class_rebinds(&mut self, cls: &KNode, name: &str) -> Res<bool> {
         let key = (cls.id.clone(), name.to_string());
         if let Some(&hit) = self.python_rebinds.get(&key) {
             return Ok(hit);
@@ -1101,7 +1128,7 @@ impl KernelResolver {
     }
 
     /// A class and its in-repo ancestors, nearest first.
-    fn python_class_hierarchy(&mut self, cls: Arc<KNode>) -> Res<Rc<Vec<Arc<KNode>>>> {
+    pub(super) fn python_class_hierarchy(&mut self, cls: Arc<KNode>) -> Res<Rc<Vec<Arc<KNode>>>> {
         if let Some(hit) = self.python_hierarchies.get(&cls.id) {
             return Ok(hit.clone());
         }
@@ -1183,13 +1210,17 @@ impl KernelResolver {
         Ok(None)
     }
 
-    fn collapsed_non_recursion(&mut self, r: &ResolveRefIn) -> Res<bool> {
+    pub(super) fn collapsed_non_recursion(&mut self, r: &ResolveRefIn) -> Res<bool> {
         let Some((lines, head)) = self.bare_call_receiver(r)? else {
             return Ok(false);
         };
         let head = head.as_str();
         if is_self_receiver(head) {
             return Ok(false);
+        }
+        if r.language == "pascal" {
+            let caller: Vec<_> = self.node_by_id(&r.from_node_id)?.into_iter().collect();
+            return Ok(self.pascal_member_receiver_routine(&caller, r)?.is_none());
         }
         // Same-type field recursion (`this.next.visit()` on Node.next: Node).
         if is_js_family(&r.language) {

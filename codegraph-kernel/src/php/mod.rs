@@ -17,7 +17,7 @@
 //! first base; property type-hints emit no refs from field nodes. Positions in
 //! UTF-16 code units. Files with parse errors are walked like any other (tree-sitter's recovery is canonical; buffers::parse_collapse_warning reports a collapsed parse).
 
-mod imports;
+pub(crate) mod imports;
 mod calls;
 mod bindings;
 mod refs;
@@ -134,6 +134,8 @@ pub struct Walker<'t> {
     node_ids: Vec<String>,
     defined_fn_names: HashSet<String>,
     imported_names: HashSet<String>,
+    /// Whether an unqualified `dirname` is not PHP's own here (`shadows_dirname`).
+    dirname_shadowed: std::cell::OnceCell<bool>,
     fn_ref_cands: Vec<Cand>,
     fs_values: HashMap<String, u32>,
     value_scopes: Vec<ValueScope<'t>>,
@@ -158,8 +160,7 @@ pub fn extract(file_path: &str, source: &str) -> Result<EmitOut, String> {
     // nodes/refs hang off it.
     let root = tree.root_node();
     let mut pkg_pushed = false;
-    for i in 0..root.named_child_count() {
-        let Some(child) = root.named_child(i) else { continue };
+    for child in crate::walker::named_kids(root) {
         if child.kind() != "namespace_definition" {
             continue;
         }
@@ -206,6 +207,7 @@ impl<'t> Walker<'t> {
             node_ids: Vec::new(),
             defined_fn_names: HashSet::new(),
             imported_names: HashSet::new(),
+            dirname_shadowed: std::cell::OnceCell::new(),
             fn_ref_cands: Vec::new(),
             fs_values: HashMap::new(),
             value_scopes: Vec::new(),
@@ -303,8 +305,7 @@ impl<'t> Walker<'t> {
     /// getVisibility: any `visibility_modifier` child with one of the three
     /// texts; none → public (the php default).
     fn visibility_of(&self, node: Node) -> u8 {
-        for i in 0..node.child_count() {
-            let Some(child) = node.child(i) else { continue };
+        for child in crate::walker::kids(node) {
             if child.kind() == "visibility_modifier" {
                 match self.text(child) {
                     "public" => return 1,
@@ -497,6 +498,16 @@ impl<'t> Walker<'t> {
         let md_owner = self.top_row();
         self.markdown_refs_from_string(node, md_owner);
 
+        // A `require`/`include` in a body includes its file there, so the
+        // function depends on it (#3296). Its children are still walked below.
+        if matches!(
+            kind,
+            "include_expression" | "include_once_expression" | "require_expression"
+                | "require_once_expression"
+        ) {
+            self.extract_import(node);
+        }
+
         if matches!(
             kind,
             "function_call_expression" | "member_call_expression" | "scoped_call_expression"
@@ -646,8 +657,7 @@ impl<'t> Walker<'t> {
         // read (it's not in a base_clause).
         self.extract_inheritance(node, row);
         self.stack.push(Scope { row, kind: "enum", name });
-        for i in 0..body.named_child_count() {
-            let Some(child) = body.named_child(i) else { continue };
+        for child in crate::walker::named_kids(body) {
             if child.kind() == "enum_case" {
                 self.extract_enum_members(child);
             } else {

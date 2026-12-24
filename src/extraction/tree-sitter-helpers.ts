@@ -14,6 +14,12 @@ import { NodeKind } from '../types';
  *
  * Uses a 32-character (128-bit) hash to avoid collisions when indexing
  * large codebases with many files containing similar symbols.
+ *
+ * The id begins with the node's kind, and a walk skips edges by that
+ * (QueryBuilder.getOutgoingEdgesToKinds). An id made elsewhere
+ * (`expo-module:…`) must not begin with a kind's name unless the node is of
+ * that kind; `__tests__/node-id-kind.test.ts` holds both. The one exception, a
+ * CFML component's methods (`function:…`), is known to that query.
  */
 export function generateNodeId(
   filePath: string,
@@ -27,6 +33,25 @@ export function generateNodeId(
     .digest('hex')
     .substring(0, 32);
   return `${kind}:${hash}`;
+}
+
+/**
+ * The first `units` characters of `text`, without half of a surrogate pair at
+ * the cut: the index would store a replacement mark for it. Every piece of
+ * source text a node keeps is cut with this, as the kernel's `slice_utf16` does.
+ */
+export function sliceUnits(text: string, units: number): string {
+  if (text.length <= units) return text;
+  const last = text.charCodeAt(units - 1);
+  return text.slice(0, last >= 0xd800 && last <= 0xdbff ? units - 1 : units);
+}
+
+/**
+ * A declaration's signature from its initializer: `= ` and the first hundred
+ * characters, then `...` when it is that long (the kernel's `init_signature`).
+ */
+export function initSignature(text: string): string | undefined {
+  return text ? `= ${sliceUnits(text, 100)}${text.length >= 100 ? '...' : ''}` : undefined;
 }
 
 /** Per-extraction identities: preserve legacy IDs unless distinct source positions collide. */
@@ -126,7 +151,9 @@ function cleanCommentMarkers(comment: string): string {
     .replace(/^--\s?/gm, '') //        Lua/Luau line comments
     .replace(/^#\s?/gm, '') //         Python/Ruby/shell line comments
     .replace(/^%+\s?/gm, '') //        Erlang line comments (% / %% / %%%)
-    .replace(/^\s*\*\s?/gm, '') //     block-comment continuation (* foo)
+    // Block-comment continuation (* foo). A run of blank lines is matched whole,
+    // star or not: `^\s*\*` would read it again from each of its lines.
+    .replace(/^\s*(\*\s?)?/gm, (run, star) => (star ? '' : run))
     .trim();
 }
 

@@ -10,7 +10,7 @@ CodeGraph detects web-framework routing files and emits `route` nodes linked by 
 | **Django** | `path()`, `re_path()`, `url()`, `include()` in `urls.py` (CBV `.as_view()`, dotted paths) |
 | **Flask** | `@app.route('/path', methods=[...])`, blueprint routes, `add_url_rule(…)` and a project helper that passes paths with a `view_func=` |
 | **FastAPI** | `@app.get(...)`, `@router.post(...)`, all standard methods |
-| **Express** | `app.get(...)`, `router.post(...)` with middleware chains; inline arrow and function-expression handlers, including wrapper calls |
+| **Express** | `app.get(...)`, `router.post(...)` with middleware chains, on any name the file binds to `express()` or `Router()` or types as one; inline arrow and function-expression handlers, including wrapper calls |
 | **Hono** | Imported `Hono` instances, method/path arrays, `basePath()` and same-file `.route()` mounts |
 | **Elysia** | Imported `Elysia` instances, method calls, `.route()`, literal constructor prefixes and `.group()` callbacks |
 | **Fastify** | Imported factories, shorthand methods, `.route({ method, url, handler })`, inline `.register()` callbacks with literal prefixes; default-exported plugin files, mounted at their `@fastify/autoload` directory prefix |
@@ -28,7 +28,7 @@ CodeGraph detects web-framework routing files and emits `route` nodes linked by 
 | **Play** | `GET`/`POST`/… verb routes in `conf/routes` → `Controller.method` actions (Scala + Java), including projects kept in subdirectories |
 | **Gin / chi / gorilla / mux** | `r.GET(...)`, `router.HandleFunc(...)` |
 | **Axum / actix / Rocket** | `.route("/x", get(handler))` |
-| **ASP.NET** | `[HttpGet("/x")]` attributes on action methods and FastEndpoints `Configure()` verb calls |
+| **ASP.NET** | Controller attribute routes: `[Route]` on the class or its base class, `[HttpGet]` and the other verb attributes, `[AcceptVerbs]`, with `[controller]`, `[action]` and `[area]` filled in; FastEndpoints `Configure()` verb calls |
 | **Vapor** | `app.get("x", use: handler)` and route-owned closure body calls; `use: Controller.show` links to that type's `show` (nested types and extensions included), `use: self.index` to the collection's own |
 | **React Router / Remix** | JSX/data-router pages with nested children, constant paths, `Component` and lazy module exports; literal framework-mode arrays; default Remix and registered `flatRoutes()` file pages, linked to named default components (or an RSC route module's `ServerComponent`) |
 | **SvelteKit** | Route component nodes, named by URL: `(group)` folders dropped, `[id=matcher]` read as `:id` |

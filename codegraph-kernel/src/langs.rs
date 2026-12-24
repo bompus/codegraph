@@ -4,7 +4,9 @@
 //! JavaScript grammar; `tsx` uses the TypeScript package's TSX grammar.
 //! Languages with bespoke extraction also register a walker module.
 
-use tree_sitter::Language;
+use std::cell::Cell;
+use std::time::{Duration, Instant};
+use tree_sitter::{Language, ParseOptions, ParseState, Parser, Tree};
 
 // Vendored kotlin grammar (build.rs-compiled C — no usable crate exists;
 // see grammars/kotlin and the kotlin checklist §Grammar prep).
@@ -21,16 +23,19 @@ extern "C" {
 extern "C" {
     fn tree_sitter_scala() -> *const ();
 }
-// Vendored dart grammar (build.rs-compiled C — UserNobody14 d4d8f3e; the
+// Vendored dart grammar (build.rs-compiled C — UserNobody14 0038280; the
 // crates.io crate is a different-lineage fork; see grammars/dart).
 extern "C" {
     fn tree_sitter_dart() -> *const ();
 }
-// Vendored swift grammar (build.rs-compiled C — crate 0.7.3's src/ with a
-// one-line scanner fix the crate's own build lacks on Windows; see
-// grammars/swift and docs/grammars/tree-sitter-swift.md).
+// Vendored swift grammar (build.rs-compiled C — crate 0.7.4's src/ with a
+// scanner patch; see grammars/swift and docs/grammars/tree-sitter-swift.md).
 extern "C" {
     fn tree_sitter_swift() -> *const ();
+}
+// Vendored ruby grammar: 0.23.1 with a scanner fix (docs/grammars/tree-sitter-ruby.patch).
+extern "C" {
+    fn tree_sitter_ruby() -> *const ();
 }
 
 // Phase 4b: parse-only vendored grammars (build.rs-compiled C, no walker).
@@ -73,17 +78,15 @@ pub fn grammar_for(language: &str) -> Option<Language> {
         "csharp" => Some(tree_sitter_c_sharp::LANGUAGE.into()),
         // R7b: v0.23.1, sha-matched with the vendored wasm (grammars.ts).
         // Content bump only — the tag's parser.c is still ABI 14.
-        "ruby" => Some(tree_sitter_ruby::LANGUAGE.into()),
+        "ruby" => Some(unsafe { tree_sitter_language::LanguageFn::from_raw(tree_sitter_ruby) }.into()),
         // R7b: v0.24.2, the full HTML-interleaving variant — LANGUAGE_PHP,
         // NEVER LANGUAGE_PHP_ONLY (which errors on leading HTML).
         "php" => Some(tree_sitter_php::LANGUAGE_PHP.into()),
-        // R7b: crate 0.7.3's src/, the sources the vendored wasm is built
-        // from (table identity by construction; see grammars.ts), compiled in
-        // build.rs with the scanner's `try!` fix (`1ULL << FAKE_TRY_BANG`).
+        // R7b: crate 0.7.4's src/ (#3212), compiled in build.rs with a scanner patch.
         "swift" => {
             Some(unsafe { tree_sitter_language::LanguageFn::from_raw(tree_sitter_swift) }.into())
         }
-        // R7b: fwcd 0.3.8, vendored C compiled in build.rs (crate unusable).
+        // fwcd main@d6af96d (#3410), vendored C compiled in build.rs (no crate carries it).
         "kotlin" => {
             Some(unsafe { tree_sitter_language::LanguageFn::from_raw(tree_sitter_kotlin) }.into())
         }
@@ -103,8 +106,7 @@ pub fn grammar_for(language: &str) -> Option<Language> {
         "scala" => {
             Some(unsafe { tree_sitter_language::LanguageFn::from_raw(tree_sitter_scala) }.into())
         }
-        // R7b batch 4: UserNobody14 d4d8f3e vendored C compiled in build.rs
-        // (same commit as the byte-copied tree-sitter-wasms 0.1.13 artifact).
+        // UserNobody14 0038280 vendored C compiled in build.rs.
         "dart" => {
             Some(unsafe { tree_sitter_language::LanguageFn::from_raw(tree_sitter_dart) }.into())
         }
@@ -128,11 +130,74 @@ pub fn grammar_for(language: &str) -> Option<Language> {
 }
 
 /// Parses `source` with `language`'s grammar — every walker's first step.
-pub fn parse(language: &str, source: &str) -> Result<tree_sitter::Tree, String> {
+///
+/// The JavaScript grammar reserves its keywords as JSX names, so
+/// `<div class="x">`, `<label for="y">` and `<this.props.as />` are errors that
+/// take the statement around them along (#3498). The TSX grammar reads those,
+/// and one walker reads both trees, so a JavaScript file with an error and an
+/// element in it keeps the TSX tree when that one has no error.
+pub fn parse(language: &str, source: &str) -> Result<Tree, String> {
+    let tree = parse_with_grammar(language, source)?;
+    if matches!(language, "javascript" | "jsx")
+        && tree.root_node().has_error()
+        && (source.contains("/>") || source.contains("</"))
+    {
+        if let Ok(tsx) = parse_with_grammar("tsx", source) {
+            if !tsx.root_node().has_error() {
+                return Ok(tsx);
+            }
+        }
+    }
+    Ok(tree)
+}
+
+fn parse_with_grammar(language: &str, source: &str) -> Result<Tree, String> {
     let grammar = grammar_for(language).ok_or_else(|| format!("no grammar for language: {language}"))?;
-    let mut parser = tree_sitter::Parser::new();
+    let mut parser = Parser::new();
     parser
         .set_language(&grammar)
         .map_err(|e| format!("set_language({language}) failed: {e}"))?;
-    parser.parse(source, None).ok_or_else(|| "parser returned null tree".to_string())
+    let started = Instant::now();
+    let tree = parse_within(&mut parser, source, PARSE_BUDGET.get());
+    PARSE_BUDGET.set(PARSE_BUDGET.get().map(|left| left.saturating_sub(started.elapsed())));
+    tree
+}
+
+thread_local! {
+    /// How long the next [`parse`] on this thread may run; unbounded when None.
+    static PARSE_BUDGET: Cell<Option<Duration>> = const { Cell::new(None) };
+}
+
+/// Run `f` with one budget for every [`parse`] it makes. `f` must not unwind.
+pub fn with_parse_budget<T>(budget_ms: Option<u32>, f: impl FnOnce() -> T) -> T {
+    let previous = PARSE_BUDGET.replace(budget_ms.map(|ms| Duration::from_millis(ms.into())));
+    let out = f();
+    PARSE_BUDGET.set(previous);
+    out
+}
+
+/// Parses `source`, cancelled with a `timeout:` error past `budget` (#3274):
+/// tree-sitter's error recovery can loop without reading on, and nothing
+/// outside a native parse can stop it. A cancelled parser is reset, so its next
+/// parse does not resume this one.
+pub fn parse_within(parser: &mut Parser, source: &str, budget: Option<Duration>) -> Result<Tree, String> {
+    let Some(budget) = budget else {
+        return parser.parse(source, None).ok_or_else(|| "parser returned null tree".to_string());
+    };
+    let started = Instant::now();
+    let bytes = source.as_bytes();
+    let mut cancelled = budget.is_zero();
+    let mut progress = |_: &ParseState| {
+        cancelled = cancelled || started.elapsed() >= budget;
+        cancelled
+    };
+    let tree = parser.parse_with_options(
+        &mut |offset, _| bytes.get(offset..).unwrap_or_default(),
+        None,
+        Some(ParseOptions::new().progress_callback(&mut progress)),
+    );
+    tree.ok_or_else(|| {
+        parser.reset();
+        if cancelled { "timeout: parse budget exceeded" } else { "parser returned null tree" }.to_string()
+    })
 }

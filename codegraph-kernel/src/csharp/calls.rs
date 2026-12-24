@@ -39,9 +39,15 @@ impl<'t> Walker<'t> {
             }
         } else {
             // Bare `Helper()`, generic `Generic<int>` kept verbatim,
-            // `nameof(...)` → a calls ref named `nameof`, `?.` chains raw,
+            // `nameof(...)` → a calls ref named `nameof`, `?.` chains (spelled with dots below),
             // `(myDel)(x)` → parenthesized text (normalized below).
             callee_name = self.text(func).to_string();
+        }
+
+        // `_maybe?.Send` and `_maybe!.Send` call what `_maybe.Send` does, and
+        // no receiver rule reads a `?` or `!` (#2906). `?[` stays as written.
+        if callee_name.contains(['?', '!']) {
+            callee_name = null_operator_re().replace_all(&callee_name, "$1").into_owned();
         }
 
         // Shared parenthesized-conversion normalization — the one shared
@@ -155,13 +161,11 @@ impl<'t> Walker<'t> {
     /// `(repo)` argument-list / `BaseDto(Name)` / `: byte` shapes preserved).
     pub(super) fn extract_inheritance(&mut self, node: Node<'t>, class_row: u32) {
         let extends_kind = crate::buffers::EDGE_EXTENDS;
-        for i in 0..node.named_child_count() {
-            let Some(child) = node.named_child(i) else { continue };
+        for child in crate::walker::named_kids(node) {
             if child.kind() != "base_list" {
                 continue;
             }
-            for j in 0..child.named_child_count() {
-                let Some(base) = child.named_child(j) else { continue };
+            for base in crate::walker::named_kids(child) {
                 let name = if base.kind() == "generic_name" {
                     // `ClientBase<T>` → head identifier; position = generic_name.
                     let ident = named_kids(base)

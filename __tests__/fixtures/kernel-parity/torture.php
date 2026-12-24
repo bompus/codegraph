@@ -231,5 +231,5 @@ $mdTwoInOne = 'see a.md and also sub/b.mdx';
 
 function mdLoad()
 {
-    loadDoc('docs/deep/nested.markdown');
+    loadDoc('docs/deep/nested.markdown'); require_once 'lib/in_function.php'; include $dynamicInFunction;
 }

@@ -34,8 +34,8 @@ describe('codegraph_explore — discussed in earlier sessions', () => {
     fs.rmSync(testDir, { recursive: true, force: true });
   });
 
-  const explore = async (query: string) =>
-    (await handler.execute('codegraph_explore', { query })).content[0].text as string;
+  const explore = async (query: string, mode?: string) =>
+    (await handler.execute('codegraph_explore', { query, mode })).content[0].text as string;
 
   it('names the sessions that mentioned an entry symbol', async () => {
     expect(await explore('flushRingBuffer')).not.toContain('Discussed in earlier sessions');
@@ -52,7 +52,11 @@ describe('codegraph_explore — discussed in earlier sessions', () => {
 
     const text = await explore('flushRingBuffer');
     expect(text).toContain('**Discussed in earlier sessions**');
+    // The tool is unlisted by default, so the pointer is a command that names the project.
+    expect(text).toMatch(/`codegraph sessions <name> --path "[^"]+"` in a shell/);
     expect(text).toContain('- `flushRingBuffer`: aaaa-1 (2026-09-20)');
     expect(text).not.toContain('bbbb-2');
+    // The map for one name has its own layout.
+    expect(await explore('flushRingBuffer', 'map')).toMatch(/Used by 1 symbol[^]*- `flushRingBuffer`: aaaa-1 \(2026-09-20\)/);
   });
 });

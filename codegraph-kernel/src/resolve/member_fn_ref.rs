@@ -15,12 +15,116 @@ const CLASS_WALK_LIMIT: usize = 16;
 const UNKNOWN_TYPE: &str = "<unknown>";
 
 impl KernelResolver {
+    /// A C# method group through a receiver (`Task.Run(worker.Run)`, `Action
+    /// later = worker.Run;`): the method of the type the receiver's
+    /// declaration gives it, of the type the receiver names (`Worker.Run`,
+    /// `Outer.Worker.Run`, a using alias), or of the base class for `base`.
+    /// None when the receiver can't be typed, holds a keyword type, or its
+    /// type has no such method: a property read (`person.Name`) is captured
+    /// the same way.
+    fn csharp_method_group(&mut self, receiver: &str, member: &str, r: &ResolveRefIn) -> Res<Option<KCand>> {
+        if !self.nodes_by_name(member)?.iter().any(|n| n.kind == "method" && n.language == "csharp") {
+            return Ok(None);
+        }
+        if receiver == "base" {
+            let Some(owner) = self.csharp_base_class(r)? else { return Ok(None) };
+            return self.csharp_group_on(&owner, member, r);
+        }
+        let mut ty = None;
+        if !receiver.contains('.') {
+            ty = self.infer_local_receiver_type(receiver, r, true)?;
+            if ty.is_none() {
+                ty = self.infer_declared_member_receiver_type(receiver, r)?;
+            }
+        }
+        let named = ty.is_none();
+        let written = ty.as_deref().unwrap_or(receiver);
+        if written.contains('.') || self.csharp_alias_at(written, r).is_some() {
+            let Some(owner) = self.csharp_type_written(written, r)? else { return Ok(None) };
+            return self.csharp_group_on(&owner.qualified_name, member, r);
+        }
+        if named && !self.nodes_by_name(receiver)?.iter().any(|n| n.language == "csharp" && super::member_scope::is_csharp_type_kind(&n.kind)) {
+            return Ok(None);
+        }
+        if !written.starts_with(|c: char| c.is_ascii_uppercase()) {
+            return Ok(None);
+        }
+        let found = self.resolve_method_on_type(written, member, r, 0.9, "function-ref", None)?;
+        Ok(found.filter(|c| c.node.kind == "method" && c.node.id != r.from_node_id))
+    }
+
+    fn csharp_group_on(&mut self, owner: &str, member: &str, r: &ResolveRefIn) -> Res<Option<KCand>> {
+        let found = self.resolve_method_on_qualified_type(owner, member, r, 0.9, "function-ref")?;
+        Ok(found.filter(|c| c.node.kind == "method" && c.node.id != r.from_node_id))
+    }
+
+    /// The one C# type a written name means at `r`: a using alias of its first
+    /// name, a dotted path by its last names, or a simple name by the nearest
+    /// type or namespace around `r` that declares it, then by the file's usings.
+    fn csharp_type_written(&mut self, written: &str, r: &ResolveRefIn) -> Res<Option<Arc<KNode>>> {
+        let (first, rest) = written.split_once('.').map_or((written, None), |(first, rest)| (first, Some(rest)));
+        let alias = self.csharp_alias_at(first, r);
+        if alias.is_none() && rest.is_none() {
+            let types = self.nodes_by_name(written)?;
+            let around = self.csharp_type_at(r)?.map(|t| t.qualified_name.replace('.', "::")).unwrap_or_default();
+            let mut scope = around.as_str();
+            while !scope.is_empty() {
+                let wanted = format!("{scope}::{written}");
+                if let Some(n) = types.iter().find(|n| super::member_scope::is_csharp_type_kind(&n.kind) && n.language == "csharp" && n.qualified_name.replace('.', "::") == wanted) {
+                    return Ok(Some(n.clone()));
+                }
+                scope = scope.rsplit_once("::").map_or("", |(outer, _)| outer);
+            }
+            return self.resolve_bound_type(written, &r.clone().naming(written, "references"), 0);
+        }
+        let path = [alias.as_deref().unwrap_or(first)].into_iter().chain(rest).collect::<Vec<_>>().join("::").replace('.', "::");
+        let tail = format!("::{path}");
+        let types = self.nodes_by_name(path.rsplit("::").next().unwrap_or(&path))?;
+        // (`namespace My.App` is one name of a qualified name.)
+        let named = |n: &KNode| n.qualified_name.replace('.', "::");
+        let mut found = types.iter().filter(|n| {
+            n.language == "csharp"
+                && super::member_scope::is_csharp_type_kind(&n.kind)
+                && (named(n) == path || (alias.is_none() && named(n).ends_with(&tail)))
+        });
+        let only = found.next();
+        Ok(only.filter(|only| found.all(|n| named(n) == named(only))).cloned())
+    }
+
+    /// The innermost type around `r`.
+    fn csharp_type_at(&mut self, r: &ResolveRefIn) -> Res<Option<Arc<KNode>>> {
+        let nodes = self.nodes_in_file(&r.file_path)?;
+        let around = nodes.iter()
+            .filter(|t| super::member_scope::is_csharp_type_kind(&t.kind))
+            .filter(|t| (t.start_line, t.start_column) <= (r.line, r.column) && (r.line, r.column) <= (t.end_line, t.end_column))
+            .max_by_key(|t| (t.start_line, t.start_column));
+        Ok(around.cloned())
+    }
+
+    /// The class `base` stands for at `r`: the first type a part of the
+    /// innermost type around it derives from, when that is a project class.
+    fn csharp_base_class(&mut self, r: &ResolveRefIn) -> Res<Option<String>> {
+        let Some(around) = self.csharp_type_at(r)? else { return Ok(None) };
+        for part in self.nodes_by_qualified_name(&around.qualified_name)?.iter().filter(|t| t.language == "csharp" && t.kind == around.kind) {
+            let Some(first) = self.csharp_written_bases(part)?.into_iter().next() else { continue };
+            let mut site = r.clone();
+            (site.file_path, site.line, site.column) = (part.file_path.clone(), part.start_line, part.start_column);
+            if let Some(base) = self.csharp_type_written(&first, &site)?.filter(|base| base.kind == "class") {
+                return Ok(Some(base.qualified_name.clone()));
+            }
+        }
+        Ok(None)
+    }
+
     /// matchMemberFunctionRef — `recv.member` for a Python/Go function_ref.
     pub(super) fn match_member_function_ref(&mut self, r: &ResolveRefIn) -> Res<Option<KCand>> {
         let Some(dot) = r.reference_name.rfind('.') else {
             return Ok(None);
         };
         let (receiver, member) = (&r.reference_name[..dot], &r.reference_name[dot + 1..]);
+        if r.language == "csharp" {
+            return self.csharp_method_group(receiver, member, r);
+        }
         let root = receiver.split('.').next().unwrap_or(receiver);
         // An import is authoritative even when it points outside the project,
         // unless a parameter or local shadows it at the ref.
@@ -66,22 +170,47 @@ impl KernelResolver {
                 }
             };
 
-            // No name-only fallback for Go: struct fields aren't nodes, so a
-            // field read (`c.Errors`) would match any same-named method.
+            // No name-only fallback to a Go method: struct fields aren't
+            // nodes, so a field read (`c.Errors`) would match any of the name.
             return match typed {
                 Some(hit) => self.unique_member(hit.map(|c| c.node).into_iter().collect(), r, 0.9),
-                None => Ok(None),
+                // A local of the package's name is not the package.
+                None if self.is_shadowed_import(root, r)? => Ok(None),
+                None => self.module_function(receiver, member, r),
             };
         }
         if let Some(hit) = self.python_typed_member(receiver, member, r)? {
             return Ok(hit);
         }
         // Unknown receivers: unique-or-drop across ALL files, test doubles
-        // and abstract-looking bodies included. Only a method can sit behind
-        // a receiver; instance attributes aren't nodes, so a unique function
-        // of the member's name is no evidence.
+        // and abstract-looking bodies included. Instance attributes aren't
+        // nodes, so a unique name alone is no evidence: the receiver must be
+        // named after the method's owner, or be the function's module.
         let named: Vec<Arc<KNode>> = self.nodes_by_name(member)?.iter().cloned().collect();
-        Ok(self.unique_member(named, r, 0.8)?.filter(|c| c.node.kind == "method" && super::method_call::shares_receiver_word(super::call_shape::receiver_link(receiver), &c.node)))
+        let method = self.unique_member(named, r, 0.8)?.filter(|c| c.node.kind == "method" && super::method_call::shares_receiver_word(super::call_shape::receiver_link(receiver), &c.node));
+        if method.is_some() { return Ok(method); }
+        self.module_function(receiver, member, r)
+    }
+
+    /// The project's one symbol named `member`, when it is a function of the
+    /// module the receiver's last link names, the only thing a module-level
+    /// function is a member of: in Python the file (`termui.prompt` for
+    /// `termui.py`) or a package's folder for its `__init__.py`; in Go the
+    /// package, by its `package` clause or else its directory.
+    fn module_function(&mut self, receiver: &str, member: &str, r: &ResolveRefIn) -> Res<Option<KCand>> {
+        let named: Vec<Arc<KNode>> = self.nodes_by_name(member)?.iter().cloned().collect();
+        let Some(only) = self.unique_member(named, r, 0.8)?.filter(|c| c.node.kind == "function" && !c.node.qualified_name.contains("::")) else {
+            return Ok(None);
+        };
+        let file = &only.node.file_path;
+        let folder = pos_dirname(file).rsplit('/').next().unwrap_or("").to_string();
+        let stem = pos_basename(file).rsplit_once('.').map_or("", |(stem, _)| stem);
+        let module = match only.node.language.as_str() {
+            "go" => self.go_package_clause(file).unwrap_or(folder),
+            _ if stem == "__init__" => folder,
+            _ => stem.to_string(),
+        };
+        Ok((receiver.rsplit('.').next() == Some(module.as_str())).then_some(only))
     }
 
     /// Is `name` bound at `r` by something other than its import (a
@@ -98,7 +227,7 @@ impl KernelResolver {
     /// Go: does `r` sit on the right of a `:=` that declares `name`? The name
     /// there is not yet the new local. The right side runs to the next `;`:
     /// a call after it is a later statement and sees the local.
-    pub(super) fn go_declares_on_line(&mut self, name: &str, r: &ResolveRefIn, rows: &[KBinding]) -> bool {
+    pub(super) fn go_declares_on_line(&mut self, name: &str, r: &ResolveRefIn, rows: &Bindings) -> bool {
         let declared = r.language == "go"
             && innermost_binding(rows, name, Some(r.line)).is_some_and(|b| b.kind == "local" && b.line == r.line);
         let Some(text) = declared

@@ -28,7 +28,7 @@ impl KernelResolver {
         let visible: HashSet<_> = files.iter().filter(|file| **file == r.file_path
             || !re!(r"(?i)\.(?:c|cc|cpp|cxx|c\+\+|cu|metal)$").is_match(file)).cloned().collect();
         let mut target = self.cpp_type_owner_visible(&written, r, 0, false, &visible)?;
-        if target.is_none() { target = self.cpp_type_via_using(&written, &parts, r, &visible)?; }
+        if target.is_none() { target = self.cpp_type_via_using(&written, &parts, false, r, &visible)?; }
         let mut confidence = 0.9;
         let mut resolved_by = "qualified-name";
         if target.is_none() {
@@ -48,8 +48,9 @@ impl KernelResolver {
     }
 
     /// The type `written` names through a `using namespace`, `using ns::Name` or
-    /// namespace alias that precedes `r` in an enclosing scope, innermost first.
-    pub(super) fn cpp_type_via_using(&mut self, written: &str, parts: &[String], r: &ResolveRefIn, visible: &HashSet<String>) -> Res<Option<Arc<KNode>>> {
+    /// namespace alias that precedes `r` in an enclosing scope, innermost first; with `declared`,
+    /// an alias of that name itself.
+    pub(super) fn cpp_type_via_using(&mut self, written: &str, parts: &[String], declared: bool, r: &ResolveRefIn, visible: &HashSet<String>) -> Res<Option<Arc<KNode>>> {
         let Some(lines) = self.read_file(&r.file_path) else { return Ok(None) };
         let mut directives = Vec::new();
         if let Some(tree) = self.parsed_tree(&lines, r) {
@@ -80,6 +81,12 @@ impl KernelResolver {
                 } else { None }
             } else { None };
             if let Some(spelled) = spelled {
+                if declared {
+                    let name = super::cpp_aliases::type_segments(&spelled).unwrap_or_default().join("::");
+                    if let [alias] = self.cpp_scoped_types(&spelled, &name, r, visible)?.as_slice() {
+                        if alias.kind == "type_alias" { return Ok(Some(alias.clone())); }
+                    }
+                }
                 let target = self.cpp_type_owner_visible(&spelled, r, 0, false, visible)?;
                 if target.is_some() { return Ok(target); }
             }
@@ -393,7 +400,7 @@ impl KernelResolver {
         if scoped.len() == 1 {
             return Ok(ResolveOutcome::resolved(&scoped[0], 0.9, "qualified-name", true, None));
         }
-        if let Some(node) = self.cpp_type_via_using(&written, &parts, r, &included)? {
+        if let Some(node) = self.cpp_type_via_using(&written, &parts, false, r, &included)? {
             if node.id != holder.id {
                 return Ok(ResolveOutcome::resolved(&node, 0.9, "qualified-name", true, None));
             }

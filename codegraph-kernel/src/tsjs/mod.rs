@@ -14,6 +14,7 @@ mod bindings;
 mod calls;
 mod tstypes;
 mod frameworks;
+mod data_members;
 mod extractors;
 mod fnref;
 use crate::walker::named_kids;
@@ -62,7 +63,9 @@ impl Variant {
 /// typescriptExtractor.methodTypes / javascriptExtractor.methodTypes.
 fn is_method_type(v: Variant, kind: &str) -> bool {
     kind == "method_definition"
-        || (v.is_ts() && matches!(kind, "public_field_definition" | "method_signature" | "abstract_method_signature"))
+        || (v.is_ts() && matches!(kind, "method_signature" | "abstract_method_signature"))
+        // A JavaScript file can hold a TSX tree (langs::parse).
+        || kind == "public_field_definition"
         || (!v.is_ts() && kind == "field_definition")
 }
 
@@ -223,6 +226,17 @@ struct Walker<'t> {
     object_path_owners: HashMap<u32, String>,
     /// ownsObjectLiterals: false for a generated or minified bundle (#2300).
     owns_objects: bool,
+    /// Every byte offset where a comment could begin, read when first asked (data_members.rs).
+    comment_marks: std::cell::OnceCell<Vec<usize>>,
+    /// The members of values no declaration holds, kept on the file's row at the end.
+    file_members: data_members::MemberList,
+    /// The functions and classes each scope declares, by (scope row, name):
+    /// what a `Ctor.prototype.m = function () {…}` or `Ctor.m = function () {…}`
+    /// written in that scope hangs its method on (#2966).
+    scope_declarations: HashMap<(u32, String), (u32, &'static str)>,
+    /// The function of a `module.exports = {…}` member being extracted: the
+    /// module exports it (#2966).
+    exported_member_fn: Option<usize>,
 }
 
 
@@ -250,6 +264,8 @@ pub fn extract(file_path: &str, source: &str, language: &str) -> Result<EmitOut,
     // End-of-file passes, in the TS extract() order.
     w.flush_fn_ref_candidates();
     w.flush_value_refs(tree.root_node());
+    let file_members = std::mem::take(&mut w.file_members);
+    w.keep_member_list(0, file_members);
     w.stack.pop();
 
     Ok(crate::buffers::finish(w.arena, w.tables, tree.root_node().has_error(), file_path, t0))
@@ -278,11 +294,15 @@ impl<'t> Walker<'t> {
             vue_store_file: None,
             object_path_owners: HashMap::new(),
             owns_objects: !util::is_generated_file(file_path) && !util::is_minified_content(file_path, source),
+            comment_marks: std::cell::OnceCell::new(),
+            file_members: data_members::MemberList::default(),
             md_ref_keys: HashSet::new(),
             later_exports: HashMap::new(),
             import_decls: HashMap::new(),
             scoped_rows: HashMap::new(),
             cjs_fn_exports: Vec::new(),
+            scope_declarations: HashMap::new(),
+            exported_member_fn: None,
         }
     }
 
@@ -407,6 +427,9 @@ impl<'t> Walker<'t> {
         // Containment edge from the current scope.
         let parent_row = self.top_row();
         self.tables.push_contains(parent_row, row);
+        if kind == "function" || kind == "class" {
+            self.scope_declarations.insert((parent_row, name.to_string()), (row, kind));
+        }
 
         self.node_ids.push(id);
         if kind == "function" || kind == "method" {
@@ -439,8 +462,14 @@ impl<'t> Walker<'t> {
 
         // `window.App = {…}` / `App.utils = {…}`: the object's functions are
         // the path's members (#2300). Its whole subtree is handled there.
-        if kind == "assignment_expression" && self.extract_assigned_object_owner(node, true) {
-            return;
+        if kind == "assignment_expression" {
+            if self.extract_assigned_object_owner(node, true) {
+                return;
+            }
+            // `module.exports = {…}`, a module's settings.
+            if self.object_owner_path(node.child_by_field_name("left")).is_some() {
+                self.extract_module_value_members(node.child_by_field_name("right"));
+            }
         }
 
         if is_function_type(kind) {
@@ -464,6 +493,7 @@ impl<'t> Walker<'t> {
                 // candidates; the scan covers the rest of the field.
                 let mut walked: Option<HashSet<usize>> = None;
                 if let (Some((row, name)), Some(value)) = (prop, node.child_by_field_name("value")) {
+                    self.extract_object_data_members(Some(value), row, "property", &name, 0);
                     self.stack.push(Scope { row, kind: "property", name });
                     self.visit_for_calls_and_structure(value);
                     self.stack.pop();
@@ -499,14 +529,12 @@ impl<'t> Walker<'t> {
             self.extract_import(node);
             self.tables.reexport_imports += self.tables.node_count - nodes_before;
             self.emit_re_export_refs(node);
-        } else if kind == "export_statement" && self.looks_like_vue_store_file() {
-            // Vuex MODULE default export (`export default { actions: {…} }`).
-            if let Some(exported) = node.child_by_field_name("value") {
-                if matches!(exported.kind(), "object" | "object_expression") {
-                    self.extract_store_collection_methods(exported);
-                    skip_children = true;
-                }
-            }
+        } else if kind == "export_statement" && self.extract_default_export_object(node) {
+            // `export default { … }`: a Vuex module, or any other object with
+            // function members.
+            skip_children = true;
+        } else if kind == "export_statement" {
+            self.extract_module_value_members(node.child_by_field_name("value"));
         } else if kind == "call_expression" {
             self.extract_call(node);
         } else if kind == "new_expression" {
@@ -597,6 +625,17 @@ impl<'t> Walker<'t> {
             // its declarator, like at module scope. Mirrors
             // TreeSitterExtractor's declaratorBoundFunction.
             if self.declarator_bound_function(node) {
+                self.extract_function(node, None);
+                return;
+            }
+            // `Ctor.prototype.m = function () {…}` in a body — a module
+            // wrapper, a factory — is a method of the constructor declared
+            // beside it (#2966).
+            let constructor_member = node
+                .parent()
+                .filter(|p| p.kind() == "assignment_expression")
+                .is_some_and(|assignment| self.constructor_member(assignment, node).is_some());
+            if constructor_member {
                 self.extract_function(node, None);
                 return;
             }
@@ -859,11 +898,9 @@ impl<'t> Walker<'t> {
     }
 
     fn has_keyword_child(&self, node: Node, kw: &str) -> bool {
-        for i in 0..node.child_count() {
-            if let Some(c) = node.child(i) {
-                if c.kind() == kw {
-                    return true;
-                }
+        for c in crate::walker::kids(node) {
+            if c.kind() == kw {
+                return true;
             }
         }
         false
@@ -898,8 +935,7 @@ fn classify_ts_class_member(node: Node) -> Member {
     if !matches!(node.kind(), "public_field_definition" | "field_definition") {
         return Member::Method;
     }
-    for i in 0..node.named_child_count() {
-        let Some(child) = node.named_child(i) else { continue };
+    for child in crate::walker::named_kids(node) {
         if matches!(child.kind(), "arrow_function" | "function_expression") {
             return Member::Method;
         }
@@ -1008,11 +1044,9 @@ fn is_ambient_function_signature(node: Node, file_path: &str) -> bool {
 /// hasExportDeclaration: a statement that exports by name or by assignment
 /// (`export {…}`, `export =`, `export default x`), not by declaring.
 fn has_export_declaration(block: Node) -> bool {
-    for i in 0..block.named_child_count() {
-        if let Some(statement) = block.named_child(i) {
-            if statement.kind() == "export_statement" && statement.child_by_field_name("declaration").is_none() {
-                return true;
-            }
+    for statement in crate::walker::named_kids(block) {
+        if statement.kind() == "export_statement" && statement.child_by_field_name("declaration").is_none() {
+            return true;
         }
     }
     false

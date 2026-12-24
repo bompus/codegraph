@@ -54,7 +54,8 @@ pub(super) struct PythonModules {
     packages: HashSet<String>,
     dirs: HashSet<String>,
     project: HashSet<String>,
-    local: HashMap<String, String>,
+    /// Each root that answers only some folders, and those folders.
+    local: HashMap<String, Vec<String>>,
 }
 
 fn parent(path: &str) -> &str {
@@ -111,8 +112,10 @@ impl PythonModules {
         self.at(&join(root, rel))
     }
     fn add_local(&mut self, root: String, reach: String) {
-        if self.local.get(&root).is_none_or(|old| within(old, &reach)) {
-            self.local.insert(root, reach);
+        let reaches = self.local.entry(root).or_default();
+        if !reaches.iter().any(|old| within(&reach, old)) {
+            reaches.retain(|old| !within(old, &reach));
+            reaches.push(reach);
         }
     }
     /// `(found, may_fallback)`: `may_fallback` is true only when the root
@@ -180,7 +183,7 @@ impl PythonModules {
                     || self
                         .local
                         .get(root)
-                        .is_some_and(|reach| within(importer, reach)))
+                        .is_some_and(|reaches| reaches.iter().any(|reach| within(importer, reach))))
         };
         let roots: Vec<_> = self
             .project
@@ -217,15 +220,8 @@ impl PythonModules {
 
 /// Literal package-directory declarations from supported build backends.
 fn declared_roots(content: &str, cfg: bool) -> Vec<String> {
-    let header = re!(r"(?m)^[ \t]*\[([^\[\]\n]+)\][ \t]*(?:#.*)?$");
-    let sections: Vec<_> = header.captures_iter(content).collect();
     let mut out = Vec::new();
-    for (i, section) in sections.iter().enumerate() {
-        let table = section[1].trim().replace(['\'', '"'], "");
-        let body = &content[section.get(0).unwrap().end()
-            ..sections
-                .get(i + 1)
-                .map_or(content.len(), |m| m.get(0).unwrap().start())];
+    for (table, body) in super::python_import_paths::tables(content) {
         let mut add = |raw: &str| {
             let clean = raw
                 .trim()
@@ -331,11 +327,23 @@ impl KernelResolver {
             }
         }
         for service in index.dirs.clone() {
-            if !service.is_empty()
-                && !["setup.py", "pyproject.toml", "setup.cfg"].iter().any(|f| {
-                    std::path::Path::new(&pos_resolve(&self.root_abs, &join(&service, f))).is_file()
-                })
-            {
+            let is_service = service.is_empty() || ["setup.py", "pyproject.toml", "setup.cfg"].iter().any(|f| {
+                std::path::Path::new(&pos_resolve(&self.root_abs, &join(&service, f))).is_file()
+            });
+            // A tool's own config (`pytest.ini`) may stand where no build config does.
+            let root_abs = &self.root_abs;
+            let declared = super::python_import_paths::declared_import_paths(&mut |file| super::query::read_source(pos_resolve(root_abs, &join(&service, file))));
+            for (root, reach) in declared.iter().filter_map(|written| super::python_import_paths::import_root_at(&service, written, non_project)) {
+                if !index.dirs.contains(&root) {
+                    continue;
+                }
+                if reach.is_empty() {
+                    index.project.insert(root);
+                } else {
+                    index.add_local(root, reach);
+                }
+            }
+            if !is_service {
                 continue;
             }
             let mut reach = None;
@@ -485,7 +493,7 @@ impl KernelResolver {
         let mut local: Vec<_> = index
             .local
             .iter()
-            .map(|(r, s)| format!("{r}\t{s}"))
+            .flat_map(|(r, reaches)| reaches.iter().map(move |s| format!("{r}\t{s}")))
             .collect();
         local.sort();
         Ok(format!(
@@ -647,7 +655,7 @@ mod tests {
         }
         i.project.extend(project.iter().map(|s| s.to_string()));
         i.local
-            .extend(local.iter().map(|(r, s)| (r.to_string(), s.to_string())));
+            .extend(local.iter().map(|(r, s)| (r.to_string(), vec![s.to_string()])));
         i
     }
     #[test]
@@ -810,6 +818,34 @@ impl KernelResolver {
                     })
             })
             .collect())
+    }
+}
+
+#[cfg_attr(feature = "addon", napi)]
+impl KernelResolver {
+    /// Whether an `imports` ref names a module: the one of `from X import y`,
+    /// or one an `import a, b as c` statement lists. The names a from-import
+    /// takes may be any symbol.
+    #[cfg_attr(feature = "addon", napi)]
+    pub fn is_python_import_module(&mut self, r: ResolveRefIn) -> bool {
+        if r.language != "python" || r.reference_kind != "imports" {
+            return false;
+        }
+        if self.is_python_from_import_module(r.clone()) {
+            return true;
+        }
+        let Some(file) = self.read_file(&r.file_path) else { return false };
+        let Some(tree) = self.parsed_tree(&file, &r) else { return false };
+        let mut node = crate::resolve::iteration::descendant_for_position(
+            tree.root_node(),
+            file.text(),
+            ((r.line - 1).max(0) as usize, r.column.max(0) as usize),
+        );
+        while node.kind() != "import_statement" {
+            let Some(parent) = node.parent() else { return false };
+            node = parent;
+        }
+        true
     }
 }
 

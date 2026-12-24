@@ -65,6 +65,7 @@ import { Command } from 'commander';
 import * as path from 'path';
 import * as fs from 'fs';
 import { getCodeGraphDir, makeGitignoreLocalOnly, isInitialized, hasSchemalessDb, hasForeignDbFile, unsafeIndexRootReason, findNearestCodeGraphRoot, capPromptHookInjection, codeGraphDirName, DEFAULT_CODEGRAPH_DIR } from '../directory';
+import { LockUnavailableError } from '../sync/lock-unavailable';
 import { detectWorktreeIndexMismatch, worktreeMismatchWarning } from '../sync/worktree';
 import { createShimmerProgress } from '../ui/shimmer-progress';
 import { getGlyphs } from '../ui/glyphs';
@@ -74,7 +75,10 @@ import { unsupportedRuntimeBanner } from './node-version-check';
 import { installFatalHandlers } from './fatal-handler';
 import { requireKernel } from '../extraction/kernel/loader';
 import { installCommandSupervision, watchParent } from './command-supervision';
+import { canAskInTerminal, offerReindex, type ReindexReason } from './reindex-offer';
 import { EXTRACTION_VERSION } from '../extraction/extraction-version';
+import type { CodeGraph } from '../codegraph';
+import { MAX_SOURCE_FILE_SIZE_BYTES } from '../file-limits';
 import { getTelemetry, TELEMETRY_DOCS, recordIndexEvent } from '../telemetry';
 // The one resolver for "which build is this?" — package version, plus the
 // recorded source revision when a managed build stamped one. Imported here so
@@ -90,10 +94,10 @@ import { BROWSER_ENV, DEFAULT_UI_PORT } from '../ui-server/constants';
 import type { UiServerHandle } from '../ui-server';
 import { lookupSymbolNodes, describeSymbolNode, groupDefinitions } from '../graph/symbol-lookup';
 import { isDocumentationNode } from '../graph/traversal';
-import { callSiteLines, formatCallSiteLines } from '../graph/call-sites';
+import { callSiteLines, formatCallSiteLines, nonTestFirst } from '../graph/call-sites';
 import { goPackageReaderFor } from '../graph/go-package';
 import { buildTypeHierarchy, canHaveHierarchy, MAX_DESCENDANTS, MAX_DESCENDANT_DEPTH } from '../graph/type-hierarchy';
-import { isTestCode } from '../graph/test-code';
+import { isTestCode, testCodeReading } from '../graph/test-code';
 import { groupFilesByPackage, packageGroupTitle, packageListingTitle } from '../graph/owning-package';
 import type { Node, Edge, Language } from '../types';
 import { isTestPath } from '../search/query-utils';
@@ -431,6 +435,25 @@ async function openIndexToRead(projectPath: string): Promise<import('../index').
   return cg;
 }
 
+/**
+ * Say which files of an answer changed on disk after they were last indexed
+ * (#3260). A CLI answer comes straight from the index with no watcher behind
+ * it, so the line numbers of an edited file can point at other code; `node`
+ * and `explore` already flag such a file, and `callers`, `callees` and
+ * `impact` say it too. Under `--json` the warning goes to stderr, as the
+ * rebuild notice does, so stdout stays parseable; the answer lists the files
+ * as `changedOnDisk`.
+ */
+function warnChangedOnDisk(changed: string[], json: boolean | undefined): void {
+  if (changed.length === 0) return;
+  const named = changed.slice(0, 5).join(', ') + (changed.length > 5 ? ` and ${changed.length - 5} more` : '');
+  const message = changed.length === 1
+    ? `${named} changed on disk after it was last indexed, so line numbers from it may be off. Run "codegraph sync" to update the index.`
+    : `${changed.length} files changed on disk after they were last indexed (${named}), so line numbers from them may be off. Run "codegraph sync" to update the index.`;
+  if (json) console.error(`${chalk.yellow(getGlyphs().warn)} ${message}`);
+  else warn(message);
+}
+
 /** "not found" (+ optional did-you-mean) when no exact symbol matches. */
 function formatSymbolNotFound(symbol: string, fuzzyNames: string[]): string {
   const suggestions = [...new Set(fuzzyNames.filter((n) => n !== symbol))].slice(0, 3);
@@ -471,9 +494,14 @@ type IndexResult = {
 /**
  * Print indexing results using clack log methods
  */
-function printIndexResult(clack: typeof import('@clack/prompts'), result: IndexResult, projectPath?: string): void {
+function printIndexResult(clack: typeof import('@clack/prompts'), result: IndexResult, cg: Pick<CodeGraph, 'getIndexHealth'>, projectPath?: string): void {
   const hasErrors = result.filesErrored > 0;
   const parseWarnings = result.errors.filter((e) => e.code === 'parse_error' && e.severity === 'warning');
+
+  // Files over the size limit are stored without being parsed. That is on
+  // purpose, and it used to be silent: "Indexed 1,678 files" with one of
+  // them, 37,000 lines of hand-written source, holding no symbol at all.
+  const oversize = describeOversizeFiles(cg.getIndexHealth().oversize);
 
   // Surface non-file-level failures (e.g. lock-acquisition failure
   // when another indexer is running) before the file-count branches.
@@ -489,6 +517,7 @@ function printIndexResult(clack: typeof import('@clack/prompts'), result: IndexR
   if (!result.success && !hasErrors && result.filesIndexed === 0) {
     const generic = result.errors.find((e) => e.severity === 'error');
     clack.log.error(generic?.message ?? `Indexing failed ${getGlyphs().dash} no further details available`);
+    if (oversize) clack.log.warn(oversize);
     return;
   }
 
@@ -523,7 +552,7 @@ function printIndexResult(clack: typeof import('@clack/prompts'), result: IndexR
     }
   } else if (hasErrors) {
     clack.log.error(`Indexing failed ${getGlyphs().dash} all ${formatNumber(result.filesErrored)} files had errors`);
-  } else if (result.filesSkippedUnsupported) {
+  } else if (!oversize && result.filesSkippedUnsupported) {
     // A project CodeGraph has no grammar for used to be indistinguishable from
     // an empty one: same message, same `complete` state, same exit 0. Say which
     // files were there and that the graph is empty on purpose, so nobody — and
@@ -537,9 +566,10 @@ function printIndexResult(clack: typeof import('@clack/prompts'), result: IndexR
       + (top ? `: ${top}` : '')
     );
     clack.log.info('CodeGraph is inactive for this workspace — searches will return nothing. Use your own file tools here.');
-  } else {
+  } else if (!oversize) {
     clack.log.warn('No files found to index');
   }
+  if (oversize) clack.log.warn(oversize);
 
   if (hasErrors) {
     const errorsByCode = new Map<string, number>();
@@ -603,7 +633,7 @@ async function offerIndexIgnoredRepos(
   clack: typeof import('@clack/prompts'),
   projectPath: string,
   reindex: () => Promise<IndexResult>,
-  opts: { interactive: boolean },
+  opts: { interactive: boolean; cg: Pick<CodeGraph, 'getIndexHealth'> },
 ): Promise<IndexResult | undefined> {
   let repos: string[];
   let patterns: string[];
@@ -661,7 +691,7 @@ async function offerIndexIgnoredRepos(
   clack.log.success(`Added ${formatNumber(added)} ${added === 1 ? 'entry' : 'entries'} to ${PROJECT_CONFIG_FILENAME} ${getGlyphs().dash} re-indexing…`);
 
   const result = await reindex();
-  printIndexResult(clack, result, projectPath);
+  printIndexResult(clack, result, opts.cg, projectPath);
   return result;
 }
 
@@ -734,7 +764,15 @@ function applyLocalOnlyGitignore(
   projectPath: string,
 ): void {
   const file = `${path.basename(getCodeGraphDir(projectPath))}/.gitignore`;
-  switch (makeGitignoreLocalOnly(projectPath)) {
+  let result: ReturnType<typeof makeGitignoreLocalOnly>;
+  try {
+    result = makeGitignoreLocalOnly(projectPath);
+  } catch (err) {
+    // The index does not need the file: go on without it.
+    clack.log.warn(`Left ${file} as it is because it could not be written: ${err instanceof Error ? err.message : String(err)}`);
+    return;
+  }
+  switch (result) {
     case 'written':
       clack.log.success(`${file} now ignores itself, so nothing of CodeGraph's shows in git.`);
       break;
@@ -874,11 +912,14 @@ async function runInit(
       if (seeded) {
         const { source, sync } = seeded;
         clack.log.success(`Initialized in ${projectPath} from the index in ${source.root}`);
+        if (options.localOnly) applyLocalOnlyGitignore(clack, projectPath);
         clack.log.info(
           `${formatNumber(source.changedFiles)} files changed since that index's commit; ` +
           `synced ${formatNumber(sync.filesAdded)} added, ${formatNumber(sync.filesModified)} modified, ` +
           `${formatNumber(sync.filesRemoved)} removed in ${formatDuration(sync.durationMs)}`
         );
+        const oversize = describeOversizeFiles(seeded.codegraph.getIndexHealth().oversize);
+        if (oversize) clack.log.warn(oversize);
         try {
           const { offerWatchFallback } = await import('../installer');
           await offerWatchFallback(clack, projectPath, { yes: options.yes });
@@ -926,7 +967,7 @@ async function runInit(
       }
     };
     const result = await runIndex();
-    printIndexResult(clack, result, projectPath);
+    printIndexResult(clack, result, cg, projectPath);
     await recordIndexTelemetry(cg, result);
 
     // An empty graph at a git super-repo usually means `.gitignore` excludes
@@ -935,7 +976,7 @@ async function runInit(
     // Under --yes the offer prints its one-line opt-in snippet instead of
     // prompting (same as a non-TTY run).
     if (result.nodesCreated === 0) {
-      await offerIndexIgnoredRepos(clack, projectPath, runIndex, { interactive: !options.yes });
+      await offerIndexIgnoredRepos(clack, projectPath, runIndex, { interactive: !options.yes, cg });
     }
 
     try {
@@ -1129,14 +1170,14 @@ program
 
             const result = await renderIndex();
 
-            printIndexResult(clack, result, projectPath);
+            printIndexResult(clack, result, cg, projectPath);
             await recordIndexTelemetry(cg, result);
 
             // Empty graph at a git super-repo → likely `.gitignore`d child repos;
             // name them and offer to opt in instead of a silent 0-node result (#1156).
             let finalResult = result;
             if (result.nodesCreated === 0) {
-              finalResult = (await offerIndexIgnoredRepos(clack, projectPath, renderIndex, { interactive: true })) ?? result;
+              finalResult = (await offerIndexIgnoredRepos(clack, projectPath, renderIndex, { interactive: true, cg })) ?? result;
             }
 
             if (!finalResult.success) {
@@ -1155,6 +1196,12 @@ program
         releaseWriterLock(projectPath, 'rebuild.pid');
       }
     } catch (err) {
+      // The rebuild now takes the write lock before it replaces the database,
+      // so a busy lock is reported here instead of from indexAll's result.
+      if (err instanceof LockUnavailableError) {
+        if (!options.quiet) error(err.message);
+        process.exit(1);
+      }
       error(`Failed to index: ${err instanceof Error ? err.message : String(err)}`);
       process.exit(1);
     }
@@ -1229,6 +1276,11 @@ program
           clack.log.info(`Resolved ${formatNumber(result.pendingRefsResolved ?? 0)} pending references${unresolved}`);
         }
 
+        // Up to date and still not whole: the files left out for their size,
+        // whether or not this sync touched them.
+        const oversize = describeOversizeFiles(cg.getIndexHealth().oversize);
+        if (oversize) clack.log.warn(oversize);
+
         clack.outro('Done');
       } finally {
         cg.destroy();
@@ -1244,6 +1296,31 @@ program
 /** Up to three of `paths`, and how many more there are. */
 function samplePaths(paths: string[]): string {
   return paths.slice(0, 3).join(', ') + (paths.length > 3 ? ` (+${formatNumber(paths.length - 3)} more)` : '');
+}
+
+/** A file size as people say it: "1.9 MB", "640 KB". */
+function formatFileSize(bytes: number): string {
+  return bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MB` : `${Math.ceil(bytes / 1024)} KB`;
+}
+
+/**
+ * One line naming the source files left out of the graph for their size, or
+ * null when there are none. `init`, `index`, `sync` and `status` all say it:
+ * a file over the limit is tracked but never parsed, and until this line the
+ * only sign of that was a search that came back without it.
+ *
+ * The smallest are named first. A generated parser of 30 MB is what the limit
+ * is for; a file just over it is the one most likely to be written by hand,
+ * and the one a reader needs to see.
+ */
+function describeOversizeFiles(files: { path: string; size: number }[]): string | null {
+  if (files.length === 0) return null;
+  const smallest = [...files].sort((a, b) => a.size - b.size);
+  const named = smallest.slice(0, 3).map((f) => `${f.path} (${formatFileSize(f.size)})`).join(', ');
+  const more = files.length > 3 ? ` (+${formatNumber(files.length - 3)} more)` : '';
+  const one = files.length === 1;
+  return `${formatNumber(files.length)} source ${one ? 'file is' : 'files are'} over the ${formatFileSize(MAX_SOURCE_FILE_SIZE_BYTES)} size limit and not in the graph ${getGlyphs().dash} ` +
+    `${one ? 'its' : 'their'} symbols, callers and impact are missing from every answer: ${named}${more}`;
 }
 
 /**
@@ -1412,6 +1489,12 @@ program
             // Files with a recorded parse error and no symbols from it
             // (#2336); unchanged until the file or the parser changes.
             filesWithParseErrors: health.parseErrors.length,
+            // Source files over the size limit: tracked, never parsed, so
+            // nothing in them is in the graph. The smallest come first: the
+            // ones nearest the limit are the likeliest to be hand-written.
+            filesOverSizeLimit: health.oversize.length,
+            oversizeFiles: [...health.oversize].sort((a, b) => a.size - b.size).slice(0, 50),
+            sizeLimitBytes: MAX_SOURCE_FILE_SIZE_BYTES,
           },
         }));
         cg.destroy();
@@ -1530,29 +1613,46 @@ program
       const missingSymbols = describeFilesMissingSymbols(health);
       for (const line of missingSymbols) warn(line);
       if (totalChanges === 0 && missingSymbols.length === 0) {
-        success('Index is up to date');
+        // (No "up to date" above a warning that it isn't: sync tells the two apart the same way.)
+        if (reindexRecommended || frameworkChanges) info('No files changed since the last sync');
+        else success('Index is up to date');
       }
+      // Up to date and still not whole: files left out for their size.
+      const oversize = describeOversizeFiles(health.oversize);
+      if (oversize) warn(oversize);
       console.log();
 
       // Re-index hint: the index was built by an older engine than the one now
       // running, so a rebuild would add data a migration can't backfill.
+      const reasons: ReindexReason[] = [];
       if (reindexRecommended) {
         const builtWith = buildInfo.version ? `v${buildInfo.version.replace(/^v/, '')}` : 'an earlier version';
-        warn(`Index was built by ${builtWith}; re-index to pick up this engine's improvements.`);
-        info('Run "codegraph index" for a full rebuild');
-        console.log();
+        reasons.push({
+          warning: `Index was built by ${builtWith}; re-index to pick up this engine's improvements.`,
+          hint: 'Run "codegraph index" for a full rebuild',
+        });
       }
       if (frameworkChanges) {
         const changed = [
           ...(frameworkChanges.added.length > 0 ? [`added ${frameworkChanges.added.join(', ')}`] : []),
           ...(frameworkChanges.removed.length > 0 ? [`removed ${frameworkChanges.removed.join(', ')}`] : []),
         ].join('; ');
-        warn(`Frameworks changed since the last full index (${changed}); files indexed before then were read without the change.`);
-        info('Run "codegraph index" to re-index every file with them');
-        console.log();
+        reasons.push({
+          warning: `Frameworks changed since the last full index (${changed}); files indexed before then were read without the change.`,
+          hint: 'Run "codegraph index" to re-index every file with them',
+        });
       }
 
+      // Closed before a rebuild replaces the file: on Windows an open one stays.
       cg.destroy();
+
+      // Not offered where `codegraph index` would refuse.
+      const canAsk = canAskInTerminal(options) && !rebuildInProgress && !unsafeIndexRootReason(projectPath);
+      const wanted = await offerReindex(reasons, stats.fileCount, { warn, info, gap: () => console.log() }, canAsk ? async (message, signal) => {
+        const clack = await importESM('@clack/prompts');
+        return (await clack.confirm({ message, initialValue: true, signal })) === true;
+      } : null);
+      if (wanted) await program.parseAsync(['index', projectPath], { from: 'user' });
     } catch (err) {
       error(`Failed to get status: ${err instanceof Error ? err.message : String(err)}`);
       process.exit(1);
@@ -1586,6 +1686,7 @@ program
         // long-standing bare-array contract of `query --json` (#1639).
         limit: limit + 1,
         kinds: options.kind ? [options.kind as any] : undefined,
+        listedMembers: true,
       });
 
       // Mirror the MCP search down-rank so the CLI also surfaces the
@@ -1829,12 +1930,13 @@ program
 /**
  * codegraph prompt-hook  (hidden)
  *
- * A Claude Code `UserPromptSubmit` hook entry point. Reads `{prompt, cwd}` JSON
- * on stdin; for a structural/flow/impact prompt it runs `codegraph_explore` on
- * the indexed project and prints the result to stdout, which Claude injects into
- * the agent's context — so the agent's reflex grep/read has nothing left to find
- * and reliably uses CodeGraph (the adoption problem). Installed by the installer
- * into Claude's settings.json (opt-in, default-yes).
+ * A `UserPromptSubmit` hook entry point, for Claude Code and for Codex CLI
+ * (#3335): both pipe `{prompt, cwd, …}` JSON to the hook and add what it prints
+ * to the agent's context. For a structural/flow/impact prompt it runs
+ * `codegraph_explore` on the indexed project and prints the result to stdout —
+ * so the agent's reflex grep/read has nothing left to find and reliably uses
+ * CodeGraph (the adoption problem). Installed by the installer into Claude's
+ * settings.json or Codex's hooks.json (opt-in, default-yes).
  *
  * LOAD-BEARING: this must NEVER break the user's prompt. Every failure path —
  * kill-switch, non-structural prompt, no index, engine error — exits 0 with no
@@ -1842,7 +1944,7 @@ program
  */
 program
   .command('prompt-hook', { hidden: true })
-  .description('Claude UserPromptSubmit hook: inject CodeGraph context for structural prompts (reads {prompt,cwd} JSON on stdin)')
+  .description('UserPromptSubmit hook (Claude Code, Codex CLI): inject CodeGraph context for structural prompts (reads {prompt,cwd} JSON on stdin)')
   .action(async () => {
     try {
       let input = earlyPromptHook;
@@ -1894,11 +1996,21 @@ program
           const changeQuestion = changeShaped && collectChanges(plan.exploreRoot, prompt) !== null;
           const tokenVerified = !keyworded && !changeQuestion && codeTokens.some((t) => cg.getNodesByName(t).length > 0);
           if (keyworded || changeQuestion || tokenVerified) {
-            const { ToolHandler } = await import('../mcp/tools');
-            const handler = new ToolHandler(cg);
-            const result = await handler.execute('codegraph_explore', { query: prompt });
-            const text = result.content[0]?.text ?? '';
-            if (!result.isError && text.trim()) {
+            const exploreHere = async (): Promise<string> => {
+              const { ToolHandler } = await import('../mcp/tools');
+              const result = await new ToolHandler(cg).execute('codegraph_explore', { query: prompt });
+              return result.isError ? '' : result.content[0]?.text ?? '';
+            };
+            // A daemon already running for this project answers from memory
+            // what an explore here reads from disk again on every prompt
+            // (#3284). One that is exploring but has not answered by the
+            // deadline gets no second explore here, and nothing is injected.
+            const { exploreViaDaemon, promptHookDaemonTimeoutMs } = await import('../mcp/hook-client');
+            const viaDaemon = await exploreViaDaemon(plan.exploreRoot, prompt, promptHookDaemonTimeoutMs());
+            const text = viaDaemon.status === 'answered' ? viaDaemon.text
+              : viaDaemon.status === 'unavailable' ? await exploreHere()
+              : '';
+            if (text.trim()) {
               // Cap the injection so a large-repo explore can't flood the prompt.
               // Claude Code shows hook stdout inline only up to 10,000 characters;
               // above that it persists the output to a file and the model sees a
@@ -2701,6 +2813,10 @@ for (const direction of ['callers', 'callees'] as const) {
             : undefined;
           // Every site of each neighbour (#2909): a caller that calls the symbol on
           // two lines has both, and a symbol that calls itself is a row of its own.
+          // Callers outside tests come first, so --limit never shows tests in
+          // their place, by the same reading of a test as codegraph_callers.
+          const isTest = testCodeReading(projectPath);
+          const ordered = (nodes: Node[]) => (direction === 'callers' ? nonTestFirst(nodes, isTest) : nodes);
           const collected = groups.map((group) => {
             const nodes = new Map<string, Node>();
             const edges = new Map<string, Edge>();
@@ -2714,7 +2830,7 @@ for (const direction of ['callers', 'callees'] as const) {
                 }
               }
             }
-            return { group, nodes: [...nodes.values()], edges: [...edges.values()], recursive };
+            return { group, nodes: ordered([...nodes.values()]), edges: [...edges.values()], recursive };
           });
 
           const ownEdges = (node: Node, edges: Edge[]) =>
@@ -2733,6 +2849,14 @@ for (const direction of ['callers', 'callees'] as const) {
             lines: callSiteLines(ownEdges(node, edges)),
             recursive,
           });
+          // The files whose lines this answer prints: each definition's and each
+          // neighbour's shown.
+          const { filesChangedSinceIndexed } = await import('../graph/file-drift');
+          const changedOnDisk = filesChangedSinceIndexed(cg, [
+            ...groups.flat().map((node) => node.filePath),
+            ...collected.flatMap(({ nodes }) => nodes.slice(0, limit).map((node) => node.filePath)),
+          ]);
+          warnChangedOnDisk(changedOnDisk, options.json);
           if (options.json) {
             const definitions = collected.map(({ group, nodes, edges, recursive }) => {
               const limited = nodes.slice(0, limit);
@@ -2760,6 +2884,7 @@ for (const direction of ['callers', 'callees'] as const) {
               file: options.file,
               filteredOut,
               note,
+              ...(changedOnDisk.length > 0 ? { changedOnDisk } : {}),
               definitions,
               [direction]: [...union.values()].slice(0, limit).map((node) =>
                 row(node, allEdges, collected.some((entry) => entry.recursive.has(node.id)))),
@@ -2854,6 +2979,12 @@ program
           return { group, nodes, edges, truncated };
         });
         const truncated = collected.some((c) => c.truncated);
+        const { filesChangedSinceIndexed } = await import('../graph/file-drift');
+        const changedOnDisk = filesChangedSinceIndexed(cg, [
+          ...groups.flat().map((node) => node.filePath),
+          ...collected.flatMap(({ nodes }) => [...nodes.values()].map((node) => node.filePath)),
+        ]);
+        warnChangedOnDisk(changedOnDisk, options.json);
 
         if (options.json) {
           const unionNodes = new Map<string, Node>();
@@ -2882,6 +3013,7 @@ program
             file: options.file,
             filteredOut,
             note,
+            ...(changedOnDisk.length > 0 ? { changedOnDisk } : {}),
             definitions,
             nodeCount: [...unionNodes.values()].filter((n) => !isDocumentationNode(n)).length,
             edgeCount: unionEdges.size,
@@ -3030,7 +3162,7 @@ program
             relation: e.relation,
             depth: e.depth,
             via: e.depth > 1 ? nameOf.get(e.parentId) : undefined,
-            test: isTestCode(e.node, e.node.language === 'rust' ? sourceOf(e.node.filePath) : undefined),
+            test: isTestCode(e.node, sourceOf),
             synthesized: e.synthesized,
           }));
           return { group, implementations, directSubtypes: hierarchy?.directSubtypes ?? 0, bounded: hierarchy?.bounded ?? false };
@@ -3095,7 +3227,8 @@ program
   .option('-f, --filter <glob>', 'Glob for the files that count as tests, matched against the whole name: "*_test.go" matches the file name at any depth, "e2e/*.spec.ts" that folder at any depth, "/tests/**/*.py" from the project root only')
   .option('-j, --json', 'Output as JSON')
   .option('-q, --quiet', 'Only output file paths, no decoration')
-  .action(async (fileArgs: string[], options: { path?: string; stdin?: boolean; depth?: string; filter?: string; json?: boolean; quiet?: boolean }) => {
+  .option('--cross-tier', "Also follow links between a client and its server: an HTTP call to its route, a socket event to its handler")
+  .action(async (fileArgs: string[], options: { path?: string; stdin?: boolean; depth?: string; filter?: string; json?: boolean; quiet?: boolean; crossTier?: boolean }) => {
     const projectPath = resolveProjectPath(options.path);
 
     try {
@@ -3171,7 +3304,9 @@ program
           const current = queue.shift()!;
           if (current.depth >= maxDepth) continue;
 
-          const dependents = cg.getFileDependents(current.file);
+          // A test on the other side of an HTTP call or socket event mocks
+          // that boundary, so it isn't affected by default (#3320).
+          const dependents = cg.getFileDependents(current.file, { skipTiers: !options.crossTier });
           for (const dep of dependents) {
             if (visited.has(dep)) continue;
             visited.add(dep);
@@ -3450,6 +3585,11 @@ program
           `The ${effective.decidedBy} environment variable overrides this choice — ` +
           `effective state right now: ${effective.enabled ? 'enabled' : 'disabled'}.`
         );
+      } else if (effective.decidedBy === 'dev-build') {
+        warn(
+          'This is a development build (it runs from a source checkout), which sends no telemetry. ' +
+          'The choice is saved for the releases on this machine; CODEGRAPH_TELEMETRY=1 switches this build on for a test.'
+        );
       }
       return;
     }
@@ -3463,6 +3603,7 @@ program
     const decidedBy: Record<typeof s.decidedBy, string> = {
       DO_NOT_TRACK: 'DO_NOT_TRACK environment variable',
       CODEGRAPH_TELEMETRY: 'CODEGRAPH_TELEMETRY environment variable',
+      'dev-build': 'development build: a source checkout sends nothing',
       config: 'your saved choice',
       default: 'default',
     };

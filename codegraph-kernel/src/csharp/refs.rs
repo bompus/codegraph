@@ -112,6 +112,12 @@ impl<'t> Walker<'t> {
                 if is_this {
                     let name = self.text(name_node);
                     self.fn_ref_cands.extend(Cand::at(from, name, name_node));
+                } else {
+                    // A method group through a receiver, `worker.Run`: a `this.` before a field and a
+                    // `global::` before a type are no part of it.
+                    let written = self.text(v);
+                    let path = ["this.", "global::"].iter().find_map(|root| written.strip_prefix(root)).unwrap_or(written);
+                    self.fn_ref_cands.extend(Cand::member(from, path, name_node));
                 }
             }
             _ => {}

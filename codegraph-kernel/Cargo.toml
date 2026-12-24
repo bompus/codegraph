@@ -48,16 +48,14 @@ tree-sitter-rust = "=0.24.2"
 # table-identical to this crate's tarball (ABI 15, STATE_COUNT 8053, node-kind
 # and field tables — csharp checklist header). Bump crate + wasm together.
 tree-sitter-c-sharp = "=0.23.5"
-# ruby: content bump, ABI stays 14 (the v0.23.1 tag predates the ABI-15
-# generator) — kernel-grammar-parity asserts same-revision, not same-ABI.
-tree-sitter-ruby = "=0.23.1"
+# ruby: not a crate dep. build.rs compiles 0.23.1's src/ with a scanner fix no
+# release carries (grammars/ruby, docs/grammars/tree-sitter-ruby.patch).
 # php: the walker calls LANGUAGE_PHP (the full HTML-interleaving variant the
 # wasm ships) — NEVER LANGUAGE_PHP_ONLY, which errors on leading HTML.
 tree-sitter-php = "=0.24.2"
-# swift: NOT a crate dep — the kernel compiles tree-sitter-swift 0.7.3's
-# tarball src/ itself (grammars/swift, build.rs), with a one-line scanner fix
-# the crate's own build lacks on Windows (`try!`; docs/grammars/
-# tree-sitter-swift.md). The vendored wasm is built from the same tarball.
+# swift: NOT a crate dep — the kernel compiles tree-sitter-swift 0.7.4's
+# tarball src/ itself (grammars/swift, build.rs), with a scanner patch
+# (docs/grammars/tree-sitter-swift.md).
 # r: the vendored wasm IS r-lib v1.2.0 and this crate's tarball ships both
 # generated artifacts sha-identical to the tag (parser.c 6221657347…,
 # scanner.c 1209d11076… — r checklist §Grammar prep). ABI 14 (the tag

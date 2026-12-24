@@ -406,6 +406,26 @@ pub(super) static RECEIVER_TYPE_PATTERNS: LazyLock<HashMap<&'static str, Vec<Rec
                 true,
                 0,
             ),
+            // The same two in the Objective-C part of a `.mm` file, with a C++
+            // type: `- (void)run:(const app::Tracker &)tracker`, `app::Tracker t;`.
+            // A `::` is written nowhere else. The qualifiers are namespaces, in lower
+            // case: `Node::ConcreteState::Shared _state` is an alias a class holds.
+            rp(
+                r"\(\s*(?:const\s+)?(?:[a-z_]\w*::)+([A-Z][A-Za-z0-9_]*)\s*(?:<[^<>)]*>\s*)?[*&][^)]*\)\s*",
+                "",
+                false,
+                true,
+                true,
+                0,
+            ),
+            rp(
+                r"(?-u:\b)(?:[a-z_]\w*::)+([A-Z][A-Za-z0-9_]*)(?:\s*<[^<>;]*>)?(?:\s*&\s*|\s+)",
+                "",
+                false,
+                true,
+                true,
+                0,
+            ),
         ],
     );
     m.insert(

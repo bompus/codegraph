@@ -214,6 +214,10 @@ export interface KernelResolverConfig {
   scopedAliases?: { dir: string; map: KernelAliasMapIn }[];
   workspaces?: KernelWorkspaceIn;
   goModules?: { modulePath: string; dir: string }[];
+  /** The folder PHP's `$_SERVER['DOCUMENT_ROOT']` names, project-relative ('' for the root). */
+  phpWebRoot?: string;
+  /** Without one: the root the project's includes agree on, for each folder that holds such an include. */
+  phpWebRoots?: { folder: string; root: string }[];
   cppIncludeDirs?: string[];
   nodeBuiltinSpecifiers: string[];
   frameworksActive: boolean;
@@ -294,6 +298,17 @@ export interface ResolveOutcome {
   fnRef?: boolean;
 }
 
+/** Where a C++ type name is written (resolve/cpp_template_lookups.rs). */
+export interface CppPlace {
+  filePath: string;
+  line: number;
+  column: number;
+  /** The class or namespace it is looked up from outwards; '' for the global one. */
+  scope: string;
+  /** The declaration around it, or ''. */
+  fromNodeId: string;
+}
+
 export interface KernelResolverLike {
   readPendingBatch(afterRowId: number, limit: number, prerequisites: boolean): ResolveRefIn[];
   resolveChunk(refs: ResolveRefIn[]): ResolveOutcome[];
@@ -305,6 +320,10 @@ export interface KernelResolverLike {
   resolveViaImportRef(ref: ResolveRefIn): ResolveOutcome;
   /** A known node's object-literal member, behind `context.resolveNodeMember`. */
   resolveNodeMember(nodeId: string, member: string, ref: ResolveRefIn): ResolveOutcome;
+  /** C++ lookups for the template pass, behind `context.cppTemplates`. */
+  cppClassWritten(written: string, place: CppPlace, declared: boolean): { nodeId: string; exact: boolean } | null;
+  cppClassMethod(classId: string, name: string, ref: ResolveRefIn): string | null;
+  cppNamespaceFrames(filePath: string): Array<{ start: number; end: number; path: string[] }>;
   resolvePythonModule(spec: string, from: string): string | null;
   pythonPackageRoots(): string;
   pythonPackageReopenScope(files: string[]): { targetFiles: string[]; sourceDirs: string[]; moduleLeaves: string[] };
@@ -312,6 +331,7 @@ export interface KernelResolverLike {
   pythonPackageImportBindings(inits: string[]): { filePath: string; localName: string; binding?: string }[];
   clearPythonModuleCaches(): void;
   isPythonFromImportModule(ref: ResolveRefIn): boolean;
+  isPythonImportModule(ref: ResolveRefIn): boolean;
   isPythonOutsideModuleReceiver(name: string, ref: ResolveRefIn): boolean;
   resolvePythonGlobalCall(receiver: string, member: string, ref: ResolveRefIn): ResolveOutcome;
   resolvePythonAttribute(ref: ResolveRefIn): { claimed: boolean; targetNodeId?: string; typeFrom: string[] };
@@ -346,11 +366,17 @@ export interface KernelModule {
   /** Descriptor-verified source reads. Older released kernels omit this API;
    * scans then leave absence unproven. */
   ContainedSourceReader?: new (root: string) => ContainedSourceReaderLike;
-  extractFile(filePath: string, content: string, language: string): KernelBuffers;
+  /** `parseBudgetMs`: how long the native parse may run before it is cancelled
+   *  with a `timeout:` error (#3274); unbounded without it. */
+  extractFile(filePath: string, content: string, language: string, parseBudgetMs?: number): KernelBuffers;
   /** Binding rows only, from the AST, for a TS/JS-family or ArkTS file the
    *  generic extractor extracts (resolution-binding-model-plan.md §2.4).
    *  OPTIONAL: absent on older binaries; the caller then emits no rows. */
-  bindingsFile?(filePath: string, content: string, language: string): KernelBuffers;
+  bindingsFile?(filePath: string, content: string, language: string, parseBudgetMs?: number): KernelBuffers;
+  /** What Rust expression macros' arguments call and reference, by the macro's
+   *  start, for the generic extractor (rustlang/macro_calls.rs, #3251). OPTIONAL:
+   *  absent on older binaries. */
+  rustMacroRefs?(content: string, parseBudgetMs?: number): Array<{ macroLine: number; macroColumn: number; name: string; isCall: boolean; line: number; column: number }>;
   /** Native batch resolver over persisted bindings — the only resolver. */
   KernelResolver?: new (config: KernelResolverConfig) => KernelResolverLike;
   /** Parse-tree service for read-time consumers (Phase 3). OPTIONAL: absent

@@ -262,68 +262,6 @@ impl KernelResolver {
         Ok(true)
     }
 
-    fn csharp_instance_accepts_arity(
-        &mut self,
-        method: &KNode,
-        interface: bool,
-        count: usize,
-        r: &ResolveRefIn,
-    ) -> Option<bool> {
-        let source = self.read_file(&method.file_path)?;
-        let site = r.clone().at(method);
-        let tree = self.parsed_tree(&source, &site)?;
-        let line = source.get((method.start_line - 1).max(0) as usize)?;
-        let point = tree_sitter::Point::new(
-            (method.start_line - 1).max(0) as usize,
-            super::names::js_unit_to_byte(line, method.start_column.max(0) as usize),
-        );
-        let mut current = tree.root_node().descendant_for_point_range(point, point);
-        while let Some(node) = current {
-            if node.kind() == "method_declaration" {
-                let children = super::iteration::named_children(node);
-                let modifiers: Vec<_> = children
-                    .iter()
-                    .filter(|child| child.kind() == "modifier")
-                    .map(|child| &source.text()[child.start_byte()..child.end_byte()])
-                    .collect();
-                if modifiers.contains(&"static")
-                    || modifiers.contains(&"private")
-                    || (!interface
-                        && !modifiers.contains(&"public")
-                        && !modifiers.contains(&"internal"))
-                {
-                    return Some(false);
-                }
-                let parameters = node.child_by_field_name("parameters")?;
-                let parameters: Vec<_> = super::iteration::named_children(parameters)
-                    .into_iter()
-                    .filter(|parameter| parameter.kind() == "parameter")
-                    .collect();
-                let mut required = 0;
-                let mut variadic = false;
-                for parameter in &parameters {
-                    let mut cursor = parameter.walk();
-                    let optional = parameter
-                        .children(&mut cursor)
-                        .any(|child| child.kind() == "=");
-                    let params = super::iteration::named_children(*parameter)
-                        .iter()
-                        .any(|child| {
-                            child.kind() == "modifier"
-                                && &source.text()[child.start_byte()..child.end_byte()] == "params"
-                        });
-                    variadic |= params;
-                    if !optional && !params {
-                        required += 1;
-                    }
-                }
-                return Some(required <= count && (variadic || count <= parameters.len()));
-            }
-            current = node.parent();
-        }
-        None
-    }
-
     /// The br:factory tail of matchBoundReceiverCall's ESM arm — receiver's
     /// initializer ends in a call/new-factory expression whose return type
     /// carries the method.
@@ -405,42 +343,17 @@ impl KernelResolver {
     /// `const i18n: I18nClass = new I18nClass()`: the binding's declared or
     /// constructed type carries the method. Any other body shape declines.
     fn returned_binding_member(&mut self, callee: &KNode, method: &str, r: &ResolveRefIn) -> Res<Option<KCand>> {
-        let Some(lines) = self.read_file(&callee.file_path) else {
+        let Some(source) = self.read_file(&callee.file_path) else {
             return Ok(None);
         };
-        let lo = (callee.start_line - 1).max(0) as usize;
-        let hi = (callee.end_line.max(callee.start_line) as usize).min(lines.len());
-        if lo >= hi {
-            return Ok(None);
-        }
-        let return_kw = re!(r"(?-u:\b)return(?-u:\b)");
-        // `return x;` as a line of its own or after the `{` of a one-line body.
-        let return_ident = re!(r"(?:^|[{;])\s*return\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*(;|\})?\s*\}?\s*(?://.*)?$");
-        // Without a `;` the statement runs on when the next line continues
-        // the expression (`return plain\n  .clone()`), as JavaScript's ASI does.
-        let continues = re!(r"^\s*(?:[.?(\[+\-*/%&|^<>=,:`]|(?:as|satisfies|instanceof|in)(?-u:\b))");
-        let own_lines = own_return_lines(&lines[lo..hi].join("\n"));
-        let mut returned: Option<(String, i64)> = None;
-        for (i, line) in lines[lo..hi].iter().enumerate() {
-            // A `return` inside a nested callback returns from the callback.
-            if !return_kw.is_match(line) || !own_lines.contains(&i) {
-                continue;
-            }
-            let Some(m) = return_ident.captures(line) else {
-                return Ok(None);
-            };
-            if m.get(2).is_none() {
-                let next = lines[lo + i + 1..hi].iter().find(|l| !l.trim().is_empty());
-                if next.is_some_and(|l| continues.is_match(l)) {
-                    return Ok(None);
-                }
-            }
-            if returned.is_some() {
-                return Ok(None);
-            }
-            returned = Some((m[1].to_string(), (lo + i + 1) as i64));
-        }
-        let Some((ident, line)) = returned else {
+        // Read once: a script's one line has its factory's body and all the calls on what it makes.
+        let span = (callee.start_line, callee.end_line);
+        let known = source.js_returned.borrow().get(&span).cloned();
+        let Some((ident, line)) = known.unwrap_or_else(|| {
+            let returned = returned_name(&source, callee);
+            source.js_returned.borrow_mut().insert(span, returned.clone());
+            returned
+        }) else {
             return Ok(None);
         };
         let bindings = self.bindings(&callee.file_path)?;
@@ -468,9 +381,26 @@ impl KernelResolver {
     /// ref through the same binding reads the same declaration.
     fn factory_initializer(&mut self, binding: &KBinding, root: &str, r: &ResolveRefIn) -> Res<Rc<FactoryInit>> {
         let key = (r.file_path.clone(), binding.line, root.to_string(), binding.node_id.clone());
-        if let Some(hit) = self.factory_init_memo.get(&key) {
-            return Ok(hit.clone());
-        }
+        let first = match self.factory_init_memo.get(&key) {
+            Some(hit) => hit.clone(),
+            None => {
+                let first = self.first_declared_factory(binding, root, r)?;
+                self.factory_init_memo.insert(key, first.clone());
+                first
+            }
+        };
+        // What a call sees of its own line's declarators depends on its place in
+        // the line: a function before it may have closed.
+        Ok(match first {
+            Some(first) if first.callee.is_none() || binding.line != r.line => first,
+            Some(first) => if self.seen_declarator_value(binding, root, r) == Some(None) { Rc::default() } else { first },
+            None => Rc::new(FactoryInit::of(&self.seen_declarator_value(binding, root, r).flatten().unwrap_or_default())),
+        })
+    }
+
+    /// Of a binding whose node says its value, or which is its line's first
+    /// declarator (`const root = …`). None: neither.
+    fn first_declared_factory(&mut self, binding: &KBinding, root: &str, r: &ResolveRefIn) -> Res<FirstFactory> {
         let value = self.node_by_opt_id(binding.node_id.as_deref())?;
         // `\b(?:const|let|var)\s+ROOT\s*=` and its `(=…)` capture form.
         static DECLARES: LazyLock<Affix> =
@@ -497,44 +427,8 @@ impl KernelResolver {
                 .as_deref()
                 .and_then(|d| DECLARED_INIT.capture(d, root).map(str::to_string)),
         };
-        let init = signature.unwrap_or_default();
-        let awaited_re = re!(r"^=\s*await(?-u:\b)");
-        let awaited = awaited_re.is_match(&init);
-        let mut callee_name: Option<String> = None;
-        let mut owner_name: Option<String> = None;
-        let factory_re =
-            re!(r"^=\s*(await\s+)?([A-Za-z0-9_$]+)\s*(?:<[^>]+>)?\s*\(");
-        if let Some(fm) = factory_re.captures(&init) {
-            let end = parens_end(&init, utf16_len(&init[..fm.get(0).unwrap().end()]));
-            if ends_initializer(&init, end) {
-                callee_name = fm.get(2).map(|g| g.as_str().to_string());
-            }
-        }
-        if callee_name.is_none() {
-            let ctor_re = re!(r"^=\s*(?:await\s+)?new\s+([A-Za-z0-9_$]+)\s*(?:<[^>]+>)?\s*\(");
-            if let Some(cm) = ctor_re.captures(&init) {
-                let ctor_end =
-                    parens_end(&init, utf16_len(&init[..cm.get(0).unwrap().end()]));
-                if ctor_end >= 0 {
-                    let member_re = re!(r"^\s*\.\s*([A-Za-z0-9_$]+)\s*(?:<[^>]+>)?\s*\(");
-                    let tail = js_slice(&init, ctor_end as usize);
-                    if let Some(mm) = member_re.captures(tail) {
-                        let m_end = parens_end(
-                            &init,
-                            ctor_end as usize
-                                + utf16_len(&tail[..mm.get(0).unwrap().end()]),
-                        );
-                        if ends_initializer(&init, m_end) {
-                            owner_name = cm.get(1).map(|g| g.as_str().to_string());
-                            callee_name = mm.get(1).map(|g| g.as_str().to_string());
-                        }
-                    }
-                }
-            }
-        }
-        let parsed = Rc::new(FactoryInit { awaited, callee: callee_name, owner: owner_name });
-        self.factory_init_memo.insert(key, parsed.clone());
-        Ok(parsed)
+        if signature.is_none() && !declares_value { return Ok(None); }
+        Ok(Some(Rc::new(FactoryInit::of(&signature.unwrap_or_default()))))
     }
 
     /// inferIterationReceiver's parse precondition — kotlin/go only, true
@@ -762,6 +656,14 @@ impl KernelResolver {
             }
         }
         Ok(in_hand.then(|| KCand { node: method.clone(), confidence: 0.7, resolved_by: "instance-method" }))
+    }
+
+    /// A method a JS constructor function owns (`Ctor.prototype.m = function ()
+    /// {…}`, `Ctor.m = …`): its owner is a function declared in its file.
+    fn is_constructor_function_method(&mut self, method: &KNode) -> Res<bool> {
+        let Some((owner, _)) = method.qualified_name.rsplit_once("::") else { return Ok(false) };
+        Ok(method.kind == "method"
+            && self.nodes_by_qualified_name(owner)?.iter().any(|n| n.kind == "function" && n.file_path == method.file_path))
     }
 
     /// Whether a JS file gives an object a function member of that name itself,
@@ -1002,7 +904,7 @@ if inferred.is_none() && r.language == "dart" {
                 // project class: an extension method is the only project
                 // method it has.
                 if r.language == "csharp" && t.chars().next().is_some_and(|c| c.is_ascii_lowercase()) {
-                    return self.unique_csharp_extension_method(&t, &method_name, r);
+                    return self.csharp_extension_call(&t, &method_name, r);
                 }
                 let Some(mut t) = self.inferred_member_type_bound(&t, r)? else { return Ok(None) };
                 if is_esm_family(&r.language) && t.ends_with(']') {
@@ -1131,7 +1033,7 @@ if inferred.is_none() && r.language == "dart" {
             && !object_or_class.contains('.')
             && !local_inferred
         {
-            match self.kotlin_receiver_declared_type(&object_or_class, r, 0)? {
+            match self.kotlin_receiver_declared_type(&object_or_class, r)? {
                 Some(super::kotlin_property_type::KotlinDeclared::External) => return Ok(None),
                 Some(super::kotlin_property_type::KotlinDeclared::Type(declared)) => {
                     if let Some(hit) = self.resolve_method_on_type(
@@ -1166,6 +1068,20 @@ if inferred.is_none() && r.language == "dart" {
                 js_objects_upstream::ObjectPathMatch::Found(hit) => return Ok(Some(hit)),
                 js_objects_upstream::ObjectPathMatch::Refused => return Ok(None),
                 js_objects_upstream::ObjectPathMatch::NoHolder => {}
+            }
+        }
+
+        if r.language == "java" && dotted {
+            // A name two on-demand imports both supply is ambiguous, which
+            // javac rejects, so no class's method is meant.
+            match self.java_receiver_class(&object_or_class, r)? {
+                Some(None) => return Ok(None),
+                Some(Some(class)) => {
+                    if let Some(hit) = self.java_class_member_call(class, &method_name, r)? {
+                        return Ok(Some(hit));
+                    }
+                }
+                None => {}
             }
         }
 
@@ -1312,6 +1228,13 @@ if inferred.is_none() && r.language == "dart" {
                 return Ok(Some(c));
             }
         }
+        // A C# call on a literal (`"hi".Shout()`): an extension method of its
+        // type, or nothing.
+        if r.language == "csharp" && r.reference_kind == "calls" {
+            if let Some((literal, method)) = super::csharp_extensions::csharp_literal_call(&r.reference_name) {
+                return self.csharp_extension_call(literal, method, r);
+            }
+        }
         // PHP `$this->prop.method` takes the declared-type path in both
         // modes (inside method_call_shape).
         let (object_or_class, method_name, inferable, dotted) = match self.method_call_shape(r)? {
@@ -1449,7 +1372,7 @@ if inferred.is_none() && r.language == "dart" {
                 // A C# keyword type names no project class: an extension
                 // method is the only project method it has.
                 if r.language == "csharp" && t.chars().next().is_some_and(|c| c.is_ascii_lowercase()) {
-                    return self.unique_csharp_extension_method(&t, &method_name, r);
+                    return self.csharp_extension_call(&t, &method_name, r);
                 }
                 // A PHP type is the class its name means in the file, and its
                 // supertypes are read from source: the first pass has no
@@ -1481,7 +1404,8 @@ if inferred.is_none() && r.language == "dart" {
                     }
                 }
                 if matches!(r.language.as_str(), "java" | "kotlin" | "csharp") && t.contains('.') {
-                    return self.match_bound_type_member(&t, &method_name, r);
+                    let own = self.match_bound_type_member(&t, &method_name, r)?;
+                    return if own.is_some() { Ok(own) } else { self.csharp_extension_call(&t, &method_name, r) };
                 }
                 // Java/Kotlin: the file's import pins WHICH same-named class.
                 let mut fqn = if r.language == "java" || r.language == "kotlin" {
@@ -1551,7 +1475,7 @@ if inferred.is_none() && r.language == "dart" {
                         }
                     }
                     None if matches!(r.language.as_str(), "java" | "csharp") => {
-                        return self.unique_csharp_extension_method(&t, &method_name, r);
+                        return self.csharp_extension_call(&t, &method_name, r);
                     }
                     // A C# or Ruby receiver whose type is a project class
                     // that carries no such method (nor do its supertypes)
@@ -1561,7 +1485,7 @@ if inferred.is_none() && r.language == "dart" {
                     None if matches!(r.language.as_str(), "csharp" | "ruby")
                         && self.resolve_bound_type(&t, r, 0)?.is_some() =>
                     {
-                        return self.unique_csharp_extension_method(&t, &method_name, r);
+                        return self.csharp_extension_call(&t, &method_name, r);
                     }
                     None => {
                         // A known builtin/primitive receiver is external when
@@ -1678,7 +1602,7 @@ if inferred.is_none() && r.language == "dart" {
             && !object_or_class.contains('.')
             && !local_inferred
         {
-            match self.kotlin_receiver_declared_type(&object_or_class, r, 0)? {
+            match self.kotlin_receiver_declared_type(&object_or_class, r)? {
                 Some(super::kotlin_property_type::KotlinDeclared::External) => return Ok(None),
                 Some(super::kotlin_property_type::KotlinDeclared::Type(declared)) => {
                     if let Some(hit) = self.resolve_method_on_type(
@@ -1743,8 +1667,19 @@ if inferred.is_none() && r.language == "dart" {
         let vb_value_receiver =
             r.language == "vbnet" && self.vb_declares_variable(&r.file_path, &object_or_class.to_ascii_lowercase())?;
 
+        // A Ruby constant is the class Ruby's lookup finds where the call is
+        // written, as the calling file's run declares it, never a namesake.
+        let ruby_constant = if r.language == "ruby" && re!(r"^[A-Z]\w*$").is_match(&object_or_class) {
+            self.ruby_constant_call(&object_or_class, &method_name, r)?
+        } else {
+            None
+        };
+        if let Some(Some(node)) = ruby_constant {
+            return Ok(Some(KCand { node, confidence: 0.85, resolved_by: "qualified-name" }));
+        }
+
         // Strategy 1 — direct class-name match, call site's file first.
-        if !vb_value_receiver {
+        if !vb_value_receiver && ruby_constant.is_none() {
             if let Some(hit) = self.class_method_scan(&object_or_class, &method_name, r, 0.85, "qualified-name")? {
                 return Ok(Some(hit));
             }
@@ -1863,7 +1798,22 @@ if inferred.is_none() && r.language == "dart" {
                 !(matches!(m.name.as_str(), "get"|"post"|"put"|"patch"|"delete"|"head"|"options"|"index"|"show"|"store"|"update"|"destroy"|"create"|"edit"|"list"|"retrieve"|"partial_update") && re!(r"(?:View|ViewSet|APIView|Controller|Endpoint|ViewMixin)$").is_match(owner))
             });
             narrowed |= target.len() != before;
+            // A PHP variable named after a class imported from outside the
+            // project holds that one, so not a project class of the same name,
+            // nor what that class inherits.
+            if r.language == "php" && self.php_imported_class(&capitalized, &r.file_path)?.is_some_and(|c| c.is_empty()) {
+                let namesakes = self.php_types_of_name(&capitalized)?;
+                let reached = self.php_ancestry(namesakes)?.0;
+                let before = target.len();
+                target.retain(|m| m.qualified_name.rsplit_once("::").is_none_or(|(owner, _)| !reached.contains(owner)));
+                narrowed |= target.len() != before;
+            }
             if !is_test_path(&r.file_path) { target.retain(|n| !super::resolver_upstream::test_suite_path(&n.file_path)); }
+            // The methods another Ruby suite's out leaves are scored, never taken
+            // as the one method of the name.
+            let before = target.len();
+            target.retain(|m| !super::ruby_suites::ruby_hidden(m, r));
+            let ruby_suite_narrowed = target.len() != before;
             let mut visible=Vec::new();for n in target {if self.language_type_visible(&n,r)? {visible.push(n);}}target=visible;
             // Nor is it a method of a class another function declares: a
             // guess by the receiver's name is all that remains, never the
@@ -1898,6 +1848,14 @@ if inferred.is_none() && r.language == "dart" {
                     for n in target { if !self.is_react_lifecycle_method(&n)? { kept.push(n); } }
                     target = kept;
                 }
+                // A test file's own constructor (`function Server () {}`,
+                // `Server.prototype.close = …`) is that file's helper, never
+                // another file's `server.close()`.
+                let mut kept = Vec::with_capacity(target.len());
+                for n in target {
+                    if n.file_path == r.file_path || !is_test_path(&n.file_path) || !self.is_constructor_function_method(&n)? { kept.push(n); }
+                }
+                target = kept;
                 narrowed |= target.len() != before;
             }
             if super::call_shape::is_std_method(&r.language, &method_name)
@@ -1932,6 +1890,14 @@ if inferred.is_none() && r.language == "dart" {
                         && !(r.language == "objc" && self.objc_receiver_reaches(&object_or_class, m)?)
                         && !(r.language == "php" && self.php_receiver_reaches(&object_or_class, m)?)
                 }
+                // A JS constructor function's method is the one of that name
+                // only for a receiver that names its constructor: an example's
+                // `User.all` is no `app.all()`.
+                Some(m) if target.len() == 1 && is_js_family(&r.language) && m.file_path != r.file_path => {
+                    !matches!(object_or_class.as_str(), "this" | "self" | "super")
+                        && !shares_receiver_word(&object_or_class, m)
+                        && self.is_constructor_function_method(m)?
+                }
                 _ => false,
             };
             // A Lua call through a standard or host library table, or a
@@ -1939,7 +1905,7 @@ if inferred.is_none() && r.language == "dart" {
             let lua_library = target.len() == 1
                 && matches!(r.language.as_str(), "lua" | "luau")
                 && is_lua_library_call(&object_or_class, &method_name, r, &target[0]);
-            if target.len() == 1 && !narrowed && !(r.language == "kotlin" && scoped_out) && target[0].language == r.language && !untyped_unnamed && !lua_library
+            if target.len() == 1 && !narrowed && !ruby_suite_narrowed && !(r.language == "kotlin" && scoped_out) && target[0].language == r.language && !untyped_unnamed && !lua_library
                 // A file that gives an object a method of this name itself takes
                 // no lone guess from elsewhere.
                 && !(is_js_family(&r.language)
@@ -1962,8 +1928,8 @@ if inferred.is_none() && r.language == "dart" {
             let ruby_bang_or_predicate = r.language == "ruby"
                 && method_name.ends_with(['!', '?'])
                 && super::call_shape::receiver_link(&object_or_class).starts_with(|c: char| c.is_ascii_lowercase() || c == '_');
-            if (target.len() > 1 || (r.language == "kotlin" && target.len() == 1 && scoped_out && !narrowed))
-                && !(target.len() > 1 && ruby_bang_or_predicate)
+            if (target.len() > 1 || (target.len() == 1 && !narrowed && (ruby_suite_narrowed || (r.language == "kotlin" && scoped_out))))
+                && !ruby_bang_or_predicate
             {
                 let receiver_words = split_camel_case(super::call_shape::receiver_link(&object_or_class));
                 // Same-file candidates first, so a score tie resolves to the
@@ -2001,6 +1967,12 @@ if inferred.is_none() && r.language == "dart" {
                     } else if score == best_score { tied.push(m.clone()); }
                 }
                 if r.language == "vbnet" && best_score >= 2 && tied.len() > 1 { best = self.vb_break_tie(tied, r); }
+                // The arguments pick a C# extension method's overload before the caller is
+                // ruled out: inside one overload, the call can run another.
+                if let Some(bm) = best.take().filter(|_| best_score >= 2) {
+                    let Some(chosen) = self.csharp_extension_overload(bm, r)? else { return Ok(None) };
+                    best = Some(chosen);
+                }
                 if let Some(bm) = best {
                     if best_score >= 2 && (bm.id != r.from_node_id || self.same_owner_receiver_proven(&bm,r)) {
                         return Ok(Some(KCand {
@@ -2067,57 +2039,8 @@ if inferred.is_none() && r.language == "dart" {
         ty.map(|t| t.trim_end_matches('?').to_string())
     }
 
-    /// The one C# extension method (`static T M(this Owner o)`) named    /// The one C# extension method (`static T M(this Owner o)`) named
-    /// `method` whose `this` parameter can hold a `receiver_type`: that type,
-    /// one of its project supertypes, or a type the project does not
-    /// declare (a generic `T`, `object`, a framework interface). None
-    /// elsewhere.
-    fn unique_csharp_extension_method(&mut self, receiver_type: &str, method: &str, r: &ResolveRefIn) -> Res<Option<KCand>> {
-        if r.language != "csharp" {
-            return Ok(None);
-        }
-        let named: Vec<Arc<KNode>> = self
-            .nodes_by_name(method)?
-            .iter()
-            .filter(|n| n.kind == "method" && n.language == "csharp")
-            .cloned()
-            .collect();
-        let simple = |t: &str| -> String {
-            let t = t.split('<').next().unwrap_or(t);
-            t.rsplit('.').next().unwrap_or(t).to_string()
-        };
-        let receiver = simple(receiver_type);
-        let mut accepts: HashSet<String> = HashSet::from([receiver.clone()]);
-        let mut pending: VecDeque<Arc<KNode>> = self
-            .nodes_by_name(&receiver)?
-            .iter()
-            .filter(|n| n.language == "csharp" && is_class_like(&n.kind))
-            .cloned()
-            .collect();
-        let mut seen: HashSet<String> = HashSet::new();
-        while let Some(n) = pending.pop_front() {
-            if seen.len() >= 40 || !seen.insert(n.id.clone()) {
-                continue;
-            }
-            accepts.insert(n.name.clone());
-            pending.extend(self.supertype_nodes(&n.id)?);
-        }
-        let mut extensions = Vec::new();
-        for n in named {
-            let Some(this_type) = self.csharp_this_parameter_type(&n) else { continue };
-            let this_type = simple(&this_type);
-            let declared = self
-                .nodes_by_name(&this_type)?
-                .iter()
-                .any(|d| d.language == "csharp" && is_class_like(&d.kind));
-            if accepts.contains(&this_type) || !declared {
-                extensions.push(n);
-            }
-        }
-        Ok(match extensions.as_slice() {
-            [only] => Some(KCand { node: only.clone(), confidence: 0.7, resolved_by: "instance-method" }),
-            _ => None,
-        })
+    pub(super) fn is_csharp_extension_method(&mut self, method: &KNode) -> bool {
+        self.csharp_this_parameter_type(method).is_some()
     }
 
     /// isImportBinding (name-matcher.ts): is the root of a member call's
@@ -2171,6 +2094,8 @@ if inferred.is_none() && r.language == "dart" {
         let type_ref=r.clone().naming(class_name,"references");
         let mut visible=Vec::new();for c in candidates {if self.language_type_visible(&c,&type_ref)? {visible.push(c);}}
         let mut candidates=visible;
+        // Nor another Ruby test suite's class.
+        candidates.retain(|c| !super::ruby_suites::ruby_hidden(c, r));
         // A PHP class name is the one its namespace or a `use` gives it.
         if r.language == "php" && candidates.len() > 1 {
             let mut named = Vec::new();
@@ -2180,6 +2105,19 @@ if inferred.is_none() && r.language == "dart" {
             }
             named.extend(rest);
             candidates = named;
+        }
+        // A name the file's `use` imports is that class, never a namesake, and
+        // one from outside the project leaves none: `$url` under `use
+        // Drupal\Core\Url;` is no views field plugin `Url`. A variable is only
+        // named after it, so there the class must have the method.
+        if r.language == "php" {
+            if let Some(meant) = self.php_imported_class(class_name, &r.file_path)? {
+                let mut has_method = meant.is_empty() || resolved_by == "qualified-name";
+                for c in &meant {
+                    has_method = has_method || self.php_type_method(&c.qualified_name, method)?.flatten().is_some();
+                }
+                if has_method { candidates = meant; }
+            }
         }
         for c in &candidates {
             let class_like = matches!(c.kind.as_str(), "class" | "struct" | "union" | "interface")
@@ -2227,6 +2165,13 @@ if inferred.is_none() && r.language == "dart" {
                     self.php_unnamed_class_method(c, method, only_of_name)?
                 };
                 if let Some(found) = found {
+                    // Inside the class a variable is named after, it is another
+                    // instance of that class by name alone, for what the class
+                    // declares or its traits give, not what it inherits: `$view`
+                    // in the views area plugin `View` holds a `ViewExecutable`.
+                    let inside = resolved_by == "instance-method" && c.file_path == r.file_path
+                        && c.start_line <= r.line && c.end_line >= r.line;
+                    if inside && !self.php_declares_or_uses(c, &found)? { continue; }
                     return Ok(Some(KCand { node: found, confidence, resolved_by }));
                 }
                 continue;
@@ -2527,6 +2472,17 @@ if inferred.is_none() && r.language == "dart" {
         if is_esm_family(&r.language) && self.infer_esm_awaited_call_type(root, r)?.is_some_and(|a| a.rebound) {
             return Ok(None);
         }
+        // `Model.insertMany()` beside `Model.insertMany = function () {…}`: the
+        // constructor function's own static method.
+        if binding.kind == "decl" && is_js_family(&r.language) {
+            if let Some(owner) = self.node_by_opt_id(binding.node_id.as_deref())?.filter(|n| n.kind == "function") {
+                let own = self.nodes_by_qualified_name(&format!("{}::{method}", owner.qualified_name))?.iter()
+                    .find(|m| m.kind == "method" && m.is_static && m.file_path == owner.file_path).cloned();
+                if let Some(node) = own {
+                    return Ok(Some(KCand { node, confidence: 0.85, resolved_by: "qualified-name" }));
+                }
+            }
+        }
         if let Some(hit) = probe!(r, "brc:factory-tail", self.esm_factory_tail(&binding, root, method, r)?) {
             return Ok(Some(hit));
         }
@@ -2586,6 +2542,15 @@ if inferred.is_none() && r.language == "dart" {
     fn js_binding_says_nothing(&mut self, binding: &KBinding, name: &str, r: &ResolveRefIn) -> Res<bool> {
         let Some(source) = self.read_file(&r.file_path) else { return Ok(true) };
         let Some(line) = source.get((binding.line - 1).max(0) as usize) else { return Ok(true) };
+        if line.len() <= LONG_LINE { return self.js_line_says_nothing(&source, line, binding, name, r); }
+        let key = (name.to_string(), binding.line, r.line, self.node_view());
+        if let Some(hit) = source.js_says_nothing.borrow().get(&key) { return Ok(*hit); }
+        let nothing = self.js_line_says_nothing(&source, line, binding, name, r)?;
+        source.js_says_nothing.borrow_mut().insert(key, nothing);
+        Ok(nothing)
+    }
+
+    fn js_line_says_nothing(&mut self, source: &SourceFile, line: &str, binding: &KBinding, name: &str, r: &ResolveRefIn) -> Res<bool> {
         let escaped = regex::escape(name);
         if self.js_name_annotated(line, name)? {
             return Ok(false);
@@ -2594,7 +2559,7 @@ if inferred.is_none() && r.language == "dart" {
         // annotation is known — upstream's jsDeclarationReading (#2589) —
         // even though the binding itself carries none.
         if self
-            .untyped_local_call_type(&source, (binding.line - 1).max(0) as usize, name, r, false)?
+            .untyped_local_call_type(source, (binding.line - 1).max(0) as usize, name, r, false)?
             .is_some()
         {
             return Ok(false);
@@ -2675,7 +2640,7 @@ fn ends_initializer(init_s: &str, call_end: i64) -> bool {
         return true;
     }
     let t = tail.trim_start_matches([' ', '\t']);
-    if t.starts_with(';') {
+    if t.starts_with([';', ',', '}']) {
         return true;
     }
     if let Some(rest) = t.strip_prefix("\r\n").or_else(|| t.strip_prefix('\n')) {
@@ -2702,7 +2667,49 @@ const REACT_LIFECYCLE_METHODS: &[&str] = &[
     "UNSAFE_componentWillMount", "UNSAFE_componentWillReceiveProps", "UNSAFE_componentWillUpdate",
 ];
 
+/// A name, and the line that returns it.
+pub(super) type ReturnedName = Option<(String, i64)>;
+
+/// What a function's only `return` hands back, where that is a name.
+fn returned_name(lines: &SourceFile, callee: &KNode) -> ReturnedName {
+    let lo = (callee.start_line - 1).max(0) as usize;
+    let hi = (callee.end_line.max(callee.start_line) as usize).min(lines.len());
+    if lo >= hi {
+        return None;
+    }
+    let return_kw = re!(r"(?-u:\b)return(?-u:\b)");
+    // `return x;` as a line of its own or after the `{` of a one-line body.
+    let return_ident = re!(r"(?:^|[{;])\s*return\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*(;|\})?\s*\}?\s*(?://.*)?$");
+    // Without a `;` the statement runs on when the next line continues
+    // the expression (`return plain\n  .clone()`), as JavaScript's ASI does.
+    let continues = re!(r"^\s*(?:[.?(\[+\-*/%&|^<>=,:`]|(?:as|satisfies|instanceof|in)(?-u:\b))");
+    let own_lines = own_return_lines(&lines[lo..hi].join("\n"));
+    let mut returned: Option<(String, i64)> = None;
+    for (i, line) in lines[lo..hi].iter().enumerate() {
+        // A `return` inside a nested callback returns from the callback.
+        if !return_kw.is_match(line) || !own_lines.contains(&i) {
+            continue;
+        }
+        let m = return_ident.captures(line)?;
+        if m.get(2).is_none() {
+            let next = lines[lo + i + 1..hi].iter().find(|l| !l.trim().is_empty());
+            if next.is_some_and(|l| continues.is_match(l)) {
+                return None;
+            }
+        }
+        if returned.is_some() {
+            return None;
+        }
+        returned = Some((m[1].to_string(), (lo + i + 1) as i64));
+    }
+    returned
+}
+
+/// See `first_declared_factory`.
+pub(super) type FirstFactory = Option<Rc<FactoryInit>>;
+
 /// A binding initializer's factory call (see factory_initializer).
+#[derive(Default)]
 pub(super) struct FactoryInit {
     awaited: bool,
     callee: Option<String>,
@@ -2740,7 +2747,14 @@ pub(super) fn own_return_offsets(body: &str) -> HashSet<usize> {
 
 fn own_return_lines(body: &str) -> HashSet<usize> {
     let code = super::awaited::blank_string_contents(&super::awaited::strip_ts_comments(body));
-    own_return_offsets(&code).into_iter().map(|at| code[..at].bytes().filter(|b| *b == b'\n').count()).collect()
+    let mut offsets: Vec<usize> = own_return_offsets(&code).into_iter().collect();
+    offsets.sort_unstable();
+    let (mut from, mut line) = (0, 0);
+    offsets.into_iter().map(|at| {
+        line += code[from..at].bytes().filter(|b| *b == b'\n').count();
+        from = at;
+        line
+    }).collect()
 }
 
 /// Does a `{` after `prefix` open a function body rather than a block or
@@ -3039,7 +3053,8 @@ impl KernelResolver {
                 let path = fqn.replace('.', "/");
                 chosen = twins
                     .iter()
-                    .find(|n| n.file_path.strip_suffix(".java").unwrap_or(&n.file_path).ends_with(&format!("/{path}")))
+                    .find(|n| n.language == "java" && super::java_receiver_type::java_type_fqn(n) == fqn)
+                    .or_else(|| twins.iter().find(|n| n.file_path.strip_suffix(".java").unwrap_or(&n.file_path).ends_with(&format!("/{path}"))))
                     .cloned();
             } else {
                 let own_dir = dir_of(&r.file_path);
@@ -3056,5 +3071,46 @@ impl KernelResolver {
             .iter()
             .find(|n| n.kind == "method" && n.name == method && n.qualified_name == want_qn)
             .map(|node| KCand { node: node.clone(), confidence: 0.9, resolved_by: "instance-method" }))
+    }
+}
+
+impl FactoryInit {
+    /// Read from an initializer's text, its `=` included.
+    fn of(init: &str) -> Self {
+        let awaited_re = re!(r"^=\s*await(?-u:\b)");
+        let awaited = awaited_re.is_match(init);
+        let mut callee_name: Option<String> = None;
+        let mut owner_name: Option<String> = None;
+        let factory_re =
+            re!(r"^=\s*(await\s+)?([A-Za-z0-9_$]+)\s*(?:<[^>]+>)?\s*\(");
+        if let Some(fm) = factory_re.captures(init) {
+            let end = parens_end(init, utf16_len(&init[..fm.get(0).unwrap().end()]));
+            if ends_initializer(init, end) {
+                callee_name = fm.get(2).map(|g| g.as_str().to_string());
+            }
+        }
+        if callee_name.is_none() {
+            let ctor_re = re!(r"^=\s*(?:await\s+)?new\s+([A-Za-z0-9_$]+)\s*(?:<[^>]+>)?\s*\(");
+            if let Some(cm) = ctor_re.captures(init) {
+                let ctor_end =
+                    parens_end(init, utf16_len(&init[..cm.get(0).unwrap().end()]));
+                if ctor_end >= 0 {
+                    let member_re = re!(r"^\s*\.\s*([A-Za-z0-9_$]+)\s*(?:<[^>]+>)?\s*\(");
+                    let tail = js_slice(init, ctor_end as usize);
+                    if let Some(mm) = member_re.captures(tail) {
+                        let m_end = parens_end(
+                            init,
+                            ctor_end as usize
+                                + utf16_len(&tail[..mm.get(0).unwrap().end()]),
+                        );
+                        if ends_initializer(init, m_end) {
+                            owner_name = cm.get(1).map(|g| g.as_str().to_string());
+                            callee_name = mm.get(1).map(|g| g.as_str().to_string());
+                        }
+                    }
+                }
+            }
+        }
+        FactoryInit { awaited, callee: callee_name, owner: owner_name }
     }
 }

@@ -10,7 +10,7 @@ import { referenceNameTail, MEMBER_TAIL_SQL, MODULE_PARKED_SQL } from './referen
 /**
  * Current schema version
  */
-export const CURRENT_SCHEMA_VERSION = 24;
+export const CURRENT_SCHEMA_VERSION = 25;
 
 /**
  * Migration definition
@@ -486,6 +486,23 @@ CREATE TABLE synth_skips (
           VALUES (NEW.rowid, NEW.id, NEW.name, NEW.qualified_name, NEW.docstring, NEW.signature, NEW.search_text);
         END;
         INSERT INTO nodes_fts(nodes_fts) VALUES('rebuild');
+      `);
+    },
+  },
+  {
+    version: 25,
+    description: 'Add object_members: the names of object-literal members, for search by name (upstream #3408)',
+    up: (db) => {
+      // Empty until a file is indexed again: its rows are written with the
+      // nodes they belong to. Keep in lockstep with schema.sql.
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS object_members (
+            id INTEGER PRIMARY KEY,
+            owner TEXT NOT NULL UNIQUE,
+            lines TEXT NOT NULL,
+            names TEXT NOT NULL,
+            FOREIGN KEY (owner) REFERENCES nodes(id) ON DELETE CASCADE
+        );
       `);
     },
   },

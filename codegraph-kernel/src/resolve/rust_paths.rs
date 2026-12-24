@@ -17,10 +17,10 @@ pub(in super::super) struct RustModule {
     pub(in super::super) choices: Vec<String>,
 }
 
+/// The named children, without the comments between them.
 pub(in super::super) fn rust_children(n: tree_sitter::Node<'_>) -> Vec<tree_sitter::Node<'_>> {
-    (0..n.named_child_count())
-        .filter_map(|i| n.named_child(i))
-        .collect()
+    // A cursor steps between siblings; `named_child(i)` counts from the first each time.
+    n.named_children(&mut n.walk()).filter(|c| !matches!(c.kind(), "line_comment" | "block_comment")).collect()
 }
 pub(in super::super) fn rust_text<'a>(n: tree_sitter::Node<'_>, text: &'a str) -> &'a str {
     &text[n.byte_range()]
@@ -38,20 +38,17 @@ pub(in super::super) fn rust_ancestor<'a>(
 }
 pub(in super::super) fn rust_at<'a>(
     tree: &'a tree_sitter::Tree,
-    text: &str,
+    source: &SourceFile,
     line: i64,
     col: i64,
 ) -> tree_sitter::Node<'a> {
     // The extractor writes JS (UTF-16) columns; tree-sitter points count
     // bytes, so a line holding an emoji before the call would land past it.
-    let line_text = text
-        .split('\n')
-        .nth((line - 1).max(0) as usize)
-        .unwrap_or("");
+    let line_text = source.get((line - 1).max(0) as usize).map_or("", String::as_str);
     let byte_col = super::super::names::js_unit_to_byte(line_text, col.max(0) as usize);
     descendant_for_position(
         tree.root_node(),
-        text,
+        source.text(),
         ((line - 1).max(0) as usize, byte_col),
     )
 }
@@ -68,6 +65,48 @@ pub(in super::super) fn rust_inline_at(mut n: tree_sitter::Node<'_>, text: &str)
     }
     names.reverse();
     names
+}
+
+/// What the `use`s written straight inside a node name, in order, and the
+/// inline modules around them.
+pub(in super::super) struct NodeUses {
+    leaves: Vec<(String, Vec<String>)>,
+    inline: Vec<String>,
+}
+
+/// Read once: a function of thousands of calls is asked for each of them.
+fn rust_node_uses(source: &SourceFile, n: tree_sitter::Node<'_>) -> Rc<NodeUses> {
+    if let Some(known) = source.rust_node_uses.borrow().get(&node_span(n)) {
+        return known.clone();
+    }
+    let text = source.text();
+    let mut leaves = Vec::new();
+    let mut inline = Vec::new();
+    for child in rust_children(n).into_iter().filter(|c| c.kind() == "use_declaration") {
+        if leaves.is_empty() {
+            inline = rust_inline_at(child, text);
+        }
+        rust_use_leaves(child, text, &[], &mut leaves);
+    }
+    let read = Rc::new(NodeUses { leaves, inline });
+    source.rust_node_uses.borrow_mut().insert(node_span(n), read.clone());
+    read
+}
+
+/// The `let`s written straight inside a block, in order.
+pub(in super::super) fn rust_node_lets<'t>(source: &SourceFile, block: tree_sitter::Node<'t>) -> Vec<tree_sitter::Node<'t>> {
+    let known = source.rust_node_lets.borrow().get(&node_span(block)).cloned();
+    let starts = known.unwrap_or_else(|| {
+        let starts: Rc<[usize]> = rust_children(block).iter().filter(|c| c.kind() == "let_declaration").map(|c| c.start_byte()).collect();
+        source.rust_node_lets.borrow_mut().insert(node_span(block), starts.clone());
+        starts
+    });
+    let mut cursor = block.walk();
+    starts.iter().filter_map(|&at| {
+        cursor.reset(block);
+        cursor.goto_first_child_for_byte(at)?;
+        Some(cursor.node())
+    }).collect()
 }
 
 /// Flatten one grammar use tree, preserving full paths and local aliases.
@@ -215,7 +254,7 @@ impl KernelResolver {
     ) -> RustModule {
         let inline = self
             .rust_tree_for(file)
-            .map(|(s, t)| rust_inline_at(rust_at(&t, s.text(), line, col), s.text()))
+            .map(|(s, t)| rust_inline_at(rust_at(&t, &s, line, col), s.text()))
             .unwrap_or_default();
         RustModule {
             file: file.into(),
@@ -242,6 +281,8 @@ impl KernelResolver {
         }
         Some(body)
     }
+    /// The `use`s in reach at a byte offset, innermost first. An inline module
+    /// sees its parent's only through `use super::*`.
     pub(in super::super) fn rust_visible_uses(
         &mut self,
         file: &str,
@@ -257,27 +298,26 @@ impl KernelResolver {
             .unwrap_or(tree.root_node());
         let mut out = Vec::new();
         let mut seen = HashSet::new();
+        let mut sees_parent = false;
         loop {
-            for child in rust_children(n) {
-                if child.kind() != "use_declaration" {
-                    continue;
+            let uses = rust_node_uses(&source, n);
+            for (name, path) in &uses.leaves {
+                sees_parent |= name == "*" && path == &["super"];
+                if name == "*" || seen.insert(name.clone()) {
+                    out.push((
+                        name.clone(),
+                        path.clone(),
+                        RustModule {
+                            file: file.into(),
+                            inline: uses.inline.clone(),
+                            parent: None,
+                            choices: Vec::new(),
+                        },
+                    ));
                 }
-                let mut leaves = Vec::new();
-                rust_use_leaves(child, text, &[], &mut leaves);
-                for (name, path) in leaves {
-                    if name == "*" || seen.insert(name.clone()) {
-                        out.push((
-                            name,
-                            path,
-                            RustModule {
-                                file: file.into(),
-                                inline: rust_inline_at(child, text),
-                                parent: None,
-                                choices: Vec::new(),
-                            },
-                        ));
-                    }
-                }
+            }
+            if n.kind() == "mod_item" && !std::mem::replace(&mut sees_parent, false) {
+                break;
             }
             let Some(parent) = n.parent() else { break };
             n = parent;
@@ -587,6 +627,111 @@ impl KernelResolver {
         from: &RustModule,
         depth: usize,
     ) -> Option<RustModule> {
+        self.rust_walk_module_with(path, from, depth, true)
+    }
+
+    /// Whether `m` is `outer` or a module inside it.
+    fn rust_module_within(&mut self, m: &RustModule, outer: &RustModule) -> bool {
+        let mut at = m.clone();
+        for _ in 0..16 {
+            if at.file == outer.file && at.inline == outer.inline {
+                return true;
+            }
+            match self.rust_super_module(&at) {
+                Some(up) => at = up,
+                None => return false,
+            }
+        }
+        false
+    }
+
+    /// The module `name` as a glob of `m` sees one: every module `m` declares
+    /// or names in a `use`, or with `public_only` the ones it makes public (of
+    /// any reach).
+    fn rust_glob_member(&mut self, m: &RustModule, name: &str, public_only: bool, depth: usize) -> Option<RustModule> {
+        let (source, tree) = self.rust_tree_for(&m.file)?;
+        let text = source.text();
+        for n in rust_children(Self::rust_module_body(&tree, text, &m.inline)?) {
+            if public_only && !Self::rust_is_public(n) {
+                continue;
+            }
+            if n.kind() == "mod_item" && n.child_by_field_name("name").is_some_and(|x| rust_text(x, text) == name) {
+                return self.rust_submodule(m, name);
+            }
+            if n.kind() == "use_declaration" {
+                let mut leaves = Vec::new();
+                rust_use_leaves(n, text, &[], &mut leaves);
+                if let Some((_, path)) = leaves.into_iter().find(|(local, _)| local == name) {
+                    return self.rust_walk_module(&path, m, depth + 1);
+                }
+            }
+        }
+        None
+    }
+
+    fn rust_is_public(item: tree_sitter::Node<'_>) -> bool {
+        rust_children(item).iter().any(|c| c.kind() == "visibility_modifier")
+    }
+
+    /// The module `name` that a glob `m` writes at its own level brings in: a
+    /// test's `use super::*` sees every module its parent declares, a glob of
+    /// any other module only what that one makes public, its own `pub use …::*`
+    /// included. A glob's path is walked without globs, `depth` counts on
+    /// through the aliases a member leads to, and `seen` holds the modules
+    /// under way, so modules that lead back to each other end the walk. Two
+    /// globs that bring in different modules are the build's choice.
+    fn rust_globbed_module(
+        &mut self,
+        m: &RustModule,
+        name: &str,
+        depth: usize,
+        public_only: bool,
+        seen: &mut HashSet<String>,
+    ) -> Option<RustModule> {
+        if depth > 8 || !seen.insert(format!("{}\0{}\0{public_only}", m.file, m.inline.join("::"))) {
+            return None;
+        }
+        let (source, tree) = self.rust_tree_for(&m.file)?;
+        let mut globs = Vec::new();
+        for n in rust_children(Self::rust_module_body(&tree, source.text(), &m.inline)?) {
+            if n.kind() == "use_declaration"
+                && rust_text(n, source.text()).contains('*')
+                && (!public_only || Self::rust_is_public(n))
+            {
+                let mut leaves = Vec::new();
+                rust_use_leaves(n, source.text(), &[], &mut leaves);
+                globs.extend(leaves.into_iter().filter(|(local, _)| local == "*").map(|(_, path)| path));
+            }
+        }
+        let mut found: Option<RustModule> = None;
+        for path in globs {
+            // A glob of a module the build chooses says nothing of `name`.
+            let ambiguous = self.rust_ambiguous_module;
+            let sub = self.rust_walk_module_with(&path, m, depth + 1, false);
+            self.rust_ambiguous_module = ambiguous;
+            let Some(sub) = sub.filter(|sub| sub.choices.is_empty()) else { continue };
+            let outside = !self.rust_module_within(m, &sub);
+            let member = self.rust_glob_member(&sub, name, outside, depth);
+            self.rust_ambiguous_module = ambiguous;
+            let Some(hit) = member.or_else(|| self.rust_globbed_module(&sub, name, depth + 1, outside, seen)) else {
+                continue;
+            };
+            if found.as_ref().is_some_and(|f| f.file != hit.file || f.inline != hit.inline) {
+                self.rust_ambiguous_module = true;
+                return None;
+            }
+            found = Some(hit);
+        }
+        found
+    }
+
+    fn rust_walk_module_with(
+        &mut self,
+        path: &[String],
+        from: &RustModule,
+        depth: usize,
+        globs: bool,
+    ) -> Option<RustModule> {
         if depth > 24 {
             return None;
         }
@@ -659,13 +804,28 @@ impl KernelResolver {
             }
             if let Some(mut p) = alias {
                 p.extend_from_slice(&path[i + 1..]);
-                return self.rust_walk_module(&p, &m, depth + 1);
+                return self.rust_walk_module_with(&p, &m, depth + 1, globs);
+            }
+            // (A capitalized head is a type, never a module a glob brings in.)
+            if i == 0 && globs && !seg.starts_with(|c: char| c.is_ascii_uppercase()) {
+                // Only what these globs say counts, not an earlier path's answer.
+                let ambiguous = std::mem::replace(&mut self.rust_ambiguous_module, false);
+                if let Some(sub) = self.rust_globbed_module(&m, seg, depth + 1, false, &mut HashSet::new()) {
+                    self.rust_ambiguous_module = ambiguous;
+                    m = sub;
+                    i += 1;
+                    continue;
+                }
+                if self.rust_ambiguous_module {
+                    return None;
+                }
+                self.rust_ambiguous_module = ambiguous;
             }
             // Bare module names in Rust 2015 use paths may be crate-relative.
             if i == 0 {
                 let root = self.rust_root_module(&from.file)?;
                 if root != m {
-                    return self.rust_walk_module(path, &root, depth + 1);
+                    return self.rust_walk_module_with(path, &root, depth + 1, globs);
                 }
             }
             return None;
@@ -752,14 +912,13 @@ impl KernelResolver {
         }
         // Tree-sitter leaves a macro's use statements inside a token_tree; parse
         // that token text separately while retaining the same module identity.
+        // A leaf's local name is written in its `use`, so text without `name` has none.
         if own.is_empty() {
-            let text = rust_text(body, source.text());
-            for captures in re!(r"(?m)\b(pub(?:\([^)]*\))?\s+)?use\s+([^;]+);").captures_iter(text)
-            {
-                if public_only && captures.get(1).is_none() {
+            for (public, uses) in self.rust_use_texts(m, &source, rust_text(body, source.text())).iter() {
+                if public_only && !public || !uses.contains(name) {
                     continue;
                 }
-                let snippet = format!("use {};", &captures[2]);
+                let snippet = format!("use {uses};");
                 if let Ok(t) = crate::tree::parse_with_cached_parser(&snippet, "rust") {
                     let mut leaves = Vec::new();
                     for n in rust_children(t.root_node()) {
@@ -778,6 +937,23 @@ impl KernelResolver {
         own.sort_by(|a, b| a.id.cmp(&b.id));
         own.dedup_by(|a, b| a.id == b.id);
         Ok(own)
+    }
+    /// What each `use …;` in a module body's text names, and whether it is `pub`.
+    fn rust_use_texts(&mut self, m: &RustModule, source: &Rc<SourceFile>, body: &str) -> Rc<Vec<(bool, String)>> {
+        let key = format!("{}\0{}", m.file, m.inline.join("::"));
+        if let Some((cached, uses)) = self.rust_use_texts.get(&key) {
+            if Rc::ptr_eq(cached, source) {
+                return uses.clone();
+            }
+        }
+        let uses = Rc::new(
+            re!(r"(?m)\b(pub(?:\([^)]*\))?\s+)?use\s+([^;]+);")
+                .captures_iter(body)
+                .map(|c| (c.get(1).is_some(), c[2].to_string()))
+                .collect::<Vec<_>>(),
+        );
+        self.rust_use_texts.put(key, (source.clone(), uses.clone()));
+        uses
     }
     /// A name a `#[cfg]` alternative module holds: the one alternative that
     /// holds it answers; two that disagree are the build's choice, so the
@@ -839,7 +1015,7 @@ impl KernelResolver {
         }
         let (source, tree) = self.rust_tree_for(&r.file_path)?;
         let text = source.text();
-        let at = rust_at(&tree, text, r.line, r.column);
+        let at = rust_at(&tree, &source, r.line, r.column);
         let offset = at.start_byte();
         let name = r
             .reference_name
@@ -1039,7 +1215,7 @@ impl KernelResolver {
         };
         let enclosing = |line, col| {
             rust_ancestor(
-                rust_at(&t, s.text(), line, col),
+                rust_at(&t, &s, line, col),
                 &["impl_item", "trait_item"],
             )
             .map(|n| n.id())

@@ -69,6 +69,15 @@ describe('the poll for a spawned daemon', () => {
     }
     expect(clock.now() - started).toBe(50);
   });
+
+  // A stand-in another user put where the daemon listens can't prove it runs
+  // as this user: waiting on it would only end in serving in-process anyway.
+  it('stops at once for a daemon that cannot prove it runs as this user', async () => {
+    const clock = fakeClock();
+    const started = clock.now();
+    expect(await pollForDaemon(async () => 'unproven' as const, 6_000, 25, clock)).toBeNull();
+    expect(clock.now() - started).toBe(25);
+  });
 });
 
 describe('the probe of the socket candidates', () => {
@@ -95,6 +104,20 @@ describe('the probe of the socket candidates', () => {
     };
     expect(await connectAnyDaemonCandidate(['first', 'second', 'third'], undefined, second, clock.now)).toBe(socket);
     expect(calls).toEqual([['first', DAEMON_HELLO_TIMEOUT_MS], ['second', DAEMON_HELLO_TIMEOUT_MS]]);
+  });
+
+  // Another user can listen on the in-project socket while this user's daemon
+  // listens on the next candidate (#3417).
+  it('goes on past a candidate that gives no session, and reports it only when none does', async () => {
+    const socket = new net.Socket();
+    for (const refusal of ['unproven', 'version-mismatch', 'older-version'] as const) {
+      const answers = (second: net.Socket | null) => async (where: string) => (where === 'first' ? refusal : second);
+      expect(await connectAnyDaemonCandidate(['first', 'second'], undefined, answers(socket))).toBe(socket);
+      expect(await connectAnyDaemonCandidate(['first', 'second'], undefined, answers(null))).toBe(refusal);
+    }
+    // A stand-in does not hide this user's older server, which the caller replaces.
+    const older = async (where: string) => (where === 'first' ? 'unproven' as const : 'older-version' as const);
+    expect(await connectAnyDaemonCandidate(['first', 'second'], undefined, older)).toBe('older-version');
   });
 });
 

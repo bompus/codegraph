@@ -7,8 +7,7 @@ impl<'t> Walker<'t> {
     pub(super) fn parameter_names(&self, node: Node<'t>) -> Vec<Node<'t>> {
         let mut out = Vec::new();
         let Some(params) = node.child_by_field_name("parameters") else { return out };
-        for i in 0..params.named_child_count() {
-            let Some(p) = params.named_child(i) else { continue };
+        for p in crate::walker::named_kids(params) {
             if matches!(p.kind(), "formal_parameter" | "spread_parameter") {
                 if let Some(n) = p.child_by_field_name("name").or_else(|| named_kids(p).find(|c| c.kind() == "identifier" || c.kind() == "variable_declarator")) {
                     if n.kind() == "variable_declarator" {
@@ -24,8 +23,7 @@ impl<'t> Walker<'t> {
 
     pub(super) fn local_names(&self, node: Node<'t>) -> Vec<Node<'t>> {
         let mut out = Vec::new();
-        for i in 0..node.named_child_count() {
-            let Some(c) = node.named_child(i) else { continue };
+        for c in crate::walker::named_kids(node) {
             if c.kind() == "variable_declarator" {
                 if let Some(n) = c.child_by_field_name("name") { out.push(n); }
             }
