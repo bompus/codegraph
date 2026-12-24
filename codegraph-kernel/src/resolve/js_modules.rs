@@ -11,6 +11,10 @@ fn is_ts_js_file(path: &str) -> bool {
     re!(r"(?i)\.[cm]?[jt]sx?$").is_match(path)
 }
 
+fn is_component_file(path: &str) -> bool {
+    re!(r"(?i)\.(?:vue|svelte|astro)$").is_match(path)
+}
+
 impl KernelResolver {
     /// Whether `r` calls or constructs a standard global that its ES module
     /// neither declares nor imports: `parseInt(s)`, `new Response(body)`. Not in
@@ -19,9 +23,9 @@ impl KernelResolver {
     pub(super) fn is_js_bare_global(&mut self, r: &ResolveRefIn) -> Res<bool> {
         let name = r.reference_name.as_str();
         if !matches!(r.reference_kind.as_str(), "calls" | "instantiates") || !is_js_family(&r.language)
-            || !JS_STANDARD_GLOBALS.contains(name) || !is_ts_js_file(&r.file_path)
+            || !JS_STANDARD_GLOBALS.contains(name) || !(is_ts_js_file(&r.file_path) || is_component_file(&r.file_path))
             || self.import_mappings(&r.file_path)?.iter().any(|m| m.local_name == name)
-            || !self.ts_scope_scan(&r.file_path).is_some_and(|scan| scan.module_file)
+            || !self.is_js_module_code(r)
             || !self.is_js_written_bare(r)?
         {
             return Ok(false);
@@ -33,6 +37,23 @@ impl KernelResolver {
         // export among them, is no global.
         Ok(!self.is_locally_bound_js_name(name, &r.file_path, Some(r.line))?
             && !self.js_parameter_binds(r, name) && !self.js_loop_binding(r, name))
+    }
+
+    /// Whether `r` is written in an ES module: a file with an import or export,
+    /// or a component's script. A component's template is none: a bare name in
+    /// it is the component's own member, which a mixin may have given it.
+    fn is_js_module_code(&mut self, r: &ResolveRefIn) -> bool {
+        if !is_component_file(&r.file_path) {
+            return self.ts_scope_scan(&r.file_path).is_some_and(|scan| scan.module_file);
+        }
+        if !is_sfc_language(&r.language) { return true; }
+        let Some(source) = self.read_file(&r.file_path) else { return false };
+        let Some(tree) = self.js_binding_tree(&source, r) else { return false };
+        let row = (r.line - 1).max(0) as usize;
+        let Some(line) = source.get(row) else { return false };
+        let at = tree_sitter::Point::new(row, names::js_unit_to_byte(line, r.column.max(0) as usize));
+        let end = tree_sitter::Point::new(row, at.column + 1);
+        tree.root_node().descendant_for_point_range(at, end).is_some_and(|n| n.kind() != "program")
     }
 
     /// Whether the name was written bare. A member recorded by its last name,
@@ -52,14 +73,15 @@ impl KernelResolver {
     /// inside `declare global`, or hung on the global object (`window.helper =
     /// …`). A test's globals are its tests' only.
     pub(super) fn js_value_in_scope(&mut self, n: &KNode, r: &ResolveRefIn) -> bool {
-        if n.file_path == r.file_path || !is_ts_js_file(&n.file_path) {
+        let component = is_component_file(&n.file_path);
+        if n.file_path == r.file_path || !(component || is_ts_js_file(&n.file_path)) {
             return true;
         }
         if is_test_path(&n.file_path) && !is_test_path(&r.file_path) {
             return false;
         }
-        let Some(scan) = self.ts_scope_scan(&n.file_path) else { return true };
-        if scan.declares_global(n) {
+        // (A component's script is a module: it declares no global by itself.)
+        if !component && self.ts_scope_scan(&n.file_path).is_none_or(|scan| scan.declares_global(n)) {
             return true;
         }
         let Some(lines) = self.read_file(&n.file_path) else { return true };

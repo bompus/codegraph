@@ -10,7 +10,7 @@ import type { Edge, Node } from '../types';
 import type { GoPackageOf } from '../graph/go-package';
 import { isTestFile } from '../search/query-utils';
 import { callSiteLines, formatCallSiteLines } from '../graph/call-sites';
-import { asksOnlyForNamed, namedSymbols, SHORT_BODY, type NamedSymbol } from './explore-named';
+import { asksOnlyForNamed, namedSymbols, SHORT_BODY, type NamedSymbol, type NameLookup } from './explore-named';
 
 /** A name with more definitions than this is left to the general map, which ranks them. */
 const MAX_DEFINITIONS = 3;
@@ -24,7 +24,7 @@ const USES = ['calls', 'imports', 'exports', 'extends', 'implements', 'reference
  * name (`res.send`, a mock's member beside the project's own `send`): the
  * general map then shows both.
  */
-export function onlyNamed(query: string, lookup: (name: string) => Node[], goPackageOf?: GoPackageOf): NamedSymbol | null {
+export function onlyNamed(query: string, lookup: NameLookup, goPackageOf?: GoPackageOf): NamedSymbol | null {
   const named = namedSymbols(query, lookup, goPackageOf);
   const one = named.length === 1 ? named[0]! : null;
   if (!one || one.definitions.length > MAX_DEFINITIONS || !asksOnlyForNamed(query, named)) return null;
@@ -80,7 +80,9 @@ export function oneNameAnswer(ctx: OneNameContext, symbol: NamedSymbol): { text:
 
 function definitionParts(ctx: OneNameContext, node: Node, lines: readonly string[]) {
   const { cg } = ctx;
-  const incoming = cg.getIncomingEdgesTo([node.id], [...USES]);
+  // The graph records what uses the object, not which member of it.
+  const holder = cg.getMemberHolder(node);
+  const incoming = cg.getIncomingEdgesTo([(holder ?? node).id], [...USES]);
   const outgoing = CALLABLE.has(node.kind) ? cg.getOutgoingEdgesFrom([node.id], ['calls', 'instantiates']) : [];
   const nodes = cg.getNodesByIds([...new Set([...incoming.map((e) => e.source), ...outgoing.map((e) => e.target)])]);
   const users = new Map<string, User>();
@@ -120,7 +122,7 @@ function definitionParts(ctx: OneNameContext, node: Node, lines: readonly string
       out.push(`Calls: ${capped(callees.map((n) => `\`${n.name}\` ${n.filePath === node.filePath ? '' : n.filePath}:${n.startLine}`), Math.min(size.members, 20))}`);
     }
     const used = [...code.values()].flat();
-    if (used.length > 0) out.push('', `**Used by ${count(used.length, 'symbol')} in ${count(code.size, 'file')}**`, ...fileLines(ctx, code, size, node));
+    if (used.length > 0) out.push('', `**${holder ? `\`${holder.name}\` (${holder.filePath}:${holder.startLine}), which holds it, is used` : 'Used'} by ${count(used.length, 'symbol')} in ${count(code.size, 'file')}**`, ...fileLines(ctx, code, size, node));
     else out.push('', tests.size > 0 ? '**Used only by tests**' : loose.length > 0 ? '**No use is tied to it**' : '**Nothing in the index uses it**');
     if (loose.length > 0) {
       out.push(`${count(loose.length, 'symbol')} with a \`${node.name}\` not tied to any definition: ${capped(loose.map((n) => `\`${n.name}\` ${n.filePath}:${n.line}`), 5)}`);
