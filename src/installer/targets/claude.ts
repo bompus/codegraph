@@ -106,6 +106,7 @@ class ClaudeCodeTarget implements AgentTarget {
   readonly id = 'claude' as const;
   readonly displayName = 'Claude Code';
   readonly docsUrl = 'https://docs.claude.com/en/docs/claude-code';
+  readonly supportsPromptHook = true;
 
   supportsLocation(_loc: Location): boolean {
     return true;

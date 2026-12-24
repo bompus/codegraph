@@ -5,11 +5,14 @@
  *     `[mcp_servers.codegraph]`. TOML — not JSON — handled by the
  *     narrow serializer in `./toml.ts`.
  *   - Instructions to `AGENTS.md`.
+ *   - The front-load prompt hook to `hooks.json`, when asked for (#3335).
  *
  * Both locations are supported (#1531):
- *   - global: `$CODEX_HOME/config.toml` + `$CODEX_HOME/AGENTS.md`,
- *     falling back to `~/.codex` when the env var is unset (#1627)
+ *   - global: `$CODEX_HOME/config.toml` + `$CODEX_HOME/AGENTS.md`
+ *     (+ `$CODEX_HOME/hooks.json`), falling back to `~/.codex` when the
+ *     env var is unset (#1627)
  *   - local:  `<cwd>/.codex/config.toml` + `<cwd>/AGENTS.md`
+ *     (+ `<cwd>/.codex/hooks.json`)
  *
  * Codex has a first-class project config layer: `.codex/config.toml`
  * is layer 4 of the loader's stack, above the user config (layer 6),
@@ -86,13 +89,14 @@ function instructionsPath(loc: Location): string {
  * still do nothing. Say so rather than reporting silent success.
  */
 function trustNote(): string {
-  return `Codex applies ${tomlConfigPath('local')} only in a project marked trusted — otherwise the layer is loaded but disabled. Trust this project in Codex to activate it.`;
+  return `Codex applies ${configDir('local')} (its config.toml, and a hooks.json) only in a project marked trusted — otherwise the layer is loaded but disabled. Trust this project in Codex to activate it.`;
 }
 
 class CodexTarget implements AgentTarget {
   readonly id = 'codex' as const;
   readonly displayName = 'Codex CLI';
   readonly docsUrl = 'https://github.com/openai/codex';
+  readonly supportsPromptHook = true;
 
   supportsLocation(_loc: Location): boolean {
     return true;
@@ -116,7 +120,7 @@ class CodexTarget implements AgentTarget {
     return { installed, alreadyConfigured, configPath: tomlPath };
   }
 
-  install(loc: Location, _opts: InstallOptions): WriteResult {
+  install(loc: Location, opts: InstallOptions): WriteResult {
     const files: WriteResult['files'] = [];
     const notes: string[] = [];
 
@@ -128,6 +132,18 @@ class CodexTarget implements AgentTarget {
     // subagents and non-MCP harnesses read AGENTS.md but never the MCP
     // initialize instructions. Upsert self-heals a stale pre-#529 block.
     files.push(upsertInstructionsEntry(instructionsPath(loc)));
+
+    // The front-load prompt hook (#3335): `true` writes it, `false` takes out
+    // one an earlier install wrote so that opting out round-trips, and
+    // `undefined` (a refresh) leaves whatever is there.
+    if (opts.promptHook === true) {
+      const hook = writePromptHookEntry(loc);
+      if (hook.file) files.push(hook.file);
+      if (hook.note) notes.push(hook.note);
+    } else if (opts.promptHook === false) {
+      const removed = removePromptHookEntry(loc);
+      if (removed.action === 'removed') files.push(removed);
+    }
 
     if (loc === 'local') notes.push(trustNote());
     return notes.length > 0 ? { files, notes } : { files };
@@ -143,16 +159,22 @@ class CodexTarget implements AgentTarget {
 
     files.push(removeInstructionsEntry(instructionsPath(loc)));
 
+    const hook = removePromptHookEntry(loc);
+    if (hook.action === 'removed') files.push(hook);
+
     return notes.length > 0 ? { files, notes } : { files };
   }
 
   printConfig(loc: Location): string {
     const block = buildCodegraphBlock();
-    return `# Add to ${tomlConfigPath(loc)}\n\n${block}\n`;
+    const hook = JSON.stringify({ hooks: { UserPromptSubmit: [{ hooks: [PROMPT_HOOK_ENTRY] }] } }, null, 2);
+    return `# Add to ${tomlConfigPath(loc)}\n\n${block}\n`
+      + `\n# Optional: CodeGraph context on structural prompts. Add to ${hooksJsonPath(loc)},\n`
+      + `# then review the hook in Codex with /hooks.\n\n${hook}\n`;
   }
 
   describePaths(loc: Location): string[] {
-    return [tomlConfigPath(loc), instructionsPath(loc)];
+    return [tomlConfigPath(loc), instructionsPath(loc), hooksJsonPath(loc)];
   }
 }
 

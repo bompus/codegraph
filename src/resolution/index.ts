@@ -41,7 +41,7 @@ import { clearDeclaredDependencies } from './frameworks/package-deps';
 import { collectSynthesisInputs, synthesizeCallbackEdges } from './callback-synthesizer';
 import { createYielder, type MaybeYield } from './cooperative-yield';
 import { FlowChange, planParameterFlows } from './parameter-flow';
-import { MAX_SOURCE_FILE_SIZE_BYTES, readSourceText } from '../file-limits';
+import { MAX_SOURCE_FILE_SIZE_BYTES, readRegularFileSync, readSourceText } from '../file-limits';
 import { aliasConfigFields, loadProjectAliases, loadScopedAliases, scopedAliasesForFile, type AliasMap, type AliasScope } from './path-aliases';
 import { findGoModuleForImport, goModulePackageDir, loadGoModule, type GoModule } from './go-module';
 import { loadWorkspacePackagesAndManifests, workspaceFingerprint, workspacePackageDirOf, type ManifestDiscovery, type WorkspacePackages } from './workspace-packages';
@@ -183,7 +183,7 @@ function moduleConfigDigest(abs: string, projectRoot: string): string {
 
 function cargoManifestDigestText(abs: string): string {
   try {
-    return cargoManifestFields(fs.readFileSync(abs, 'utf-8'));
+    return cargoManifestFields(readRegularFileSync(abs, 'utf-8'));
   } catch {
     return '';
   }
@@ -1249,7 +1249,7 @@ export class ReferenceResolver {
     const root = this.projectRoot;
     return {
       readFile: (rel: string) => {
-        try { return fs.readFileSync(path.join(root, rel), 'utf-8'); } catch { return null; }
+        try { return readRegularFileSync(path.join(root, rel), 'utf-8'); } catch { return null; }
       },
       listDirectories: (rel: string) => {
         try {
