@@ -1197,7 +1197,16 @@ impl KernelResolver {
         let candidates = self.nearest_dart_members(candidates, r)?;
         let candidates = self.nearest_swift_members(candidates, r)?;
         let candidates = self.cpp_specialization_pool(candidates, r);
-        let candidates = self.ruby_constant_pool(candidates, r)?;
+        let mut candidates = self.ruby_constant_pool(candidates, r)?;
+        // A Pascal call written through a receiver is not the routine making
+        // it: `Attribute[i].Assign(…)` in `THighlighter.Assign`. Of several
+        // others, nothing here says which.
+        if r.language == "pascal" && candidates.len() > 1 && candidates.iter().any(|n| n.id == r.from_node_id) && self.collapsed_non_recursion(r)? {
+            candidates.retain(|n| n.id != r.from_node_id);
+            if candidates.len() > 1 {
+                return Ok(None);
+            }
+        }
 
         // C/C++ call-site form.
         let Some(cpp_form) = self.apply_cpp_call_site_form(r, candidates)? else {

@@ -1210,7 +1210,7 @@ impl KernelResolver {
         Ok(None)
     }
 
-    fn collapsed_non_recursion(&mut self, r: &ResolveRefIn) -> Res<bool> {
+    pub(super) fn collapsed_non_recursion(&mut self, r: &ResolveRefIn) -> Res<bool> {
         let Some((lines, head)) = self.bare_call_receiver(r)? else {
             return Ok(false);
         };
