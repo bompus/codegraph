@@ -188,7 +188,7 @@ impl KernelResolver {
     ) -> Res<Option<String>> {
         let at = self
             .rust_tree_for(&r.file_path)
-            .map(|(s, t)| rust_at(&t, s.text(), r.line, r.column).start_byte())
+            .map(|(s, t)| rust_at(&t, &s, r.line, r.column).start_byte())
             .unwrap_or(0);
         let (root, real);
         let mut foreign = false;
