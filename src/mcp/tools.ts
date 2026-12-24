@@ -6112,8 +6112,9 @@ export class ToolHandler {
             .sort((a, b) => a.name.length - b.name.length)
             .slice(0, 3);
         }
-        // A name only an object literal's member has: asked for as surely as a function.
-        const members = raw.length === 0 ? cg.getMembersNamed(t) : [];
+        // A name only an object literal's member has, written as a name (`mobile` is a
+        // word): asked for as surely as a function.
+        const members = raw.length === 0 && isIdentifierShapedToken(t) ? cg.getMembersNamed(t) : [];
         for (const member of members) {
           subgraph.nodes.set(member.id, member);
           for (const ids of [namedSeedIds, tierSeedIds, preciseValueSeedIds]) ids.add(member.id);

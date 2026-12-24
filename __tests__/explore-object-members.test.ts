@@ -19,6 +19,7 @@ ${Array.from({ length: 2000 }, (_, i) => `  padding${i}: ${i},`).join('\n')}
   },
 };
 `,
+  '__tests__/session.test.ts': `export const MOCK = { mockOnlyKey: 1, text: '${'x'.repeat(100)}' };\n`,
   'session.ts': `import { SETTINGS } from './settings';
 export function resetIdleTimer(now: number) { return now + SETTINGS.sessionIdleMinutes; }
 `,
@@ -30,6 +31,7 @@ describe('a member of an object literal with no node', () => {
   const call = async (tool: string, args: Record<string, unknown>) => (await new ToolHandler(cg).execute(tool, args)).content[0]!.text;
   beforeAll(async () => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-explore-members-'));
+    fs.mkdirSync(path.join(dir, '__tests__'));
     for (const [file, text] of Object.entries(FILES)) fs.writeFileSync(path.join(dir, file), text);
     cg = await CodeGraph.init(dir, { index: true });
   });
@@ -46,6 +48,8 @@ describe('a member of an object literal with no node', () => {
     expect(map).toMatch(/`invoiceGraceDays` \(field\) :2004/);
     expect(map).toContain('resetIdleTimer');
     expect(map).not.toContain('Not in the index');
+    // A plain word that is a member's name somewhere is not taken for it, nor is a test's key.
+    for (const query of ['billing resetIdleTimer', 'mockOnlyKey resetIdleTimer']) expect(await call('codegraph_explore', { query, mode: 'map' }), query).not.toContain('(field)');
     expect(await call('codegraph_explore', { query: 'invoiceGraceWeeks resetIdleTimer', mode: 'map' })).toContain('invoiceGraceWeeks');
   });
 

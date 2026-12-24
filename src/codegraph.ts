@@ -37,6 +37,7 @@ import { DatabaseConnection, getDatabasePath, removeDatabaseFiles } from './db';
 import { WalCheckpointValve, resolveWalValveMb } from './db/wal-valve';
 import { isObjectDataMember, withoutObjectDataMembers } from './resolution/object-members';
 import { listedMemberOwner } from './search/object-member-names';
+import { isTestFile } from './search/query-utils';
 import { QueryBuilder, type NodeSpan } from './db/queries';
 import { importPathKeys, moduleReferenceKeys } from './db/reference-tail';
 import {
@@ -3043,9 +3044,9 @@ export class CodeGraph {
       .map((r) => r.node);
   }
 
-  /** The members of object literals of exactly this name that have no node: each a `field` made from its owner's list. */
+  /** The members of object literals of exactly this name that have no node, tests' left out: each a `field` made from its owner's list. */
   getMembersNamed(name: string): Node[] {
-    return this.queries.findObjectMembers(name, 20).map((r) => r.node).filter((n) => n.name === name);
+    return this.queries.findObjectMembers(name, 20).map((r) => r.node).filter((n) => n.name === name && !isTestFile(n.filePath));
   }
 
   /** The declaration that holds an object literal's member, listed or a node; null for any other node. */
