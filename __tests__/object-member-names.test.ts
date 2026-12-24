@@ -1,0 +1,103 @@
+/**
+ * An object literal's members are listed by name on the declaration that holds
+ * it, and a search reads the list (upstream #3408): a node for each would grow
+ * the index of a project of settings many times over.
+ */
+import { afterEach, describe, expect, it } from 'vitest';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { CodeGraph } from '../src';
+import { DatabaseConnection } from '../src/db';
+import { CURRENT_SCHEMA_VERSION, getCurrentVersion } from '../src/db/migrations';
+import { ToolHandler } from '../src/mcp/tools';
+import { findListedMembers, memberNameWords } from '../src/search/object-member-names';
+
+describe('a list of member names', () => {
+  const names = 'api.Base.Url retries db { host pool { max min } } #flags { beta } max_idle HTTP.Proxy.URL';
+  const lines = '2 1 1+9 1 1+3 1 1 7+2 1 2 1';
+  const find = (term: string, limit = 10) => findListedMembers(names, lines, memberNameWords(term), limit)
+    .map((m) => `${[...m.path, m.name].join('.')}:${m.startLine}${m.endLine > m.startLine ? `-${m.endLine}` : ''}/${m.match}${m.hasNode ? '#' : ''}`);
+
+  it('finds a member by its whole name in any spelling, by its first words and by words inside it', () => {
+    for (const term of ['apiBaseUrl', 'api_base_url', 'api base url']) expect(find(term), term).toEqual(['apiBaseUrl:2/3']);
+    expect(find('max')).toEqual(['db.pool.max:7/3', 'max_idle:18/2']);
+    expect(find('pool')).toEqual(['db.pool:6-9/3']);
+    expect(find('flags')).toEqual(['flags:15-17/3#']);
+    expect(find('beta')).toEqual(['flags.beta:16/3']);
+    expect(find('HTTPProxyURL')).toEqual(['HTTPProxyURL:19/3']);
+    expect(find('baseU')).toEqual(['apiBaseUrl:2/1']);
+    expect(find('url', 1)).toEqual(['apiBaseUrl:2/1']);
+  });
+
+  it('finds none by a part that begins no word, or words not in a row', () => {
+    for (const term of ['ase', 'apiUrl', 'urlBase', 'poolMax', 'apBase', '深', '']) expect(find(term), term).toEqual([]);
+  });
+
+  it('takes a step back, and gives nothing from two strings that disagree', () => {
+    expect(findListedMembers('late early', '5 -2', ['early'], 5)[0]).toMatchObject({ startLine: 3 });
+    expect(findListedMembers('a b c', '1', ['c'], 5)).toEqual([]);
+  });
+});
+
+describe('a search for a member with no comment', () => {
+  let dir = '';
+  let cg: CodeGraph | undefined;
+  afterEach(() => { cg?.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+
+  const SETTINGS = `export const SETTINGS = {
+${Array.from({ length: 30 }, (_, i) => `  padding${i}: ${i},`).join('\n')}
+  billing: {
+    invoiceGraceDays: 14,
+  },
+  /** documented */
+  retryLimit: 3,
+  handler() { return 1; },
+  'en-US': 1,
+};
+export const SHORT = { shortOne: 1 };
+export function graceful() { return SETTINGS; }
+`;
+  const index = async () => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-member-names-'));
+    fs.writeFileSync(path.join(dir, 'settings.ts'), SETTINGS);
+    return cg = await CodeGraph.init(dir, { index: true });
+  };
+  const search = (g: CodeGraph, query: string, options = {}) => g.searchNodes(query, { listedMembers: true, ...options }).map((r) => `${r.node.kind} ${r.node.qualifiedName}:${r.node.startLine}-${r.node.endLine}`);
+
+  it('answers with the field, its path and its lines, and only when asked for', async () => {
+    const g = await index();
+    expect(search(g, 'invoiceGraceDays')).toEqual(['field SETTINGS::billing::invoiceGraceDays:33-33']);
+    expect(search(g, 'billing')).toEqual(['field SETTINGS::billing:32-34']);
+    expect(search(g, 'invoice days')).toEqual([]);
+    expect(search(g, 'invoiceGraceDays', { listedMembers: false })).toEqual([]);
+    expect(search(g, 'invoiceGraceDays', { kinds: ['function'] })).toEqual([]);
+    expect(search(g, 'invoiceGraceDays path:other')).toEqual([]);
+    // Beside a match, only a member the query names whole; a documented one once, as its node.
+    expect(search(g, 'grace').filter((n) => n.startsWith('field'))).toEqual([]);
+    expect(search(g, 'retryLimit')).toEqual(['field SETTINGS::retryLimit:36-36']);
+    // What the signature shows is not listed.
+    expect(search(g, 'shortOne').filter((n) => n.startsWith('field'))).toEqual([]);
+    const text = (await new ToolHandler(g).execute('codegraph_search', { query: 'invoiceGraceDays' })).content[0]!.text;
+    expect(text).toContain('settings.ts:33');
+  });
+
+  it('follows an edit, and an index made before the lists gets them file by file', async () => {
+    (await index()).close();
+    const file = path.join(dir, '.codegraph', 'codegraph.db');
+    const db = DatabaseConnection.open(file);
+    db.getDb().exec(`DROP TABLE object_members; DELETE FROM schema_versions WHERE version >= ${CURRENT_SCHEMA_VERSION}; INSERT OR IGNORE INTO schema_versions(version, applied_at, description) VALUES (${CURRENT_SCHEMA_VERSION - 1}, 0, 'older');`);
+    db.close();
+    cg = await CodeGraph.open(dir);
+    expect(search(cg, 'invoiceGraceDays')).toEqual([]);
+    fs.writeFileSync(path.join(dir, 'settings.ts'), `\n${SETTINGS.replace('invoiceGraceDays', 'invoiceLateDays')}`);
+    await cg.sync();
+    expect(search(cg, 'invoiceLateDays')).toEqual(['field SETTINGS::billing::invoiceLateDays:34-34']);
+    expect(search(cg, 'invoiceGraceDays')).toEqual([]);
+    cg.close();
+    const after = DatabaseConnection.open(file);
+    expect(getCurrentVersion(after.getDb())).toBe(CURRENT_SCHEMA_VERSION);
+    after.close();
+    cg = undefined;
+  });
+});
