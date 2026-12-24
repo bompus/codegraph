@@ -437,6 +437,8 @@ pub(super) struct SourceFile {
     /// that name it, as places in `lines_containing`, which say nothing of its type.
     untyping_lines: RefCell<HashMap<(String, bool), (usize, usize)>>,
     js_says_nothing: RefCell<HashMap<(String, i64, i64, NodeView), bool>>,
+    /// The name a function's only `return` hands back, by the function's lines.
+    js_returned: RefCell<HashMap<(i64, i64), method_call::ReturnedName>>,
     /// The object literals read from this text, by their extent.
     literals: RefCell<object_literal::LiteralReads>,
     /// UTF-16 units before each line, its line breaks counted.
@@ -468,6 +470,7 @@ impl SourceFile {
             js_line_types: RefCell::new(HashMap::new()),
             untyping_lines: RefCell::new(HashMap::new()),
             js_says_nothing: RefCell::new(HashMap::new()),
+            js_returned: RefCell::new(HashMap::new()),
             literals: RefCell::new(HashMap::new()),
             line_units: OnceCell::new(),
             js_braces: OnceCell::new(),
@@ -1049,7 +1052,7 @@ pub struct KernelResolver {
     rust_scope_memo: HashMap<String, Rc<rust_scope::RustScopeFacts>>,
     rust_macro_scope_memo: HashMap<String, Option<Rc<rust_scope::RustScopeFacts>>>,
     /// factory_initializer memo: (file, binding line, root, binding node).
-    factory_init_memo: HashMap<(String, i64, String, Option<String>), Rc<method_call::FactoryInit>>,
+    factory_init_memo: HashMap<(String, i64, String, Option<String>), method_call::FirstFactory>,
     /// C/C++ directive summaries and per-root macro timelines (#1838).
     cpp_macros: cpp::MacroCache,
     cpp_namespaces: cpp_namespace::NamespaceCache,

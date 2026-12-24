@@ -343,42 +343,17 @@ impl KernelResolver {
     /// `const i18n: I18nClass = new I18nClass()`: the binding's declared or
     /// constructed type carries the method. Any other body shape declines.
     fn returned_binding_member(&mut self, callee: &KNode, method: &str, r: &ResolveRefIn) -> Res<Option<KCand>> {
-        let Some(lines) = self.read_file(&callee.file_path) else {
+        let Some(source) = self.read_file(&callee.file_path) else {
             return Ok(None);
         };
-        let lo = (callee.start_line - 1).max(0) as usize;
-        let hi = (callee.end_line.max(callee.start_line) as usize).min(lines.len());
-        if lo >= hi {
-            return Ok(None);
-        }
-        let return_kw = re!(r"(?-u:\b)return(?-u:\b)");
-        // `return x;` as a line of its own or after the `{` of a one-line body.
-        let return_ident = re!(r"(?:^|[{;])\s*return\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*(;|\})?\s*\}?\s*(?://.*)?$");
-        // Without a `;` the statement runs on when the next line continues
-        // the expression (`return plain\n  .clone()`), as JavaScript's ASI does.
-        let continues = re!(r"^\s*(?:[.?(\[+\-*/%&|^<>=,:`]|(?:as|satisfies|instanceof|in)(?-u:\b))");
-        let own_lines = own_return_lines(&lines[lo..hi].join("\n"));
-        let mut returned: Option<(String, i64)> = None;
-        for (i, line) in lines[lo..hi].iter().enumerate() {
-            // A `return` inside a nested callback returns from the callback.
-            if !return_kw.is_match(line) || !own_lines.contains(&i) {
-                continue;
-            }
-            let Some(m) = return_ident.captures(line) else {
-                return Ok(None);
-            };
-            if m.get(2).is_none() {
-                let next = lines[lo + i + 1..hi].iter().find(|l| !l.trim().is_empty());
-                if next.is_some_and(|l| continues.is_match(l)) {
-                    return Ok(None);
-                }
-            }
-            if returned.is_some() {
-                return Ok(None);
-            }
-            returned = Some((m[1].to_string(), (lo + i + 1) as i64));
-        }
-        let Some((ident, line)) = returned else {
+        // Read once: a script's one line has its factory's body and all the calls on what it makes.
+        let span = (callee.start_line, callee.end_line);
+        let known = source.js_returned.borrow().get(&span).cloned();
+        let Some((ident, line)) = known.unwrap_or_else(|| {
+            let returned = returned_name(&source, callee);
+            source.js_returned.borrow_mut().insert(span, returned.clone());
+            returned
+        }) else {
             return Ok(None);
         };
         let bindings = self.bindings(&callee.file_path)?;
@@ -401,44 +376,31 @@ impl KernelResolver {
         self.match_bound_type_member(&ty, method, &site)
     }
 
-    /// The value the last declarator of `root` on the binding's line that the
-    /// call sees gives it: `let n = 0, ob = make()`. Read from the tree, which
-    /// tells one from a comma in a pattern, an argument or a type, and whose
-    /// scope says whether the call sees it: on one line, a function before the
-    /// call may have closed. The outer None: the line can't be read this way.
-    fn seen_declarator_value(&mut self, binding: &KBinding, root: &str, r: &ResolveRefIn) -> Option<Option<String>> {
-        if !is_js_family(&r.language) { return None; }
-        let file = self.read_file(&r.file_path)?;
-        let row = (binding.line - 1).max(0) as usize;
-        let line = file.get(row)?;
-        // A minified script's line has a short name thousands of times, asked for by each call on it.
-        if super::affix::occurrences(line, root, 0).nth(MAX_NAMES_ON_LINE).is_some() { return None; }
-        let tree = self.js_binding_tree(&file, r)?;
-        let text = file.text();
-        let call = tree_sitter::Point::new((r.line - 1).max(0) as usize,
-            names::js_unit_to_byte(file.get((r.line - 1).max(0) as usize)?, r.column.max(0) as usize));
-        let mut found = None;
-        for (at, _) in line.match_indices(root) {
-            let point = tree_sitter::Point::new(row, at);
-            let Some(name) = tree.root_node().descendant_for_point_range(point, point) else { continue };
-            let Some(declarator) = name.parent().filter(|p| p.kind() == "variable_declarator" && p.child_by_field_name("name") == Some(name)) else { continue };
-            if name.utf8_text(text.as_bytes()) != Ok(root) { continue; }
-            let seen = js_scope_upstream::binding_scope(declarator).is_none_or(|(start, end)| call >= start && call < end);
-            let Some(value) = declarator.child_by_field_name("value").filter(|_| seen) else { continue };
-            found = Some(format!("= {};", &text[value.byte_range()]));
-        }
-        Some(found)
-    }
-
     /// The factory call a binding's initializer ends in — `= f(…)` or
     /// `= new C(…).m(…)`, optionally awaited — parsed once per binding: every
     /// ref through the same binding reads the same declaration.
     fn factory_initializer(&mut self, binding: &KBinding, root: &str, r: &ResolveRefIn) -> Res<Rc<FactoryInit>> {
         let key = (r.file_path.clone(), binding.line, root.to_string(), binding.node_id.clone());
-        if let Some(hit) = self.factory_init_memo.get(&key) {
-            return Ok(hit.clone());
-        }
-        let mut keep = true;
+        let first = match self.factory_init_memo.get(&key) {
+            Some(hit) => hit.clone(),
+            None => {
+                let first = self.first_declared_factory(binding, root, r)?;
+                self.factory_init_memo.insert(key, first.clone());
+                first
+            }
+        };
+        // What a call sees of its own line's declarators depends on its place in
+        // the line: a function before it may have closed.
+        Ok(match first {
+            Some(first) if first.callee.is_none() || binding.line != r.line => first,
+            Some(first) => if self.seen_declarator_value(binding, root, r) == Some(None) { Rc::default() } else { first },
+            None => Rc::new(FactoryInit::of(&self.seen_declarator_value(binding, root, r).flatten().unwrap_or_default())),
+        })
+    }
+
+    /// Of a binding whose node says its value, or which is its line's first
+    /// declarator (`const root = …`). None: neither.
+    fn first_declared_factory(&mut self, binding: &KBinding, root: &str, r: &ResolveRefIn) -> Res<FirstFactory> {
         let value = self.node_by_opt_id(binding.node_id.as_deref())?;
         // `\b(?:const|let|var)\s+ROOT\s*=` and its `(=…)` capture form.
         static DECLARES: LazyLock<Affix> =
@@ -465,57 +427,8 @@ impl KernelResolver {
                 .as_deref()
                 .and_then(|d| DECLARED_INIT.capture(d, root).map(str::to_string)),
         };
-        let signature = match signature {
-            None if !declares_value => {
-                // (Not the binding's alone: which declarator a call sees depends on its place.)
-                keep = false;
-                self.seen_declarator_value(binding, root, r).flatten()
-            }
-            Some(signature) if binding.line == r.line => {
-                keep = false;
-                let seen = self.seen_declarator_value(binding, root, r);
-                (seen != Some(None)).then_some(signature)
-            }
-            signature => signature,
-        };
-        let init = signature.unwrap_or_default();
-        let awaited_re = re!(r"^=\s*await(?-u:\b)");
-        let awaited = awaited_re.is_match(&init);
-        let mut callee_name: Option<String> = None;
-        let mut owner_name: Option<String> = None;
-        let factory_re =
-            re!(r"^=\s*(await\s+)?([A-Za-z0-9_$]+)\s*(?:<[^>]+>)?\s*\(");
-        if let Some(fm) = factory_re.captures(&init) {
-            let end = parens_end(&init, utf16_len(&init[..fm.get(0).unwrap().end()]));
-            if ends_initializer(&init, end) {
-                callee_name = fm.get(2).map(|g| g.as_str().to_string());
-            }
-        }
-        if callee_name.is_none() {
-            let ctor_re = re!(r"^=\s*(?:await\s+)?new\s+([A-Za-z0-9_$]+)\s*(?:<[^>]+>)?\s*\(");
-            if let Some(cm) = ctor_re.captures(&init) {
-                let ctor_end =
-                    parens_end(&init, utf16_len(&init[..cm.get(0).unwrap().end()]));
-                if ctor_end >= 0 {
-                    let member_re = re!(r"^\s*\.\s*([A-Za-z0-9_$]+)\s*(?:<[^>]+>)?\s*\(");
-                    let tail = js_slice(&init, ctor_end as usize);
-                    if let Some(mm) = member_re.captures(tail) {
-                        let m_end = parens_end(
-                            &init,
-                            ctor_end as usize
-                                + utf16_len(&tail[..mm.get(0).unwrap().end()]),
-                        );
-                        if ends_initializer(&init, m_end) {
-                            owner_name = cm.get(1).map(|g| g.as_str().to_string());
-                            callee_name = mm.get(1).map(|g| g.as_str().to_string());
-                        }
-                    }
-                }
-            }
-        }
-        let parsed = Rc::new(FactoryInit { awaited, callee: callee_name, owner: owner_name });
-        if keep { self.factory_init_memo.insert(key, parsed.clone()); }
-        Ok(parsed)
+        if signature.is_none() && !declares_value { return Ok(None); }
+        Ok(Some(Rc::new(FactoryInit::of(&signature.unwrap_or_default()))))
     }
 
     /// inferIterationReceiver's parse precondition — kotlin/go only, true
@@ -2745,9 +2658,6 @@ fn ends_initializer(init_s: &str, call_end: i64) -> bool {
 /// (name-matcher.ts FACTORY_DECLARATION_LINES).
 const FACTORY_DECLARATION_LINES: usize = 40;
 
-/// A line that has a name more often than this isn't searched for its later declarator.
-const MAX_NAMES_ON_LINE: usize = 256;
-
 /// REACT_LIFECYCLE_METHODS (#2589): method names React itself calls on a
 /// class component — a guess must never claim them for an untyped receiver.
 const REACT_LIFECYCLE_METHODS: &[&str] = &[
@@ -2757,7 +2667,49 @@ const REACT_LIFECYCLE_METHODS: &[&str] = &[
     "UNSAFE_componentWillMount", "UNSAFE_componentWillReceiveProps", "UNSAFE_componentWillUpdate",
 ];
 
+/// A name, and the line that returns it.
+pub(super) type ReturnedName = Option<(String, i64)>;
+
+/// What a function's only `return` hands back, where that is a name.
+fn returned_name(lines: &SourceFile, callee: &KNode) -> ReturnedName {
+    let lo = (callee.start_line - 1).max(0) as usize;
+    let hi = (callee.end_line.max(callee.start_line) as usize).min(lines.len());
+    if lo >= hi {
+        return None;
+    }
+    let return_kw = re!(r"(?-u:\b)return(?-u:\b)");
+    // `return x;` as a line of its own or after the `{` of a one-line body.
+    let return_ident = re!(r"(?:^|[{;])\s*return\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*(;|\})?\s*\}?\s*(?://.*)?$");
+    // Without a `;` the statement runs on when the next line continues
+    // the expression (`return plain\n  .clone()`), as JavaScript's ASI does.
+    let continues = re!(r"^\s*(?:[.?(\[+\-*/%&|^<>=,:`]|(?:as|satisfies|instanceof|in)(?-u:\b))");
+    let own_lines = own_return_lines(&lines[lo..hi].join("\n"));
+    let mut returned: Option<(String, i64)> = None;
+    for (i, line) in lines[lo..hi].iter().enumerate() {
+        // A `return` inside a nested callback returns from the callback.
+        if !return_kw.is_match(line) || !own_lines.contains(&i) {
+            continue;
+        }
+        let m = return_ident.captures(line)?;
+        if m.get(2).is_none() {
+            let next = lines[lo + i + 1..hi].iter().find(|l| !l.trim().is_empty());
+            if next.is_some_and(|l| continues.is_match(l)) {
+                return None;
+            }
+        }
+        if returned.is_some() {
+            return None;
+        }
+        returned = Some((m[1].to_string(), (lo + i + 1) as i64));
+    }
+    returned
+}
+
+/// See `first_declared_factory`.
+pub(super) type FirstFactory = Option<Rc<FactoryInit>>;
+
 /// A binding initializer's factory call (see factory_initializer).
+#[derive(Default)]
 pub(super) struct FactoryInit {
     awaited: bool,
     callee: Option<String>,
@@ -2795,7 +2747,14 @@ pub(super) fn own_return_offsets(body: &str) -> HashSet<usize> {
 
 fn own_return_lines(body: &str) -> HashSet<usize> {
     let code = super::awaited::blank_string_contents(&super::awaited::strip_ts_comments(body));
-    own_return_offsets(&code).into_iter().map(|at| code[..at].bytes().filter(|b| *b == b'\n').count()).collect()
+    let mut offsets: Vec<usize> = own_return_offsets(&code).into_iter().collect();
+    offsets.sort_unstable();
+    let (mut from, mut line) = (0, 0);
+    offsets.into_iter().map(|at| {
+        line += code[from..at].bytes().filter(|b| *b == b'\n').count();
+        from = at;
+        line
+    }).collect()
 }
 
 /// Does a `{` after `prefix` open a function body rather than a block or
@@ -3112,5 +3071,46 @@ impl KernelResolver {
             .iter()
             .find(|n| n.kind == "method" && n.name == method && n.qualified_name == want_qn)
             .map(|node| KCand { node: node.clone(), confidence: 0.9, resolved_by: "instance-method" }))
+    }
+}
+
+impl FactoryInit {
+    /// Read from an initializer's text, its `=` included.
+    fn of(init: &str) -> Self {
+        let awaited_re = re!(r"^=\s*await(?-u:\b)");
+        let awaited = awaited_re.is_match(init);
+        let mut callee_name: Option<String> = None;
+        let mut owner_name: Option<String> = None;
+        let factory_re =
+            re!(r"^=\s*(await\s+)?([A-Za-z0-9_$]+)\s*(?:<[^>]+>)?\s*\(");
+        if let Some(fm) = factory_re.captures(init) {
+            let end = parens_end(init, utf16_len(&init[..fm.get(0).unwrap().end()]));
+            if ends_initializer(init, end) {
+                callee_name = fm.get(2).map(|g| g.as_str().to_string());
+            }
+        }
+        if callee_name.is_none() {
+            let ctor_re = re!(r"^=\s*(?:await\s+)?new\s+([A-Za-z0-9_$]+)\s*(?:<[^>]+>)?\s*\(");
+            if let Some(cm) = ctor_re.captures(init) {
+                let ctor_end =
+                    parens_end(init, utf16_len(&init[..cm.get(0).unwrap().end()]));
+                if ctor_end >= 0 {
+                    let member_re = re!(r"^\s*\.\s*([A-Za-z0-9_$]+)\s*(?:<[^>]+>)?\s*\(");
+                    let tail = js_slice(init, ctor_end as usize);
+                    if let Some(mm) = member_re.captures(tail) {
+                        let m_end = parens_end(
+                            init,
+                            ctor_end as usize
+                                + utf16_len(&tail[..mm.get(0).unwrap().end()]),
+                        );
+                        if ends_initializer(init, m_end) {
+                            owner_name = cm.get(1).map(|g| g.as_str().to_string());
+                            callee_name = mm.get(1).map(|g| g.as_str().to_string());
+                        }
+                    }
+                }
+            }
+        }
+        FactoryInit { awaited, callee: callee_name, owner: owner_name }
     }
 }
