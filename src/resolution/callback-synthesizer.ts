@@ -27,7 +27,7 @@ import { SynthSkips, SYNTH_SKIPS_VERSION, skipped, recordSkip } from './synth-sk
 import type { NodeScanFilter, QueryBuilder } from '../db/queries';
 import type { ResolutionContext } from './types';
 import { isGeneratedFile } from '../extraction/generated-detection';
-import { stripCommentsForRegex, withStripMemo } from './strip-comments';
+import { blankStringContents, stripCommentsForRegex, withStripMemo } from './strip-comments';
 import { escapeRegExp } from '../utils';
 import { cFnPointerDispatchEdges } from './c-fnptr-synthesizer';
 import { goFuncFieldEdges } from './go-func-field-synthesizer';
@@ -4873,8 +4873,10 @@ async function vuexDispatchEdges(ctx: ResolutionContext, onYield: MaybeYield): P
   const collectionAround = (n: Node): string | undefined => {
     let read = spanCache.get(n.filePath);
     if (!read) {
-      const code = stripCommentsForRegex(ctx.readFile(n.filePath) ?? '', /\.(?:jsx?|mjs|cjs)$/.test(n.filePath) ? 'javascript' : 'typescript')
-        .replace(/'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"/g, (text) => ' '.repeat(text.length));
+      const regexes: number[] = [];
+      let code = blankStringContents(stripCommentsForRegex(ctx.readFile(n.filePath) ?? '', /\.(?:jsx?|mjs|cjs)$/.test(n.filePath) ? 'javascript' : 'typescript'), regexes);
+      // A brace in a string, a template or a regex closes no object.
+      for (let r = 0; r < regexes.length; r += 2) code = code.slice(0, regexes[r]! + 1) + ' '.repeat(regexes[r + 1]! - regexes[r]! - 1) + code.slice(regexes[r + 1]!);
       const spans: Array<{ name: string; start: number; end: number }> = [];
       for (const m of code.matchAll(VUEX_COLLECTION_OBJECT)) {
         const start = m.index + m[0].length - 1;
