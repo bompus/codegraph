@@ -289,6 +289,16 @@ class Tracker {
 @end
 `;
 
+/** The same class name declared in two headers; Greeter.mm includes one of them. */
+const NAMESAKES: Record<string, string> = {
+  'a/Tracker.h': '#pragma once\nnamespace app {\nclass Tracker {\n public:\n  int bump(int by);\n};\n}\n',
+  'a/Tracker.cpp': '#include "Tracker.h"\nnamespace app {\nint Tracker::bump(int by) { return by; }\n}\n',
+  'z/Tracker.h': '#pragma once\nnamespace app {\nclass Tracker {\n public:\n  int bump(int by);\n};\n}\n',
+  'z/Tracker.cpp': '#include "Tracker.h"\nnamespace app {\nint Tracker::bump(int by) { return by; }\n}\n',
+  'z/Greeter.mm': '#import <Foundation/Foundation.h>\n#include "Tracker.h"\n@interface Greeter : NSObject\n@end\n@implementation Greeter\n- (int)one:(app::Tracker *)tracker { return tracker->bump(1); }\n@end\n',
+  'z/Plain.cpp': '#include "Tracker.h"\nint plain(app::Tracker *tracker) { return tracker->bump(1); }\n',
+};
+
 /** Namespaces opened or closed in the branches of an `#if`, and plain C after them. */
 const BRANCHES = `#import <Foundation/Foundation.h>
 #if NEW
@@ -339,6 +349,7 @@ describe('C++ in an Objective-C++ file', () => {
     await project('blocks', BLOCKS);
     await project('receivers', { 'Greeter.mm': RECEIVERS });
     await project('overloads', OVERLOADS);
+    await project('namesakes', NAMESAKES);
     await project('overloads.here', { 'Greeter.mm': OVERLOADS_HERE });
     await project('branches', { 'Branches.mm': BRANCHES });
     await project('conditional', { 'Conditional.mm': CONDITIONAL });
@@ -541,6 +552,16 @@ describe('C++ in an Objective-C++ file', () => {
     };
     expect(called('overloads')).toEqual({ 'one:': ['Tracker.cpp:4'], 'none:': ['Tracker.cpp:3'] });
     expect(called('overloads.here')).toEqual({ 'one:': ['Greeter.mm:6'], 'none:': ['Greeter.mm:5'] });
+  });
+
+  it('takes the class its file includes, as the same call in a .cpp file does', () => {
+    const cg = graphs.get('namesakes')!;
+    const target = (file: string, name: string) => {
+      const from = cg.getNodesInFile(file).find((n) => n.name === name)!;
+      return cg.getOutgoingEdges(from.id).filter((e) => e.kind === 'calls').map((e) => cg.getNode(e.target)!.filePath);
+    };
+    expect(target('z/Plain.cpp', 'plain')).toEqual(['z/Tracker.cpp']);
+    expect(target('z/Greeter.mm', 'one:')).toEqual(['z/Tracker.cpp']);
   });
 
   describe('conditional compilation', () => {

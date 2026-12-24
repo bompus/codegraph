@@ -804,6 +804,9 @@ if site.language == "dart" && site.reference_kind == "calls" {
             })
             .cloned()
             .collect();
+        // Objective-C code in a `.mm` file calls them as C++ code does.
+        let as_cpp = as_cpp_site(site, &members);
+        let site = as_cpp.as_ref().unwrap_or(site);
         // Of a member template's explicit specializations, the one the call's template arguments
         // name (cpp_specialization_pool).
         let members = self.cpp_specialization_pool(members, site);
@@ -814,9 +817,6 @@ if site.language == "dart" && site.reference_kind == "calls" {
         } else {
             members
         };
-        // Objective-C code in a `.mm` file calls them as C++ code does.
-        let as_cpp = as_cpp_site(site, &members);
-        let site = as_cpp.as_ref().unwrap_or(site);
         if members.len() > 1 && site.language == "cpp" && site.reference_kind == "calls" && !site.reference_name.contains("().") {
             // A C++ call on a typed receiver takes the overload its arguments fit, not the first
             // one declared (a chained call `inner(…).name(…)` keeps the first: the arguments at
@@ -1406,6 +1406,9 @@ Ok(self.dart_member_of(type_name, method, r, false)?
             }
             return Ok(None);
         }
+        // Objective-C code in a `.mm` file calls them as C++ code does.
+        let as_cpp = as_cpp_site(r, &matches);
+        let r = as_cpp.as_ref().unwrap_or(r);
         // Of a member template's explicit specializations, the one the call's template arguments
         // name; none of them when it names another (cpp_specialization_pool).
         let matches = self.cpp_specialization_pool(matches, r);
@@ -1425,8 +1428,6 @@ Ok(self.dart_member_of(type_name, method, r, false)?
         // A C++ call on a typed receiver takes the overload its arguments fit, not the first one
         // declared (a chained call `inner(…).name(…)` keeps the first: the arguments at its
         // position are the inner call's).
-        let as_cpp = as_cpp_site(r, &matches);
-        let r = as_cpp.as_ref().unwrap_or(r);
         if r.language == "cpp" && r.reference_kind == "calls" && matches.len() > 1 && !r.reference_name.contains("().") {
             let ordered = prefer_call_site_file(matches, &r.file_path);
             let node = self.cpp_overload_for(ordered, method, r)?;
