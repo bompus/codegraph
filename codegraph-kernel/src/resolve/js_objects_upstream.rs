@@ -470,6 +470,36 @@ impl KernelResolver {
     }
 }
 
+/// `this.cast(x)` (or `super.cast(x)`, or fields deep from `this`) is recorded
+/// by the bare name `cast` and reads a property of the object.
+impl KernelResolver {
+    /// Whether `target` is a lexical binding, which a call written on `this`
+    /// never names: a `const`/`let`/`var`, a `require` binding among them, or a
+    /// declared function. One the calling file hands to a property of its name
+    /// is that property (fastify's `fastify.ready = ready`, then `this.ready()`).
+    pub(super) fn is_lexical_binding_of_this_call(&mut self, target: &KNode, r: &ResolveRefIn) -> Res<bool> {
+        if r.reference_kind != "calls" || !is_js_family(&r.language) || !matches!(target.kind.as_str(), "function" | "constant" | "variable") {
+            return Ok(false);
+        }
+        if self.member_call_receiver(r).is_none() { return Ok(false); }
+        let Some(lines) = self.read_file(&r.file_path) else { return Ok(false) };
+        let written = lines.get((r.line - 1).max(0) as usize).map(|l| names::js_slice(l, r.column.max(0) as usize)).unwrap_or("");
+        if !re!(r"^(?:this|super)(?-u:\b)").is_match(written) { return Ok(false); }
+        if target.kind != "function" { return Ok(true); }
+        let name = regex::escape(&target.name);
+        if Self::cached_regex(&format!(r"\.\s*{name}\s*=\s*{name}(?:[^\w$]|$)"))?.is_match(lines.text()) { return Ok(false); }
+        // Where it starts: `function m (…)`, or the value of `const m = (…) =>`;
+        // not a function assigned to a property or written as a member.
+        let Some(source) = self.read_file(&target.file_path) else { return Ok(false) };
+        let Some(line) = source.get((target.start_line - 1).max(0) as usize) else { return Ok(false) };
+        let column = target.start_column.max(0) as usize;
+        let head = names::js_slice(names::js_prefix(line, column), column.saturating_sub(200));
+        let declared = re!(r"^\s*(?:export\s+(?:default\s+)?)?(?:declare\s+)?(?:async\s+)?$").is_match(head)
+            && re!(r"^(?:export\s+(?:default\s+)?)?(?:declare\s+)?(?:async\s+)?function(?-u:\b)").is_match(names::js_slice(line, column));
+        Ok(declared || re!(r"(?:^|[^\w$.])(?:const|let|var)\s+[\w$]+\s*(?::[^=]*)?=\s*(?:async\s*)?$").is_match(head))
+    }
+}
+
 /// matchJsSuperCall (js-super-calls.ts): a TS/JS call written `super.name(…)`
 /// runs the method of the class's parent, or the nearest ancestor of that
 /// one that has the method, static matching the caller's kind (#2497).
