@@ -153,6 +153,12 @@ pub struct KernelGoModule {
 }
 
 #[cfg_attr(feature = "addon", napi(object))]
+pub struct KernelPhpWebRoot {
+    pub folder: String,
+    pub root: String,
+}
+
+#[cfg_attr(feature = "addon", napi(object))]
 pub struct KernelResolverConfig {
     pub db_path: String,
     pub project_root: String,
@@ -164,6 +170,9 @@ pub struct KernelResolverConfig {
     /// The folder PHP's `$_SERVER['DOCUMENT_ROOT']` names, project-relative
     /// ('' for the root): the project's `codegraph.json` `webRoot`.
     pub php_web_root: Option<String>,
+    /// Without one: the root the project's includes agree on, for each folder
+    /// that holds such an include (php-web-root.ts).
+    pub php_web_roots: Option<Vec<KernelPhpWebRoot>>,
     /// Already-resolved compile_commands include dirs (may be empty →
     /// the kernel applies the same hardcoded fallback as the TS path).
     pub cpp_include_dirs: Option<Vec<String>>,
@@ -766,6 +775,7 @@ pub struct KernelResolver {
     workspaces: Option<WorkspaceK>,
     go_modules: Vec<KernelGoModule>,
     php_web_root: Option<String>,
+    php_web_roots: HashMap<String, String>,
     cpp_include_dirs: Vec<String>,
     node_builtins: HashSet<String>,
     frameworks_active: bool,
@@ -1201,6 +1211,7 @@ impl KernelResolver {
             workspaces,
             go_modules: config.go_modules.unwrap_or_default(),
             php_web_root: config.php_web_root,
+            php_web_roots: config.php_web_roots.unwrap_or_default().into_iter().map(|w| (w.folder, w.root)).collect(),
             cpp_include_dirs,
             node_builtins: config.node_builtin_specifiers.into_iter().collect(),
             frameworks_active: config.frameworks_active,
