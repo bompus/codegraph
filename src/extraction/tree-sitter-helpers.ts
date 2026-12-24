@@ -14,6 +14,12 @@ import { NodeKind } from '../types';
  *
  * Uses a 32-character (128-bit) hash to avoid collisions when indexing
  * large codebases with many files containing similar symbols.
+ *
+ * The id begins with the node's kind, and a walk skips edges by that
+ * (QueryBuilder.getOutgoingEdgesToKinds). An id made elsewhere
+ * (`expo-module:…`) must not begin with a kind's name unless the node is of
+ * that kind; `__tests__/node-id-kind.test.ts` holds both. The one exception, a
+ * CFML component's methods (`function:…`), is known to that query.
  */
 export function generateNodeId(
   filePath: string,
