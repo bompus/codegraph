@@ -9,12 +9,14 @@
  * their names, since renaming them would break every other agent (#284); what
  * we say to an OpenCode client names them its way instead.
  *
- * Covered here: the session, which answers the direct server and every client
- * of the shared daemon. `tools/list` changes for OpenCode
+ * Both ways a client is answered are covered: the session (the direct server
+ * and every client of the shared daemon) and the proxy's local handshake, which
+ * must say the same thing to the same client. `tools/list` changes for OpenCode
  * alone, without touching the tool handler a daemon shares between clients, and
  * every other client keeps today's bytes.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { spawn } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -47,7 +49,7 @@ const savedEnv: Record<string, string | undefined> = {};
 
 beforeAll(async () => {
   // The update notice is appended to the instructions when one is cached: keep
-  // it out.
+  // it out so the session here and the spawned proxy compare like for like.
   for (const key of ['CODEGRAPH_NO_UPDATE_CHECK', 'CODEGRAPH_MCP_TOOLS', 'CODEGRAPH_EXPLORE_MODE']) savedEnv[key] = process.env[key];
   delete process.env.CODEGRAPH_EXPLORE_MODE; // the suite's own `source` default has other instructions
   process.env.CODEGRAPH_NO_UPDATE_CHECK = '1';
@@ -188,6 +190,78 @@ describe('tools/list names our tools the way OpenCode lists them, for OpenCode a
       else process.env.CODEGRAPH_MCP_TOOLS = savedEnv.CODEGRAPH_MCP_TOOLS;
     }
   });
+});
+
+describe('the proxy\'s local handshake says what the session says (#1267)', () => {
+  /** The real proxy, with no daemon: it answers initialize and tools/list itself. */
+  async function proxyHandshake(clientInfo: object): Promise<{ init: any; list: any }> {
+    const proxyModule = path.resolve(__dirname, '../dist/mcp/proxy.js');
+    const script = `
+      const { runLocalHandshakeProxy } = require(${JSON.stringify(proxyModule)});
+      runLocalHandshakeProxy({
+        root: process.cwd(),
+        getDaemonSocket: async () => null,
+        makeEngine: () => { throw new Error('no tool call is made'); },
+      });
+    `;
+    const child = spawn(process.execPath, ['-e', script], {
+      cwd: indexedDir,
+      env: {
+        ...process.env,
+        CODEGRAPH_TELEMETRY: '0', DO_NOT_TRACK: '1', CODEGRAPH_NO_UPDATE_CHECK: '1', CODEGRAPH_NO_PROMPT_HOOK: '1',
+        CODEGRAPH_NO_WATCHDOG: '1', CODEGRAPH_PPID_POLL_MS: '0',
+        CODEGRAPH_STARTUP_HANDSHAKE_TIMEOUT_MS: '0', CODEGRAPH_DAEMON_RETRY_MS: '60000',
+        CODEGRAPH_MCP_TOOLS: ALL_TOOLS,
+      },
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    let out = '';
+    let err = '';
+    child.stdout!.on('data', (d) => { out += d; });
+    child.stderr!.on('data', (d) => { err += d; });
+    const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()));
+    const send = (msg: object) => child.stdin!.write(JSON.stringify({ jsonrpc: '2.0', ...msg }) + '\n');
+    const reply = (id: number) =>
+      out.split('\n').filter((l) => l.startsWith('{')).map((l) => JSON.parse(l)).find((m) => m.id === id);
+    const until = async (check: () => boolean) => {
+      const deadline = Date.now() + 15_000;
+      while (!check()) {
+        if (Date.now() > deadline) throw new Error(`no reply: ${out}\n${err}`);
+        await new Promise((r) => setTimeout(r, 25));
+      }
+    };
+    try {
+      send({ id: 1, method: 'initialize', params: initializeParams(clientInfo, indexedDir) });
+      send({ id: 2, method: 'tools/list', params: {} });
+      await until(() => !!reply(1) && !!reply(2));
+      return { init: reply(1).result, list: reply(2).result };
+    } finally {
+      child.stdin!.end();
+      child.kill('SIGKILL');
+      await exited;
+    }
+  }
+
+  it('gives an OpenCode client, and any other, the same initialize and tools/list answers as the session', async () => {
+    process.env.CODEGRAPH_MCP_TOOLS = ALL_TOOLS;
+    try {
+      for (const client of [OPENCODE, OTHER_CLIENTS[0]]) {
+        const proxy = await proxyHandshake(client);
+        const request = connect(fakeEngine());
+        expect(proxy.init, client.name).toEqual(await request('initialize', initializeParams(client, indexedDir)));
+        expect(proxy.list, client.name).toEqual(await request('tools/list'));
+        if (client !== OPENCODE) continue;
+        // And what the proxy says to OpenCode is OpenCode's.
+        expect(proxy.init.instructions.match(BARE_TOOL_NAME)).toBeNull();
+        expect(proxy.init.instructions).toContain('`codegraph_codegraph_explore`');
+        const described = proxy.list.tools.map(({ name: _name, ...rest }: ToolDefinition) => rest);
+        expect(JSON.stringify(described).match(BARE_TOOL_NAME)).toBeNull();
+      }
+    } finally {
+      if (savedEnv.CODEGRAPH_MCP_TOOLS === undefined) delete process.env.CODEGRAPH_MCP_TOOLS;
+      else process.env.CODEGRAPH_MCP_TOOLS = savedEnv.CODEGRAPH_MCP_TOOLS;
+    }
+  }, 60_000);
 });
 
 describe('the rewrite touches whole tool names only (#1267)', () => {

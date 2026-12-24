@@ -847,6 +847,10 @@ impl<'t> Walker<'t> {
                                 // or through an import `pkg.New().Method()`,
                                 // re-encodes; instance chains keep the bare name.
                                 let inner_fn = r.child_by_field_name("function");
+                                let builtin = inner_fn
+                                    .filter(|f| f.kind() == "identifier")
+                                    .map(|f| self.text(f))
+                                    .filter(|t| matches!(*t, "new" | "make" | "append"));
                                 let reencode = inner_fn.is_some_and(|f| match f.kind() {
                                     "identifier" => true,
                                     "selector_expression" => f
@@ -857,7 +861,25 @@ impl<'t> Walker<'t> {
                                         }),
                                     _ => false,
                                 });
-                                if reencode {
+                                if let Some(builtin) = builtin {
+                                    // A builtin is no package's factory: `new` and
+                                    // `make` keep the named type they write
+                                    // (`new(Route).Host`); any other keeps the bare
+                                    // name, whose receiver the resolver reads at
+                                    // the call.
+                                    let written: Option<String> = r
+                                        .child_by_field_name("arguments")
+                                        .and_then(|a| a.named_child(0))
+                                        .filter(|t| {
+                                            builtin != "append"
+                                                && matches!(t.kind(), "type_identifier" | "qualified_type" | "generic_type")
+                                        })
+                                        .map(|t| self.text(t).chars().filter(|c| !c.is_whitespace()).collect());
+                                    callee_name = match written {
+                                        Some(t) => format!("{builtin}({t}).{method_name}"),
+                                        None => method_name.to_string(),
+                                    };
+                                } else if reencode {
                                     let inner: String = self
                                         .text(inner_fn.unwrap())
                                         .replace("->", ".")
