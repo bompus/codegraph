@@ -5,10 +5,16 @@
  *
  * #868 skipped one where git lists the files: a nested `.git` is classified,
  * and a worktree's is a FILE pointing into some repo's `.git/worktrees/`.
- * The filesystem walk never asked (#3495). It lists the files when git does
- * not answer for the root: a plain folder holding several repos, where the
- * usual `git worktree add ../<repo>-<topic>` puts the worktree right beside
- * its repo.
+ * Two readers never asked (#3495):
+ *
+ *  - the filesystem walk, which lists the files when git does not answer for
+ *    the root: a plain folder holding several repos, where the usual
+ *    `git worktree add ../<repo>-<topic>` puts the worktree right beside its
+ *    repo;
+ *  - the scope matcher of a scoped sync and of the watcher, which judge one
+ *    path at a time and knew a worktree only by a `.gitignore` rule. That one
+ *    let an edit inside a worktree into the index of a git repo as well, until
+ *    the next full sync took it out again.
  *
  * What stays indexed: an ordinary nested repo, a submodule checkout, and the
  * root itself when CodeGraph runs inside a worktree.
@@ -20,6 +26,7 @@ import * as path from 'path';
 import { execFileSync } from 'child_process';
 import CodeGraph from '../src/index';
 import { scanDirectory, buildScopeIgnore } from '../src/extraction';
+import { FileWatcher, __emitWatchEventForTests } from '../src/sync/watcher';
 import { clearProjectConfigCache } from '../src/project-config';
 
 function git(cwd: string, ...args: string[]): void {
@@ -45,6 +52,7 @@ function makeRepo(dir: string, source = 'export function onlyOnce() { return 1; 
 describe('linked git worktrees below the indexed folder (#3495)', () => {
   const temps: string[] = [];
   const graphs: CodeGraph[] = [];
+  const watchers: FileWatcher[] = [];
   /** The indexed folder: a plain one, holding a repo `app` and a worktree `app-feature` of it. */
   let ws: string;
 
@@ -63,6 +71,19 @@ describe('linked git worktrees below the indexed folder (#3495)', () => {
 
   const indexed = (cg: CodeGraph): string[] => cg.getFiles().map((f) => f.path).sort();
 
+  const watch = async (root: string): Promise<FileWatcher> => {
+    const watcher = new FileWatcher(root, async () => ({ filesChanged: 0, durationMs: 0 }), {
+      inertForTests: true,
+      debounceMs: 10_000,
+    });
+    watchers.push(watcher);
+    watcher.start();
+    await watcher.waitUntilReady();
+    return watcher;
+  };
+
+  const pending = (watcher: FileWatcher): string[] => watcher.getPendingFiles().map((p) => p.path).sort();
+
   beforeEach(() => {
     clearProjectConfigCache();
     ws = temp('ws');
@@ -71,6 +92,7 @@ describe('linked git worktrees below the indexed folder (#3495)', () => {
   });
 
   afterEach(() => {
+    for (const watcher of watchers.splice(0)) watcher.stop();
     for (const cg of graphs.splice(0)) cg.close();
     for (const dir of temps.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
     clearProjectConfigCache();
@@ -157,11 +179,99 @@ describe('linked git worktrees below the indexed folder (#3495)', () => {
       expect(cg.getNodesByKind('function').filter((n) => n.name === 'onlyOnce')).toHaveLength(1);
     });
 
+    it('does not index an edit inside a worktree, scoped to that file', async () => {
+      const cg = await open(ws);
+      fs.writeFileSync(path.join(ws, 'app-feature/a.ts'), 'export function onlyOnce() { return 2; }\nexport function added() {}\n');
+      write(path.join(ws, 'app-feature/src/deep/new.ts'), 'export function deep() {}\n');
+      await cg.sync({ paths: ['app-feature/a.ts', 'app-feature/src/deep/new.ts'] });
+      expect(indexed(cg)).toEqual(['app/a.ts']);
+      // The repo beside it is synced as before.
+      fs.writeFileSync(path.join(ws, 'app/a.ts'), 'export function onlyOnce() { return 3; }\nexport function inRepo() {}\n');
+      await cg.sync({ paths: ['app/a.ts'] });
+      expect(cg.getNodesByKind('function').map((n) => n.name).sort()).toEqual(['inRepo', 'onlyOnce']);
+    });
+
+    it('takes a worktree file out when a scoped sync names it', async () => {
+      fs.renameSync(path.join(ws, 'app-feature/.git'), path.join(ws, 'app-feature.git'));
+      const cg = await open(ws);
+      fs.renameSync(path.join(ws, 'app-feature.git'), path.join(ws, 'app-feature/.git'));
+      await cg.sync({ paths: ['app-feature/a.ts'] });
+      expect(indexed(cg)).toEqual(['app/a.ts']);
+    });
+
+    it('does not index an edit inside a worktree nested in the indexed repo', async () => {
+      // git lists the files here, and never those of the worktree. The scoped
+      // sync took the path it was handed all the same.
+      const repo = temp('repo');
+      makeRepo(repo);
+      git(repo, 'worktree', 'add', '-q', 'trees/feature', '-b', 'feature');
+      const cg = await open(repo);
+      expect(indexed(cg)).toEqual(['a.ts']);
+      fs.writeFileSync(path.join(repo, 'trees/feature/a.ts'), 'export function onlyOnce() { return 2; }\n');
+      await cg.sync({ paths: ['trees/feature/a.ts'] });
+      expect(indexed(cg)).toEqual(['a.ts']);
+    });
+
+    it('sees a worktree that took the place of a folder it has just synced', async () => {
+      const cg = await open(ws);
+      write(path.join(ws, 'swap/s.ts'), 'export function swapped() {}\n');
+      await cg.sync({ paths: ['swap/s.ts'] });
+      expect(indexed(cg)).toEqual(['app/a.ts', 'swap/s.ts']);
+      fs.rmSync(path.join(ws, 'swap'), { recursive: true, force: true });
+      git(path.join(ws, 'app'), 'worktree', 'add', '-q', '../swap', '-b', 'swap');
+      await cg.sync({ paths: ['swap/s.ts', 'swap/a.ts'] });
+      expect(indexed(cg)).toEqual(['app/a.ts']);
+    });
+
     it('does not report worktree files as new', async () => {
       const cg = await open(ws);
       write(path.join(ws, 'app-feature/b.ts'), 'export function b() {}\n');
       write(path.join(ws, 'app/b.ts'), 'export function b() {}\n');
       expect(cg.getChangedFiles()).toEqual({ added: ['app/b.ts'], modified: [], removed: [] });
+    });
+  });
+
+  describe('the watcher', () => {
+    it('drops an edit inside a worktree made after it started', async () => {
+      const watcher = await watch(ws);
+      git(path.join(ws, 'app'), 'worktree', 'add', '-q', '../app-later', '-b', 'later');
+      write(path.join(ws, 'app-later/src/x.ts'), 'export const x = 1;\n');
+      __emitWatchEventForTests(ws, 'app-later/a.ts');
+      __emitWatchEventForTests(ws, 'app-later/src/x.ts');
+      __emitWatchEventForTests(ws, 'app-feature/a.ts');
+      expect(pending(watcher)).toEqual([]);
+      __emitWatchEventForTests(ws, 'app/a.ts');
+      expect(pending(watcher)).toEqual(['app/a.ts']);
+    });
+
+    it('drops one inside a worktree nested in the indexed repo', async () => {
+      const repo = temp('repo');
+      makeRepo(repo);
+      const watcher = await watch(repo);
+      git(repo, 'worktree', 'add', '-q', 'trees/feature', '-b', 'feature');
+      __emitWatchEventForTests(repo, 'trees/feature/a.ts');
+      expect(pending(watcher)).toEqual([]);
+      __emitWatchEventForTests(repo, 'a.ts');
+      expect(pending(watcher)).toEqual(['a.ts']);
+    });
+
+    it('takes edits again once the folder is a worktree no longer', async () => {
+      const watcher = await watch(ws);
+      __emitWatchEventForTests(ws, 'app-feature/a.ts');
+      expect(pending(watcher)).toEqual([]);
+      // `git worktree remove`, then a plain folder under the same name.
+      git(path.join(ws, 'app'), 'worktree', 'remove', '--force', '../app-feature');
+      write(path.join(ws, 'app-feature/a.ts'), 'export function plain() {}\n');
+      __emitWatchEventForTests(ws, 'app-feature/a.ts');
+      expect(pending(watcher)).toEqual(['app-feature/a.ts']);
+    });
+
+    it('prunes the worktree folder itself, which is what the per-directory watch tree asks', () => {
+      const scope = buildScopeIgnore(ws);
+      expect(scope.ignores('app-feature/')).toBe(true);
+      expect(scope.ignores('app-feature/src/deep/')).toBe(true);
+      expect(scope.ignores('app/')).toBe(false);
+      expect(scope.ignores('app/src/')).toBe(false);
     });
   });
 });
