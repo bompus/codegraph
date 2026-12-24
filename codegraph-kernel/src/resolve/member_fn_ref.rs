@@ -91,22 +91,45 @@ impl KernelResolver {
                 }
             };
 
-            // No name-only fallback for Go: struct fields aren't nodes, so a
-            // field read (`c.Errors`) would match any same-named method.
+            // No name-only fallback to a Go method: struct fields aren't
+            // nodes, so a field read (`c.Errors`) would match any of the name.
             return match typed {
                 Some(hit) => self.unique_member(hit.map(|c| c.node).into_iter().collect(), r, 0.9),
-                None => Ok(None),
+                None => self.module_function(receiver, member, r),
             };
         }
         if let Some(hit) = self.python_typed_member(receiver, member, r)? {
             return Ok(hit);
         }
         // Unknown receivers: unique-or-drop across ALL files, test doubles
-        // and abstract-looking bodies included. Only a method can sit behind
-        // a receiver; instance attributes aren't nodes, so a unique function
-        // of the member's name is no evidence.
+        // and abstract-looking bodies included. Instance attributes aren't
+        // nodes, so a unique name alone is no evidence: the receiver must be
+        // named after the method's owner, or be the function's module.
         let named: Vec<Arc<KNode>> = self.nodes_by_name(member)?.iter().cloned().collect();
-        Ok(self.unique_member(named, r, 0.8)?.filter(|c| c.node.kind == "method" && super::method_call::shares_receiver_word(super::call_shape::receiver_link(receiver), &c.node)))
+        let method = self.unique_member(named, r, 0.8)?.filter(|c| c.node.kind == "method" && super::method_call::shares_receiver_word(super::call_shape::receiver_link(receiver), &c.node));
+        if method.is_some() { return Ok(method); }
+        self.module_function(receiver, member, r)
+    }
+
+    /// The project's one symbol named `member`, when it is a function of the
+    /// module the receiver's last link names, the only thing a module-level
+    /// function is a member of: in Python the file (`termui.prompt` for
+    /// `termui.py`) or a package's folder for its `__init__.py`; in Go the
+    /// package, by its `package` clause or else its directory.
+    fn module_function(&mut self, receiver: &str, member: &str, r: &ResolveRefIn) -> Res<Option<KCand>> {
+        let named: Vec<Arc<KNode>> = self.nodes_by_name(member)?.iter().cloned().collect();
+        let Some(only) = self.unique_member(named, r, 0.8)?.filter(|c| c.node.kind == "function" && !c.node.qualified_name.contains("::")) else {
+            return Ok(None);
+        };
+        let file = &only.node.file_path;
+        let folder = pos_dirname(file).rsplit('/').next().unwrap_or("").to_string();
+        let stem = pos_basename(file).rsplit_once('.').map_or("", |(stem, _)| stem);
+        let module = match only.node.language.as_str() {
+            "go" => self.go_package_clause(file).unwrap_or(folder),
+            _ if stem == "__init__" => folder,
+            _ => stem.to_string(),
+        };
+        Ok((receiver.rsplit('.').next() == Some(module.as_str())).then_some(only))
     }
 
     /// Is `name` bound at `r` by something other than its import (a
