@@ -589,6 +589,7 @@ pub fn rust_macro_refs(content: String, parse_budget_ms: Option<u32>) -> Result<
     let cols = textutil::Cols::new(&content);
     Ok(refs
         .into_iter()
+        .filter(|r| r.kind != buffers::FUNCTION_REF_CODE)
         .map(|r| {
             let (macro_line, macro_column) = cols.position(&content, r.macro_start);
             let (line, column) = cols.position(&content, r.start);

@@ -990,6 +990,7 @@ pub struct KernelResolver {
     /// overload instead of recursing (#2999).
     cpp_argument_choices_in_flight: HashSet<String>,
     rust_scope_memo: HashMap<String, Rc<rust_scope::RustScopeFacts>>,
+    rust_macro_code_memo: HashMap<String, Option<Rc<(tree_sitter::Tree, rust_scope::RustScopeFacts)>>>,
     /// factory_initializer memo: (file, binding line, root, binding node).
     factory_init_memo: HashMap<(String, i64, String, Option<String>), Rc<method_call::FactoryInit>>,
     /// C/C++ directive summaries and per-root macro timelines (#1838).
@@ -1279,6 +1280,7 @@ impl KernelResolver {
             rust_ambiguous_module: false,
             cpp_argument_choices_in_flight: HashSet::new(),
             rust_scope_memo: HashMap::new(),
+            rust_macro_code_memo: HashMap::new(),
             factory_init_memo: HashMap::new(),
             cpp_macros: cpp::MacroCache::default(),
             cpp_namespaces: cpp_namespace::NamespaceCache::default(),

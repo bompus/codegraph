@@ -45,6 +45,7 @@
 //!
 //! Files with parse errors are walked like any other (tree-sitter's recovery is canonical; buffers::parse_collapse_warning reports a collapsed parse).
 
+mod declared_macros;
 pub mod macro_calls;
 mod uses;
 mod refs;
@@ -96,6 +97,8 @@ pub struct Walker<'t> {
     defined_fn_names: HashSet<String>,
     imported_names: HashSet<String>,
     fn_ref_cands: Vec<Cand>,
+    /// Those read in a macro's arguments: they queue behind the tree's own.
+    macro_fn_ref_cands: Vec<Cand>,
     fs_values: HashMap<String, u32>,
     fs_value_counts: HashMap<String, u32>,
     value_scopes: Vec<ValueScope<'t>>,
@@ -125,6 +128,7 @@ impl<'t> Walker<'t> {
             defined_fn_names: HashSet::new(),
             imported_names: HashSet::new(),
             fn_ref_cands: Vec::new(),
+            macro_fn_ref_cands: Vec::new(),
             fs_values: HashMap::new(),
             fs_value_counts: HashMap::new(),
             value_scopes: Vec::new(),
@@ -149,6 +153,8 @@ pub fn extract(file_path: &str, source: &str) -> Result<EmitOut, String> {
     w.stack.push(Scope { row: 0, kind: "file", name: base_name.to_string() });
 
     w.visit_node(tree.root_node());
+    let macro_values = std::mem::take(&mut w.macro_fn_ref_cands);
+    w.fn_ref_cands.extend(macro_values);
     w.flush_fn_ref_candidates();
     w.flush_value_refs(tree.root_node());
     w.stack.pop();
@@ -786,6 +792,11 @@ impl<'t> Walker<'t> {
     fn extract_macro_arg_refs(&mut self, node: Node<'t>) {
         let from = self.top_row();
         for r in self.macro_refs.remove(&node.start_byte()).unwrap_or_default() {
+            if r.kind == crate::buffers::FUNCTION_REF_CODE {
+                let at = node.descendant_for_byte_range(r.start, r.start);
+                self.macro_fn_ref_cands.extend(at.and_then(|at| Cand::at(from, r.name, at)));
+                continue;
+            }
             let (line, column) = self.cols.position(self.src, r.start);
             self.push_ref(from, &r.name, r.kind, line, column);
         }

@@ -13,6 +13,14 @@ impl<'t> Walker<'t> {
     /// nothing. A capitalized last segment is a variant or a constant, and a
     /// generic path (`Vec::<u8>::new`) is left alone. QUIRK: const_item is NOT in the dispatch.
     pub(super) fn maybe_capture_fn_refs(&mut self, node: Node<'t>) {
+        let from = self.top_row();
+        for (name, at) in self.fn_ref_values(node) {
+            self.fn_ref_cands.extend(Cand::at(from, name, at));
+        }
+    }
+
+    /// The names and paths `node` hands on as values, and where each is.
+    pub(super) fn fn_ref_values<'n>(&self, node: Node<'n>) -> Vec<(String, Node<'n>)> {
         enum Mode {
             Args,
             Rhs,
@@ -26,9 +34,8 @@ impl<'t> Walker<'t> {
             "field_initializer" => Mode::Value,
             "array_expression" => Mode::List,
             "static_item" | "let_declaration" => Mode::Varinit,
-            _ => return,
+            _ => return Vec::new(),
         };
-        let from = self.top_row();
 
         let mut values: Vec<Node> = Vec::new();
         match mode {
@@ -77,7 +84,7 @@ impl<'t> Walker<'t> {
                         nn.kind(),
                         "object_pattern" | "array_pattern" | "tuple_pattern" | "struct_pattern"
                     ) {
-                        return;
+                        return Vec::new();
                     }
                 }
                 if let Some(v) = node.child_by_field_name("value") {
@@ -86,11 +93,11 @@ impl<'t> Walker<'t> {
             }
         }
 
+        let mut out = Vec::new();
         for v in values {
             // normalizeValue: idTypes = {identifier} only, no layers/unwrap.
             if v.kind() == "identifier" {
-                let name = self.text(v).to_string();
-                self.fn_ref_cands.extend(Cand::at(from, name, v));
+                out.push((self.text(v).to_string(), v));
             } else if v.kind() == "scoped_identifier" {
                 let Some(member) = v.child_by_field_name("name") else { continue };
                 let path: String = self.text(v).split_whitespace().collect();
@@ -98,10 +105,11 @@ impl<'t> Walker<'t> {
                     && path.starts_with(|c: char| c == '_' || c.is_ascii_alphabetic())
                     && path.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b':' | b'#'))
                 {
-                    self.fn_ref_cands.extend(Cand::at(from, path, member));
+                    out.push((path, member));
                 }
             }
         }
+        out
     }
 
     pub(super) fn scan_fn_ref_subtree(&mut self, node: Node<'t>, depth: u32, walked: &[usize]) {

@@ -1961,7 +1961,18 @@ impl KernelResolver {
     }
 
     /// Some(None) stops name guessing once a grammar binding or explicit receiver owns the call.
-    pub(in super::super) fn rust_written_call(
+    /// A call in a macro's arguments keeps the guess when its type says nothing.
+    pub(in super::super) fn rust_written_call(&mut self, r: &ResolveRefIn) -> Res<Option<Option<KCand>>> {
+        let answer = self.rust_typed_call(r)?;
+        if !matches!(answer, Some(None)) {
+            return Ok(answer);
+        }
+        let Some((source, tree)) = self.rust_tree_for(&r.file_path) else { return Ok(answer) };
+        let in_macro = self.rust_macro_code(&r.file_path, rust_at(&tree, source.text(), r.line, r.column)).is_some();
+        Ok(answer.filter(|_| !in_macro))
+    }
+
+    fn rust_typed_call(
         &mut self,
         r: &ResolveRefIn,
     ) -> Res<Option<Option<KCand>>> {
@@ -1985,7 +1996,11 @@ impl KernelResolver {
         if r.reference_name.starts_with("Self::") || r.reference_name.contains("Self::") {
             return Ok(None);
         }
-        let at = rust_at(&tree, text, r.line, r.column);
+        let mut at = rust_at(&tree, text, r.line, r.column);
+        let code = self.rust_macro_code(&r.file_path, at);
+        if let Some(code) = &code {
+            at = rust_at(&code.0, text, r.line, r.column);
+        }
         let (call, mut function) = if let Some(path) = rust_path_value_at(at, text, &r.reference_name) {
             (path, path)
         } else {
