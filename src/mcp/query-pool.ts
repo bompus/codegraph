@@ -156,6 +156,12 @@ interface Job {
   retries: number;
   settled: boolean;
   enqueuedAt: number;
+  /** When a worker took the call; unset while it waits in the queue. */
+  startedAt?: number;
+  /** How long workers that crashed on the call had run it. */
+  crashedMs?: number;
+  /** When the backstop answered the caller "busy" with the call unfinished. */
+  busyAt?: number;
   softTimer?: NodeJS.Timeout;
 }
 
@@ -181,6 +187,10 @@ export interface QueryPoolOptions {
    * `size`; 0 disables pre-warming. Default `CODEGRAPH_QUERY_POOL_WARM` or 4.
    */
   warmFloor?: number;
+  /** A call that takes longer than this gets a log line saying where the time went. Default 10s. */
+  slowCallLogMs?: number;
+  /** Where those lines go (tests record them). Defaults to stderr, which the daemon keeps in daemon.log. */
+  log?: (line: string) => void;
 }
 
 /**
@@ -215,20 +225,45 @@ export function isBusyAnswer(result: ToolResult): boolean {
   return busyAnswers.has(result);
 }
 
-/** Success-shaped overload guidance (NEVER isError — see the abandonment rule). */
-function busyGuidance(waitedMs: number): ToolResult {
-  const secs = Math.max(1, Math.round(waitedMs / 1000));
+/**
+ * Success-shaped guidance for a call the backstop answered unfinished (NEVER
+ * isError — see the abandonment rule). It says which of two things happened,
+ * because they call for different fixes (#3286): the call never reached a
+ * worker, which is traffic, or a worker has been on it the whole time, which
+ * is a slow query. The second used to be reported as the first, "waited 45s
+ * in the queue", by a pool with every worker but one idle.
+ */
+function busyGuidance(waitedMs: number, ranMs?: number, crashedMs = 0): ToolResult {
+  const secs = (ms: number): number => Math.max(1, Math.round(ms / 1000));
+  const lead = ranMs === undefined
+    ? `CodeGraph is busy serving other concurrent requests right now (${crashedMs >= 1000
+      ? `a worker ran this call for ${secs(crashedMs)}s and stopped; it is waiting for another`
+      : `this call waited ${secs(waitedMs)}s in the queue`}). ` +
+      `This is NOT an error and the index is fine — wait a few seconds and retry this exact call; it will return normally. `
+    : `CodeGraph is still working on this call: it has run for ${secs(ranMs)}s without finishing` +
+      (waitedMs >= 1000 ? `, after ${secs(waitedMs)}s waiting for a free worker` : '') + `. ` +
+      `This is NOT an error and the index is fine — a query can be this slow while the index is first read from disk ` +
+      `or a large sync is under way, and the same call is usually quick once that is over. ` +
+      `Wait a few seconds and retry this exact call. `;
   const result: ToolResult = {
-    content: [{
-      type: 'text',
-      text:
-        `CodeGraph is busy serving other concurrent requests right now (this call waited ${secs}s in the queue). ` +
-        `This is NOT an error and the index is fine — wait a few seconds and retry this exact call; it will return normally. ` +
-        `If you can't wait, use your built-in tools for just this one step.`,
-    }],
+    content: [{ type: 'text', text: lead + `If you can't wait, use your built-in tools for just this one step.` }],
   };
   busyAnswers.add(result);
   return result;
+}
+
+/** A call slower than this is worth a line in the log. */
+const DEFAULT_SLOW_CALL_LOG_MS = 10_000;
+
+/** Seconds to one decimal, for a log line. */
+function logSecs(ms: number): string {
+  return `${(Math.max(0, ms) / 1000).toFixed(1)}s`;
+}
+
+/** A call's time so far, by whether a worker was on it: one that crashed on it was. */
+function timeSplit(job: Job, now: number): { waited: number; ran: number } {
+  const ran = (job.crashedMs ?? 0) + now - (job.startedAt ?? now);
+  return { waited: now - job.enqueuedAt - ran, ran };
 }
 
 export class QueryPool {
@@ -253,6 +288,8 @@ export class QueryPool {
   private readonly maxSize: number;
   private readonly softTimeoutMs: number;
   private readonly maxRetries: number;
+  private readonly slowCallLogMs: number;
+  private readonly log: (line: string) => void;
   private readonly createWorker: () => PoolWorker;
   /** When each idle worker became idle, for retirement. */
   private idleSince = new Map<PoolWorker, number>();
@@ -278,6 +315,8 @@ export class QueryPool {
       this.retireTimer.unref?.();
     }
     this.startSettleMs = opts.startSettleMs ?? WORKER_START_SETTLE_MS;
+    this.slowCallLogMs = opts.slowCallLogMs ?? DEFAULT_SLOW_CALL_LOG_MS;
+    this.log = opts.log ?? ((line) => { process.stderr.write(`[CodeGraph MCP] ${line}\n`); });
     this.warmFloor = Math.min(opts.warmFloor ?? resolveWarmFloor(), this.maxSize);
     // One eager warm worker, ready for the first call. A pool with no default
     // project waits for its first call instead: most such sessions never query.
@@ -460,6 +499,7 @@ export class QueryPool {
       const job = this.inflight.get(w);
       this.inflight.delete(w);
       this.park(w);
+      if (job) this.noteFinished(job);
       if (job) this.settle(job, m.result ?? busyGuidance(0));
       this.drain();
     }
@@ -482,6 +522,8 @@ export class QueryPool {
     if (job) {
       if (job.retries < this.maxRetries && this.healthy) {
         job.retries++;
+        job.crashedMs = (job.crashedMs ?? 0) + Date.now() - (job.startedAt ?? Date.now());
+        job.startedAt = undefined; // waiting again, for the worker that replaces this one
         this.queue.unshift(job); // head of line — retry promptly
       } else {
         this.settle(job, { isError: true, content: [{ type: 'text', text: 'codegraph worker crashed; please retry the call.' }] });
@@ -512,6 +554,7 @@ export class QueryPool {
       if (!job || job.settled) break;
       const w = this.idle.pop()!;
       this.inflight.set(w, job);
+      job.startedAt = Date.now();
       w.postMessage({ type: 'call', id: job.id, toolName: job.toolName, args: job.args });
     }
   }
@@ -534,12 +577,54 @@ export class QueryPool {
       // busy (we can't cancel synchronous CPU), but the CLIENT gets a prompt,
       // success-shaped "retry" instead of a hard timeout.
       job.softTimer = setTimeout(() => {
-        if (!job.settled) this.settle(job, busyGuidance(Date.now() - job.enqueuedAt));
+        if (!job.settled) this.answerBusy(job);
       }, this.softTimeoutMs);
       job.softTimer.unref?.();
       this.queue.push(job);
       this.drain();
     });
+  }
+
+  /**
+   * The backstop: answer a caller whose call is not done, and say in the log
+   * which it was, a call no worker had reached or one a worker is still on.
+   * The tool's name only, never its arguments: a query can be the user's code.
+   */
+  private answerBusy(job: Job): void {
+    const now = Date.now();
+    job.busyAt = now;
+    const { waited, ran } = timeSplit(job, now);
+    if (job.startedAt === undefined) {
+      this.log(
+        `${job.toolName} was answered "busy" after ${logSecs(waited)} in the queue` +
+        (ran >= 1000 ? `, after a worker had run it for ${logSecs(ran)} and crashed` : '') + `: no worker was free ` +
+        `(${this.inflight.size} of ${this.workers.size} running a call, ${this.queue.filter((queued) => !queued.settled).length} waiting).`,
+      );
+      this.settle(job, busyGuidance(waited, undefined, ran));
+      return;
+    }
+    this.log(
+      `${job.toolName} was answered "busy" after ${logSecs(now - job.enqueuedAt)}: it waited ${logSecs(waited)} ` +
+      `for a worker and has been running for ${logSecs(ran)}. The worker stays on it until it finishes.`,
+    );
+    this.settle(job, busyGuidance(waited, ran));
+  }
+
+  /** A worker has finished `job`: log it when it was slow, or when its caller had stopped waiting. */
+  private noteFinished(job: Job): void {
+    const now = Date.now();
+    const { waited, ran } = timeSplit(job, now);
+    if (job.busyAt !== undefined) {
+      this.log(
+        `${job.toolName} finished after running ${logSecs(ran)}; its caller had been answered "busy" ` +
+        `${logSecs(now - job.busyAt)} earlier.`,
+      );
+    } else if (!job.settled && now - job.enqueuedAt >= this.slowCallLogMs) {
+      this.log(
+        `Slow call: ${job.toolName} took ${logSecs(now - job.enqueuedAt)} ` +
+        `(waited ${logSecs(waited)} for a worker, ran ${logSecs(ran)}).`,
+      );
+    }
   }
 
   /**

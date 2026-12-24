@@ -316,7 +316,41 @@ impl KernelResolver {
     ) -> Res<Option<String>> {
         let base_path = pos_resolve(from_dir, import_path);
         let relative_path = pos_relative(&self.root_abs, &base_path);
-        Ok(self.probe_extensions(&relative_path, language))
+        let hit = self.probe_extensions(&relative_path, language);
+        // A folder's `package.json` `main` comes before its index files and
+        // after a file of its name, as Node and the bundlers load a folder.
+        // Nix, Python and the rest load one their own way. (Without an index
+        // file the hit is the folder itself, which is no indexed file.)
+        let index_file = |file: &str| file.strip_prefix(&relative_path)
+            .is_some_and(|rest| rest.trim_start_matches('/').starts_with("index.") && (rest.starts_with('/') || relative_path.is_empty()));
+        if matches!(language, "javascript" | "typescript" | "tsx" | "jsx") && hit.as_deref().is_none_or(|file| index_file(file) || !self.known_file(file)) {
+            if let Some(main) = self.folder_main(&relative_path) {
+                let entry = pos_relative(&self.root_abs, &pos_resolve(&base_path, &main));
+                if !entry.is_empty() && !escapes_root(&entry) {
+                    if let Some(entry) = self.indexed_target(&entry, language) {
+                        return Ok(Some(entry));
+                    }
+                }
+            }
+        }
+        Ok(hit)
+    }
+
+    /// The `main` of the `package.json` in `dir`, a byte-order mark skipped as
+    /// Node skips it. A sync sees an edit to one through the module-config
+    /// snapshot (`getModuleConfigSnapshot`).
+    fn folder_main(&mut self, dir: &str) -> Option<String> {
+        if escapes_root(dir) {
+            return None;
+        }
+        let path = if dir.is_empty() { "package.json".to_string() } else { format!("{dir}/package.json") };
+        let manifest = self.read_file(&path)?;
+        let text = manifest.text().trim_start_matches('\u{feff}');
+        let main: String = self.conn().ok()?
+            .query_row("SELECT json_extract(?1, '$.main') WHERE json_type(?1, '$.main') = 'text'", [text], |row| row.get(0))
+            .ok()?;
+        let main = main.trim();
+        (!main.is_empty()).then(|| main.to_string())
     }
 
     /// The first existing file among `base` + each of the language's
@@ -1515,7 +1549,10 @@ impl KernelResolver {
                 if r.reference_kind == "calls"
                     && (target.kind == "function" || target.kind == "method")
                 {
-                    return Ok(None);
+                    // `fn.call(…)` and `fn.apply(…)` run it, and `fn.bind(…)` hands it on.
+                    let runs = matches!(&r.reference_name[imp.local_name.len() + 1..], "call" | "apply" | "bind");
+                    let runs = runs && target.kind == "function" && is_js_family(&r.language);
+                    return Ok(runs.then_some(KCand { node: target, confidence: 0.9, resolved_by: "import" }));
                 }
             }
             return Ok(Some(KCand {
@@ -2311,7 +2348,10 @@ impl KernelResolver {
         r: &ResolveRefIn,
         local_name: &str,
     ) -> Res<Option<Arc<KNode>>> {
-        if !is_static_member_container(&container.kind) {
+        // A JS constructor function's static methods (`Model.insertMany =
+        // function () {…}`) are reached the same way; what it nests is not.
+        let constructor_fn = container.kind == "function" && is_js_family(&container.language);
+        if !is_static_member_container(&container.kind) && !constructor_fn {
             return Ok(None);
         }
         let chain = js_slice(&r.reference_name, utf16_len(local_name) + 1);
@@ -2325,7 +2365,7 @@ impl KernelResolver {
         let candidates: Vec<Arc<KNode>> = self
             .nodes_by_qualified_name(&member_qn)?
             .iter()
-            .filter(|n| n.file_path == container.file_path)
+            .filter(|n| n.file_path == container.file_path && (!constructor_fn || (n.kind == "method" && n.is_static)))
             .cloned()
             .collect();
         if candidates.is_empty() {

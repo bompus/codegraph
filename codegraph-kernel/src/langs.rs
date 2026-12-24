@@ -33,6 +33,10 @@ extern "C" {
 extern "C" {
     fn tree_sitter_swift() -> *const ();
 }
+// Vendored ruby grammar: 0.23.1 with a scanner fix (docs/grammars/tree-sitter-ruby.patch).
+extern "C" {
+    fn tree_sitter_ruby() -> *const ();
+}
 
 // Phase 4b: parse-only vendored grammars (build.rs-compiled C, no walker).
 extern "C" {
@@ -74,7 +78,7 @@ pub fn grammar_for(language: &str) -> Option<Language> {
         "csharp" => Some(tree_sitter_c_sharp::LANGUAGE.into()),
         // R7b: v0.23.1, sha-matched with the vendored wasm (grammars.ts).
         // Content bump only — the tag's parser.c is still ABI 14.
-        "ruby" => Some(tree_sitter_ruby::LANGUAGE.into()),
+        "ruby" => Some(unsafe { tree_sitter_language::LanguageFn::from_raw(tree_sitter_ruby) }.into()),
         // R7b: v0.24.2, the full HTML-interleaving variant — LANGUAGE_PHP,
         // NEVER LANGUAGE_PHP_ONLY (which errors on leading HTML).
         "php" => Some(tree_sitter_php::LANGUAGE_PHP.into()),

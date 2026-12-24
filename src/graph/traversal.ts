@@ -4,7 +4,7 @@
  * BFS and DFS traversal for the code knowledge graph.
  */
 
-import { Node, Edge, Subgraph, TraversalOptions, EdgeKind, ImpactOptions } from '../types';
+import { Node, Edge, Subgraph, TraversalOptions, EdgeKind, NodeKind, ImpactOptions } from '../types';
 import { QueryBuilder } from '../db/queries';
 
 /**
@@ -18,6 +18,9 @@ const DEFAULT_OPTIONS: Required<TraversalOptions> = {
   limit: 1000,
   includeStart: true,
 };
+
+/** Neighbours a breadth-first step fetches at a time (traverseBFS). */
+const NEIGHBOR_BATCH = 256;
 
 export const DEFAULT_IMPACT_MAX_NODES = 10_000;
 export const DEFAULT_IMPACT_MAX_EDGES = 50_000;
@@ -130,21 +133,35 @@ export class GraphTraverser {
       // Get adjacent edges, prioritizing structural edges (contains, calls)
       // over reference edges so BFS discovers internal structure before
       // fanning out to external references (e.g., component usages in templates).
-      const adjacentEdges = this.getAdjacentEdges(node.id, opts.direction, opts.edgeKinds);
+      const adjacentEdges = this.getAdjacentEdges(node.id, opts.direction, opts.edgeKinds, opts.nodeKinds);
       adjacentEdges.sort((a, b) => {
         const priority = (e: Edge) => e.kind === 'contains' ? 0 : e.kind === 'calls' ? 1 : 2;
         return priority(a) - priority(b);
       });
 
-      // Batch-fetch neighbors we might newly enqueue in one query (was N+1 per
-      // BFS step). Already-queued/visited neighbors are already in `nodes`, so
-      // they don't need re-fetching to record an edge back to them.
-      const wantIds = adjacentEdges
-        .map((e) => (e.source === node.id ? e.target : e.source))
-        .filter((id) => !visited.has(id) && !enqueued.has(id));
-      const neighborNodes = wantIds.length > 0 ? this.queries.getNodesByIds(wantIds) : new Map();
+      // The neighbours we might newly enqueue are fetched in batches as the
+      // loop reaches their edges (not N+1 a step), and only those the walk can
+      // use: none once it has all the nodes it may keep, and never one of a
+      // kind the caller left out. Already-queued/visited neighbors are already
+      // in `nodes`, so they don't need re-fetching to record an edge to them.
+      const onlyKinds = opts.nodeKinds && opts.nodeKinds.length > 0 ? opts.nodeKinds : undefined;
+      const neighborNodes = new Map<string, Node>();
+      const asked = new Set<string>();
 
-      for (const adjEdge of adjacentEdges) {
+      for (let index = 0; index < adjacentEdges.length; index++) {
+        if (index % NEIGHBOR_BATCH === 0 && nodes.size < opts.limit) {
+          const wantIds: string[] = [];
+          for (const e of adjacentEdges.slice(index, index + NEIGHBOR_BATCH)) {
+            const id = e.source === node.id ? e.target : e.source;
+            if (visited.has(id) || enqueued.has(id) || asked.has(id)) continue;
+            asked.add(id);
+            wantIds.push(id);
+          }
+          if (wantIds.length > 0) {
+            for (const [id, fetched] of this.queries.getNodesByIds(wantIds, onlyKinds)) neighborNodes.set(id, fetched);
+          }
+        }
+        const adjEdge = adjacentEdges[index]!;
         const nextNodeId = adjEdge.source === node.id ? adjEdge.target : adjEdge.source;
         const nextNode = neighborNodes.get(nextNodeId) ?? nodes.get(nextNodeId);
         if (!nextNode) continue;
@@ -273,17 +290,23 @@ export class GraphTraverser {
   private getAdjacentEdges(
     nodeId: string,
     direction: 'outgoing' | 'incoming' | 'both',
-    edgeKinds?: EdgeKind[]
+    edgeKinds?: EdgeKind[],
+    nodeKinds?: readonly NodeKind[]
   ): Edge[] {
     const kinds = edgeKinds && edgeKinds.length > 0 ? edgeKinds : undefined;
+    // The caller drops an edge to a kind it does not keep, so what a walk
+    // returns does not depend on which of those edges are read.
+    const outgoingOf = (): Edge[] => (nodeKinds && nodeKinds.length > 0
+      ? this.queries.getOutgoingEdgesToKinds(nodeId, kinds, nodeKinds)
+      : this.queries.getOutgoingEdges(nodeId, kinds));
 
     if (direction === 'outgoing') {
-      return this.queries.getOutgoingEdges(nodeId, kinds);
+      return outgoingOf();
     } else if (direction === 'incoming') {
       return this.queries.getIncomingEdges(nodeId, kinds);
     } else {
       // Both directions
-      const outgoing = this.queries.getOutgoingEdges(nodeId, kinds);
+      const outgoing = outgoingOf();
       const incoming = this.queries.getIncomingEdges(nodeId, kinds);
       return [...outgoing, ...incoming];
     }
