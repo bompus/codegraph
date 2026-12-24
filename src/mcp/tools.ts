@@ -10429,9 +10429,11 @@ export class ToolHandler {
     // A callee reads at its declaration, where following it leads. A caller
     // reads at the lines its calls sit on, every one a line to edit when this
     // symbol changes (#2909), and a symbol that calls itself is among its own
-    // callers, once.
+    // callers, once. Callers outside tests come first, so the cap never shows
+    // tests in their place.
     const callees = cg.getCallSites(node.id, 'callees').filter((row) => !row.recursive);
-    const callers = cg.getCallSites(node.id, 'callers');
+    const isTest = this.testCodeReading(cg);
+    const callers = nonTestFirst(cg.getCallSites(node.id, 'callers'), (row) => isTest(row.node));
     const dups = this.nearDuplicateNote(cg, node);
     if (callees.length === 0 && callers.length === 0 && !dups) return '';
     const callee = (row: CallSiteRow) => fmt(row, `${row.node.filePath}:${row.node.startLine}`);

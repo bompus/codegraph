@@ -67,6 +67,13 @@ describe('callers outside tests come first', () => {
     expect(rows.slice(firstTest).every(isTestRow)).toBe(true);
   });
 
+  it('codegraph_node names the production caller first in its trail', async () => {
+    const out = (await handler.execute('codegraph_node', { symbol: 'refreshStock' })).content?.[0]?.text ?? '';
+    const callers = out.split('\n').find((line) => line.startsWith('**Called by'))!;
+    expect(callers).toMatch(/^\*\*Called by ←\*\* nightlyJob \(src\/jobs\.ts:4\)/);
+    expect(callers).toContain('more');
+  });
+
   it('`codegraph callers` does the same, in text and JSON', () => {
     const json = spawnSync(process.execPath, [BIN, 'callers', 'refreshStock', '--json', '-p', root], { encoding: 'utf-8' });
     expect(json.status).toBe(0);
