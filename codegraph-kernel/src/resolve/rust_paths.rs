@@ -642,8 +642,9 @@ impl KernelResolver {
     /// The module `name` that a glob `m` writes at its own level brings in: a
     /// test's `use super::*` sees every module its parent declares, a glob of
     /// any other module only what that one makes public, its own `pub use …::*`
-    /// included. A glob's path is walked without globs and `seen` holds the
-    /// modules under way, so modules that glob each other end the walk. Two
+    /// included. A glob's path is walked without globs, `depth` counts on
+    /// through the aliases a member leads to, and `seen` holds the modules
+    /// under way, so modules that lead back to each other end the walk. Two
     /// globs that bring in different modules are the build's choice.
     fn rust_globbed_module(
         &mut self,
@@ -676,10 +677,9 @@ impl KernelResolver {
             self.rust_ambiguous_module = ambiguous;
             let Some(sub) = sub.filter(|sub| sub.choices.is_empty()) else { continue };
             let outside = !self.rust_module_within(m, &sub);
-            let Some(hit) = self
-                .rust_glob_member(&sub, name, outside, depth)
-                .or_else(|| self.rust_globbed_module(&sub, name, depth + 1, outside, seen))
-            else {
+            let member = self.rust_glob_member(&sub, name, outside, depth);
+            self.rust_ambiguous_module = ambiguous;
+            let Some(hit) = member.or_else(|| self.rust_globbed_module(&sub, name, depth + 1, outside, seen)) else {
                 continue;
             };
             if found.as_ref().is_some_and(|f| f.file != hit.file || f.inline != hit.inline) {
@@ -774,7 +774,10 @@ impl KernelResolver {
             }
             // (A capitalized head is a type, never a module a glob brings in.)
             if i == 0 && globs && !seg.starts_with(|c: char| c.is_ascii_uppercase()) {
-                if let Some(sub) = self.rust_globbed_module(&m, seg, 0, false, &mut HashSet::new()) {
+                // Only what these globs say counts, not an earlier path's answer.
+                let ambiguous = std::mem::replace(&mut self.rust_ambiguous_module, false);
+                if let Some(sub) = self.rust_globbed_module(&m, seg, depth + 1, false, &mut HashSet::new()) {
+                    self.rust_ambiguous_module = ambiguous;
                     m = sub;
                     i += 1;
                     continue;
@@ -782,6 +785,7 @@ impl KernelResolver {
                 if self.rust_ambiguous_module {
                     return None;
                 }
+                self.rust_ambiguous_module = ambiguous;
             }
             // Bare module names in Rust 2015 use paths may be crate-relative.
             if i == 0 {
