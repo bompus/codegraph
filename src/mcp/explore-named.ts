@@ -113,14 +113,6 @@ export function cutKeepingNamed(body: string, named: readonly NamedSymbol[], cut
   }
 }
 
-/** Whether a query names `file`, by its path or the end of it. */
-function namesFile(query: string, file: string): boolean {
-  return (query.match(PATHS) ?? []).some((path) => {
-    const named = path.replace(/^\.\//, '');
-    return file === named || file.endsWith(`/${named}`);
-  });
-}
-
 /** Words that may stand around names without asking for anything besides them. */
 const AROUND_NAMES = new Set('a an and are breaks call called caller callers callee callees calls changes defined definition depends does find how if in is it list of on or references show the to usage usages use used uses vs what where which who with'.split(' '));
 
@@ -129,7 +121,7 @@ export function asksOnlyForNamed(query: string, named: readonly NamedSymbol[]): 
   const names = new Set(named.map((s) => s.name));
   return names.size > 0 && query.replace(PATHS, ' ').replace(CODE_TOKENS, (token) =>
     (token.split(/\.|::/).some((part) => names.has(part)) ? ' ' : token))
-    .split(/[^\w$]+/).every((word) => word === '' || AROUND_NAMES.has(word.toLowerCase()));
+    .split(/[^\p{L}\p{N}_$]+/u).every((word) => word === '' || AROUND_NAMES.has(word.toLowerCase()));
 }
 
 /** The longest body shown whole under a named symbol's row, in lines. */
@@ -137,34 +129,38 @@ export const SHORT_BODY = 10;
 
 /**
  * An answer without what the query did not name: the callers and links of
- * other symbols, their rows, and files that hold none of the named ones. The
- * summary, the call path between the names and any note stay. What was left
- * out is counted in a last line, so nothing goes missing in silence. With
- * `bodies`, a named symbol's row carries its source when that is short and the
- * answer has it.
+ * other symbols, their rows, and files that hold none of the named ones, save
+ * the `pinned` ones the query gives by path. The summary, the call path
+ * between the names and any note stay. What was left out is counted in a last
+ * line, so nothing goes missing in silence. With `bodies`, a named symbol's row
+ * carries its source when that is short and the answer has it.
  */
-export function sizeToNamed(text: string, named: readonly NamedSymbol[], query: string, bodies: boolean): string {
+export function sizeToNamed(text: string, named: readonly NamedSymbol[], pinned: ReadonlySet<string>, bodies: boolean): string {
   const names = new Set(named.map((s) => s.name));
   const at = new Map<string, Node>(named.flatMap((s) => s.definitions.map((d) => [`${s.name} ${d.filePath}:${d.startLine}`, d] as const)));
   const out: string[] = [];
   let section = '';
   let fence = '';
-  let file = { path: '', header: '', rows: [] as string[], defs: [] as Node[], source: new Map<number, string>(), other: 0 };
+  let file = { path: '', header: '', rows: [] as { line: string; def?: Node }[], others: [] as string[], source: new Map<number, string>(), other: 0 };
   let symbols = 0;
   let files = 0;
   const endFile = () => {
     if (!file.path) return;
-    symbols += file.other;
-    if (file.rows.length > 0 || namesFile(query, file.path)) {
-      out.push(file.header, ...file.rows.flatMap((row, i) => {
-        const { startLine, endLine } = file.defs[i]!;
+    if (pinned.has(file.path) && !file.rows.some((r) => r.def)) {
+      out.push(file.header, ...file.others);
+    } else if (file.rows.length > 0) {
+      symbols += file.other;
+      out.push(file.header, ...file.rows.flatMap(({ line: row, def }) => {
+        if (!def) return [row];
+        const { startLine, endLine } = def;
         const lines = Array.from({ length: Math.max(1, endLine - startLine + 1) }, (_, k) => file.source.get(startLine + k));
         return bodies && lines.length <= SHORT_BODY && lines.every((l) => l !== undefined) ? [row, ...lines as string[]] : [row];
       }));
     } else {
+      symbols += file.other;
       files++;
     }
-    file = { path: '', header: '', rows: [], defs: [], source: new Map(), other: 0 };
+    file = { path: '', header: '', rows: [], others: [], source: new Map(), other: 0 };
   };
   for (const line of text.split('\n')) {
     if (fence) {
@@ -180,7 +176,7 @@ export function sizeToNamed(text: string, named: readonly NamedSymbol[], query: 
     const header = section === 'source' ? /^\*\*`([^`]+)`\*\*/.exec(line) : null;
     if (header) {
       endFile();
-      file = { path: header[1]!, header: header[0], rows: [], defs: [], source: new Map(), other: 0 };
+      file = { path: header[1]!, header: header[0], rows: [], others: [], source: new Map(), other: 0 };
       continue;
     }
     if (line.startsWith('**') && !/^\*\*[^*]+:\*\*$/.test(line)) {
@@ -196,16 +192,15 @@ export function sizeToNamed(text: string, named: readonly NamedSymbol[], query: 
     } else if (section === 'source' && file.path) {
       const row = /^- `([^`]+)` \([^)]*\) :(\d+)/.exec(line);
       const definition = row && at.get(`${row[1]} ${file.path}:${row[2]}`);
-      if (definition) {
-        file.rows.push(line);
-        file.defs.push(definition);
-      } else if (row) file.other++;
+      if (entry) file.others.push(line);
+      if (definition || line.startsWith('- line :')) file.rows.push({ line, def: definition || undefined });
+      else if (row) file.other++;
       else if (entry) file.other += Number(/^- \(\+(\d+) more/.exec(line)?.[1] ?? 0);
     } else if (section === 'blast' && entry) {
       const caller = /^- `([^`]+)` \((.+?):(\d+)\)/.exec(line);
       if (!caller || at.has(`${caller[1]} ${caller[2]}:${caller[3]}`)) out.push(line);
     } else if (section === 'links' && entry) {
-      if (line.slice(2).split(/ → | \(|\)/).some((side) => names.has(side.split(/\.|::/).pop()!))) out.push(line);
+      if (line.slice(2).split(/ → | [([]|\)/).some((side) => names.has(side.split(/\.|::/).pop()!))) out.push(line);
     } else {
       out.push(line);
     }
