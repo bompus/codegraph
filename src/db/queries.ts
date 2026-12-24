@@ -2252,8 +2252,7 @@ export class QueryBuilder {
       WHERE 1=1 ${holds}${inLanguages}${appendHardFilters({ paths: hard.paths, names: [] }, params)} ORDER BY m.id`).iterate(...params) as Iterable<NodeRow & { member_names: string; member_lines: string }>;
     const found: SearchResult[] = [];
     for (const row of rows) {
-      for (const member of findListedMembers(row.member_names, row.member_lines, words, limit)) {
-        if (member.hasNode || !passesNameFilters(member.name, hard)) continue;
+      for (const member of findListedMembers(row.member_names, row.member_lines, words, limit, (m) => !m.hasNode && passesNameFilters(m.name, hard))) {
         const { id, qualifiedName, filePath, language, updatedAt } = rowToNode(row);
         const path = [...member.path, member.name].join('::');
         found.push({

@@ -34,7 +34,7 @@ export function memberNameWords(term: string): string[] {
  * start of a word, closest first and then in source order; at most `limit`.
  * One pass over the list, which looks into the names that hold the longest word.
  */
-export function findListedMembers(names: string, lines: string, words: readonly string[], limit: number): ListedMember[] {
+export function findListedMembers(names: string, lines: string, words: readonly string[], limit: number, wanted: (member: ListedMember) => boolean = () => true): ListedMember[] {
   if (words.length === 0) return [];
   const longest = words.reduce((a, b) => (b.length > a.length ? b : a));
   const places = lines.split(' ');
@@ -59,5 +59,5 @@ export function findListedMembers(names: string, lines: string, words: readonly 
       });
     }
   }
-  return found.sort((a, b) => b.match - a.match).slice(0, limit);
+  return found.filter(wanted).sort((a, b) => b.match - a.match).slice(0, limit);
 }

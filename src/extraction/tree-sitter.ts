@@ -3632,10 +3632,16 @@ export class TreeSitterExtractor {
     return this.ownsObjects;
   }
 
+  /** Whether object literals have their data members extracted: in the JS family and ArkTS, whose only path is this one, but not in a bundle. */
+  private hasDataMembers(): boolean {
+    return this.ownsObjectLiterals() ||
+      (this.language === 'arkts' && !isGeneratedFile(this.filePath) && !isMinifiedContent(this.filePath, this.source));
+  }
+
   /** The data members of the literal a module-scope owner is initialized with (object-data-members.ts). */
   private extractObjectDataMembers(value: SyntaxNode | null, owner: Node): void {
     const literal = objectLiteralOf(value);
-    if (!literal || !this.ownsObjectLiterals()) return;
+    if (!literal || !this.hasDataMembers()) return;
     // Listed by name too, when the literal is longer than the owner's signature shows.
     const list = literal.endIndex - literal.startIndex > 100 ? new MemberList() : null;
     this.nodeStack.push(owner.id);
