@@ -199,6 +199,18 @@ describe('codegraph_explore', () => {
     expect(map.length).toBeLessThan((await explore('auditTrailStep3 auditTrailStep7 entries', 'map')).length);
   });
 
+  it('keeps a line the query gives, with the symbol there', async () => {
+    const map = await explore('audit.ts:31 movedFirst movedSecond', 'map');
+    expect(map).toMatch(/- `auditTrailStep30` \(function\) :31\b/);
+    expect(map).toContain('- line :31');
+    // Sized to the names: a full map shows no body.
+    expect(map).toContain('1\texport function movedFirst(): number {');
+  });
+
+  it('keeps the full map when the topic is in another script', async () => {
+    expect(await explore('auditTrailStep3 auditTrailStep7 重试缓存', 'map')).not.toContain('Only what you named');
+  });
+
   it('keeps the full map when a file it shows changed since it was indexed', async () => {
     const file = path.join(dir, 'moved.ts');
     fs.writeFileSync(file, `// a line more\n${fs.readFileSync(file, 'utf8')}`);
