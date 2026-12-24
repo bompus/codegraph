@@ -238,6 +238,55 @@ const BLOCKS: Record<string, string> = {
   'Proxy.mm': '#import "Utils.h"\nvoid Proxy::go() const\n{\n  RunMain(^{ [view a:1, 2]; [view b]; });\n  RunPlain(^{ [view b]; }, 2);\n}\n',
 };
 
+/** Objective-C methods that call a C++ object, however its type is written. */
+const RECEIVERS = `#import <Foundation/Foundation.h>
+
+namespace app {
+class Tracker {
+ public:
+  int bump() { return ++n_; }
+  int total() const;
+ private:
+  int n_ = 0;
+};
+int Tracker::total() const { return n_; }
+}
+
+@interface Greeter : NSObject {
+  app::Tracker *_ivar;
+}
+@end
+
+@implementation Greeter
+- (int)param:(app::Tracker *)tracker { return tracker->bump(); }
+- (int)reference:(const app::Tracker &)tracker { return tracker.total(); }
+- (int)value { app::Tracker t; return t.total(); }
+- (int)ivar { return _ivar->bump(); }
+@end
+`;
+
+/** Namespaces opened or closed in the branches of an `#if`, and plain C after them. */
+const BRANCHES = `#import <Foundation/Foundation.h>
+#if NEW
+namespace a {
+#else
+namespace b {
+#endif
+int Counter::one() { return 1; }
+}
+static int plain(int x) { return x; }
+
+namespace c {
+int Counter::two() { return 2; }
+#if NEW
+}
+#else
+int Counter::three() { return 3; }
+}
+#endif
+static int plainToo(int x) { return plain(x); }
+`;
+
 describe('C++ in an Objective-C++ file', () => {
   const roots: string[] = [];
   const graphs = new Map<string, CodeGraph>();
@@ -264,6 +313,8 @@ describe('C++ in an Objective-C++ file', () => {
     await project('plain.mm', { 'Plain.mm': OBJC_ONLY });
     await project('plain.m', { 'Plain.m': OBJC_ONLY });
     await project('blocks', BLOCKS);
+    await project('receivers', { 'Greeter.mm': RECEIVERS });
+    await project('branches', { 'Branches.mm': BRANCHES });
     await project('conditional', { 'Conditional.mm': CONDITIONAL });
   }, 120_000);
 
@@ -447,7 +498,24 @@ describe('C++ in an Objective-C++ file', () => {
     });
   });
 
+  it('links an Objective-C method to the C++ member its receiver has', () => {
+    expect(links('receivers', 'Greeter.mm').filter((l) => l.startsWith('Greeter') && l.includes('-calls->'))).toEqual([
+      'Greeter::ivar -calls-> app::Tracker::bump',
+      'Greeter::param: -calls-> app::Tracker::bump',
+      'Greeter::reference: -calls-> app::Tracker::total',
+      'Greeter::value -calls-> app::Tracker::total',
+    ]);
+  });
+
   describe('conditional compilation', () => {
+    it('closes a namespace once, whichever branches open or close it', () => {
+      const lang = languages('branches', 'Branches.mm');
+      expect(lang['plain']).toBe('objc');
+      expect(lang['plainToo']).toBe('objc');
+      expect(Object.keys(lang).filter((name) => lang[name] === 'cpp').map((name) => name.split('::').pop()).sort()).toEqual(['one', 'three', 'two']);
+      expect(links('branches', 'Branches.mm')).toContain('plainToo -calls-> plain');
+    });
+
     it('reads each branch of an #if around whole functions, and an #if inside one', () => {
       const all = symbols('conditional', 'Conditional.mm');
       expect(all).toContain('function mode 5-5');
@@ -592,6 +660,9 @@ static id make(id db, id row) {
       ['braces', head + '{'.repeat(32_000)],
       ['brackets', `${head}void A::f() { ${'[a '.repeat(32_000)}`],
       ['template heads', head + 'template <'.repeat(32_000)],
+      ['raw strings', head + 'R"a"\n'.repeat(32_000)],
+      ['typeof', `${head}void A::f() { ${'typeof(x '.repeat(32_000)}`],
+      ['conditional namespaces', head + '#if A\nnamespace b {\n#else\nnamespace c {\n#endif\n'.repeat(8_000)],
       ['strings', head + '"abc\n'.repeat(32_000)],
       ['comments', head + '/* a '.repeat(32_000)],
       ['conditionals', `${head}void A::f() {\n${'#if A\n{\n'.repeat(32_000)}`],

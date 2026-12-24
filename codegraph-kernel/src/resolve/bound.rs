@@ -216,7 +216,7 @@ impl KernelResolver {
         };
         let mut candidates: Vec<Arc<KNode>> = Vec::new();
         for n in raw.iter() {
-            if !TYPE_OWNER_KINDS.contains(&n.kind.as_str()) || n.language != r.language {
+            if !TYPE_OWNER_KINDS.contains(&n.kind.as_str()) || !(n.language == r.language || objcpp_reaches(n, r)) {
                 continue;
             }
             if !self.is_visible_across_files(n, r)? {
@@ -224,6 +224,8 @@ impl KernelResolver {
             }
             candidates.push(n.clone());
         }
+        // A type of the caller's own language comes before the other half of a `.mm` file.
+        if candidates.iter().any(|n| n.language == r.language) { candidates.retain(|n| n.language == r.language); }
         let local: Vec<Arc<KNode>> = candidates
             .iter()
             .filter(|n| n.file_path == r.file_path)
@@ -793,11 +795,12 @@ if site.language == "dart" && site.reference_kind == "calls" {
                 (n.kind == "method"
                     || (n.kind == "field"
                         && (site.language == "c" || site.language == "cpp")))
-                    && same_language_family(&n.language, &site.language)
+                    && member_reaches(n, site)
                     && (n.file_path == owner.file_path
                         || (site.language == "go"
                             && pos_dirname(&n.file_path) == pos_dirname(&owner.file_path))
-                        || site.language == "cpp")
+                        || site.language == "cpp"
+                        || objcpp_reaches(n, site))
             })
             .cloned()
             .collect();

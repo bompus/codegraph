@@ -172,11 +172,13 @@ const OPERATOR_NAME = /^\s*(?:(?:[-+*/%^&|~!<>=,]|->)+|\(\s*\)|\[\s*\]|""\s*\w+|
 
 // Limits upstream's scanner does not have. Each keeps a step that is taken
 // again and again (a `#if` copies the open brackets, a `template <` looks for
-// its `>`) from growing with the file; no code written by hand comes near them.
+// its `>`, a raw string for its end) from growing with the file; no code written by hand comes near them.
 /** Brackets, and `#if` groups, open at once: past it the file is left to the Objective-C grammar. */
 const MAX_OPEN = 1000;
-/** Characters a template's parameter list may take. */
-const MAX_TEMPLATE_HEAD = 2000;
+/** Characters a template's parameter list, or the operand of a `typeof`, may take. */
+const MAX_HEAD = 2000;
+/** Raw strings with no end after which no more are looked for. */
+const MAX_RAW_MISSES = 64;
 
 const spaces = (text: string): string => text.replace(/[^\n\r]/g, ' ');
 
@@ -221,9 +223,9 @@ function directiveName(source: string, i: number): string {
 }
 
 /** Past the bracket group opening at `i`, strings and comments inside skipped; -1 when it doesn't close. */
-function groupEnd(source: string, i: number, open: number, close: number): number {
+function groupEnd(source: string, i: number, open: number, close: number, limit = source.length): number {
   let depth = 0;
-  for (let j = i; j < source.length; j++) {
+  for (let j = i; j < limit; j++) {
     const c = source.charCodeAt(j);
     if (c === QUOTE || c === APOSTROPHE) j = quotedEnd(source, j) - 1;
     else if (c === SLASH && source.charCodeAt(j + 1) === SLASH) j = lineCommentEnd(source, j + 2) - 1;
@@ -256,14 +258,17 @@ export function splitObjcpp(source: string, exclude?: ReadonlySet<number>): Objc
   let spans: Array<[number, number]> = [];
   // Each open `#if` group: the brackets open at the `#if`, those open after
   // its first branch, and the item that holds the `#if` (-1: none does).
-  const groups: Array<{ atIf: Frame[]; afterFirst: Frame[] | null; item: number }> = [];
+  // `wrapped` keeps the namespaces the same way (ours, not upstream's: a namespace
+  // opened in both branches left one open for the rest of the file).
+  const groups: Array<{ atIf: Frame[]; afterFirst: Frame[] | null; item: number; wrapped?: { atIf: boolean[]; afterFirst: boolean[] | null } }> = [];
   // The namespaces and linkage blocks open around the next item: whether each
   // one's own braces went to the C++ grammar. What a namespace holds is C++.
-  const wrappers: boolean[] = [];
+  let wrappers: boolean[] = [];
   let itemCount = 0;
   // The C++ items that can name something.
   let named = 0;
   let failed = false;
+  let rawMisses = 0;
 
   const frame = (ch: number, at: number): Frame => ({
     ch, at, spanStart: -1, last: Value.None, send: false, weakSend: false, subscript: false, forParen: false, body: Body.None,
@@ -372,7 +377,7 @@ export function splitObjcpp(source: string, exclude?: ReadonlySet<number>): Objc
 
     let j = start;
     while (j < n) {
-      if (stack.length > MAX_OPEN || groups.length > MAX_OPEN) {
+      if (stack.length > MAX_OPEN || groups.length > MAX_OPEN || wrappers.length > MAX_OPEN) {
         failed = true;
         return n;
       }
@@ -403,18 +408,23 @@ export function splitObjcpp(source: string, exclude?: ReadonlySet<number>): Objc
         const end = directiveEnd(source, j);
         const inItem = tokens > 0;
         if (CONDITIONAL_OPEN.has(name)) {
-          groups.push({ atIf: stack.slice(), afterFirst: null, item: inItem ? index : -1 });
+          groups.push({ atIf: stack.slice(), afterFirst: null, item: inItem ? index : -1, wrapped: { atIf: wrappers.slice(), afterFirst: null } });
         } else if (CONDITIONAL_NEXT.has(name) && groups.length > 0) {
           const group = groups[groups.length - 1]!;
           if (inItem && group.item !== index) eligible = false;
           if (group.item !== -2) {
             if (group.afterFirst === null) group.afterFirst = stack;
             stack = group.atIf.slice();
+            if (group.wrapped) {
+              group.wrapped.afterFirst ??= wrappers;
+              wrappers = group.wrapped.atIf.slice();
+            }
           }
         } else if (name === 'endif' && groups.length > 0) {
           const group = groups.pop()!;
           if (inItem && group.item !== index) eligible = false;
           if (group.item !== -2 && group.afterFirst !== null) stack = group.afterFirst;
+          if (group.wrapped?.afterFirst) wrappers = group.wrapped.afterFirst;
         } else if (CONDITIONAL_NEXT.has(name) || name === 'endif') {
           eligible = false;
         } else if (name === 'import' && inItem) {
@@ -434,9 +444,12 @@ export function splitObjcpp(source: string, exclude?: ReadonlySet<number>): Objc
       if (c === QUOTE) {
         // A raw string (`R"x(…)x"`) holds any bracket; its prefix ends at the quote.
         if (prevKind === 1 && prevEnd === j && j - prevStart <= 3 && RAW_STRING_PREFIX.test(source.slice(prevStart, j))) {
-          const paren = source.indexOf('(', j + 1);
+          // A delimiter has at most 16 characters.
+          const at = source.slice(j + 1, j + 18).indexOf('(');
+          const paren = at < 0 || rawMisses >= MAX_RAW_MISSES ? -1 : j + 1 + at;
           const delimiter = paren < 0 ? '' : source.slice(j + 1, paren);
           const end = paren < 0 || delimiter.length > 16 ? -1 : source.indexOf(`)${delimiter}"`, paren + 1);
+          if (paren >= 0 && end < 0) rawMisses++;
           if (end >= 0) {
             cpp = true;
             token(2, j, end + delimiter.length + 2);
@@ -491,7 +504,7 @@ export function splitObjcpp(source: string, exclude?: ReadonlySet<number>): Objc
         }
         if (TYPEOF.has(word) && next === LPAREN && !member) {
           // `typeof(self) weakSelf = self;`: `auto` is the C++ for it.
-          const close = groupEnd(source, after, LPAREN, RPAREN);
+          const close = groupEnd(source, after, LPAREN, RPAREN, Math.min(n, after + MAX_HEAD));
           if (close > 0) {
             edits.push([j, 'auto' + spaces(source.slice(j + 4, close))]);
             value(Value.Word);
@@ -521,7 +534,7 @@ export function splitObjcpp(source: string, exclude?: ReadonlySet<number>): Objc
               // Its parameters may hold a `=` or a `(` that is no part of the declaration's shape.
               let depth = 0;
               let k = after;
-              const limit = Math.min(n, after + MAX_TEMPLATE_HEAD);
+              const limit = Math.min(n, after + MAX_HEAD);
               for (; k < limit; k++) {
                 const d = source.charCodeAt(k);
                 if (d === LT) depth++;

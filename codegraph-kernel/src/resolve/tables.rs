@@ -466,10 +466,14 @@ pub(super) fn same_name_match_language(a: &str, b: &str) -> bool {
 /// Objective-C side is a `.mm` file, whose C++ is stored as C++ and the rest
 /// as Objective-C (`poll(Counter *c) { return c->increment(); }`, #3505).
 pub(super) fn member_reaches(member: &KNode, caller: &ResolveRefIn) -> bool {
+    same_language_family(&member.language, &caller.language) || objcpp_reaches(member, caller)
+}
+
+/// The C++ and Objective-C half of `member_reaches`.
+pub(super) fn objcpp_reaches(node: &KNode, caller: &ResolveRefIn) -> bool {
     let objcpp = |lang: &str, file: &str| lang == "objc" && file.to_ascii_lowercase().ends_with(".mm");
-    same_language_family(&member.language, &caller.language)
-        || (member.language == "cpp" && objcpp(&caller.language, &caller.file_path))
-        || (caller.language == "cpp" && objcpp(&member.language, &member.file_path))
+    (node.language == "cpp" && objcpp(&caller.language, &caller.file_path))
+        || (caller.language == "cpp" && objcpp(&node.language, &node.file_path))
 }
 
 /// sameRankingLanguage (name-matcher.ts, upstream 6d3804cf): the very language
