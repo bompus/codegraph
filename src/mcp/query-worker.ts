@@ -94,7 +94,7 @@ if (parentPort) {
     cg = root ? loadCodeGraph().openSync(root, { readOnly: true, compactConnection: true }) : null;
     handler = new (loadToolHandler())(cg);
     handler.setProjectLifecycle({
-      open: (projectRoot) => loadCodeGraph().openSync(projectRoot, { readOnly: true }),
+      open: (projectRoot) => loadCodeGraph().openSync(projectRoot, { readOnly: true, compactConnection: true }),
       // No watcher and no catch-up here: the main thread ran both before the call.
       activate: async () => {},
       release: (project) => { project.close(); },
