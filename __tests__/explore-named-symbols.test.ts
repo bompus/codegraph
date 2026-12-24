@@ -215,6 +215,8 @@ describe('codegraph_explore', () => {
     expect(map).toMatch(/\*\*`door\.ts`[^]*- `open` \(method\) :2\b/);
     expect(await explore('helpers.slugify movedFirst', 'map')).toMatch(/\*\*`helpers\.py`[^]*- `slugify` \(function\) :1\b/);
     expect(await explore('binding.Default movedFirst', 'map')).toMatch(/\*\*`binding\/all\.go`[^]*- `Default` \(function\) :3\b/);
+  });
+
   it('keeps a line the query gives, with the symbol there', async () => {
     const map = await explore('audit.ts:31 movedFirst movedSecond', 'map');
     expect(map).toMatch(/- `auditTrailStep30` \(function\) :31\b/);
