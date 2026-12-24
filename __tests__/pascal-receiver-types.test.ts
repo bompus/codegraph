@@ -14,12 +14,19 @@ const CALLS: Array<[string, string | null]> = [
   ['(Obj as TWriter)', 'TWriter'],
   ['TWriter(Obj)', 'TWriter'],
   ['FList.Items[0]', 'TWriter'],
+  ['FItems[0]', 'TWriter'],
+  ['FDyn[0]', 'TWriter'],
+  ['FList[0]', 'TWriter'],
+  ['FBoxes[1].List[0]', 'TWriter'],
+  ['Local[0]', 'TWriter'],
+  ['Param', 'TWriter'],
+  ['P^', 'TWriter'],
   ['FBoxes[1].Writers[0]', 'TWriter'],
   ['FBoxes[1].Theirs[0]', 'TNames'],
   ['FUnknown[0]', null],
   // The element's type, not the list's own `Add`.
-  ['TWriterList(Obj)[0]', null],
-  ['TListAlias(Obj)[0]', null],
+  ['TWriterList(Obj)[0]', 'TWriter'],
+  ['TListAlias(Obj)[0]', 'TWriter'],
   ['Self[0]', null],
   // A type of a unit outside the project is not a project class of its name.
   ['(Obj as Vcl.Controls.TNames)', null],
@@ -30,9 +37,10 @@ const CALLS: Array<[string, string | null]> = [
   ['(Obj as Vcl.Controls.TBox.TInner)', null],
   // A cast, then members of what it gives.
   ['(Obj as TBox).Writers[0]', 'TWriter'],
+  ['(Obj as TWriterList)[0]', 'TWriter'],
   ['((Obj as TWriterList).Items[0])', 'TWriter'],
 ];
-const body = (header: string, lines = '') => `procedure ${header};\nbegin\n${lines}end;\n`;
+const body = (header: string, lines = '', locals = '') => `procedure ${header};\n${locals}begin\n${lines}end;\n`;
 const FILES: Record<string, string> = {
   'Writers.pas': `unit Writers;
 interface
@@ -42,8 +50,9 @@ type
   end;
   TWriterList = class
     procedure Add(const S: string);
-    property Items[I: Integer]: TWriter read GetItem;
+    property Items[I: Integer]: TWriter read GetItem; default;
   end;
+  TWriterDynArray = array of TWriter;
   TListAlias = TWriterList;
   TBox = class
   type
@@ -53,6 +62,7 @@ type
     end;
   var
     Writers: array of TWriter;
+    List: TWriterList;
     Theirs: array of Jobs.TNames;
   end;
 implementation
@@ -60,19 +70,21 @@ ${body('TWriter.Add(const S: string)')}end.
 `,
   'Jobs.pas': `unit Jobs;
 interface
-uses Writers;
+uses Writers, Generics.Collections;
 type
   TNames = class
     procedure Add(const S: string);
   end;
   TJob = class
+    FItems: TObjectList<TWriter>;
+    FDyn: TWriterDynArray;
     FList: TWriterList;
     FBoxes: array of TBox;
     FUnknown: TStringListArray;
-    procedure Add(Obj: TObject);
+    procedure Add(Obj: TObject; Param: TWriter);
   end;
 implementation
-${body('TNames.Add(const S: string)')}${body('TJob.Add(Obj: TObject)', CALLS.map(([receiver]) => `  ${receiver}.Add('x');\n`).join(''))}end.
+${body('TNames.Add(const S: string)')}${body('TJob.Add(Obj: TObject; Param: TWriter)', CALLS.map(([receiver]) => `  ${receiver}.Add('x');\n`).join(''), 'var\n  Local: array of TWriter;\n  P: ^TWriter;\n')}end.
 `,
 };
 

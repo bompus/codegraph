@@ -1,7 +1,8 @@
 //! What type a Pascal expression has, read from what it is written with: a
-//! chain of members, a typecast, an element of an array.
+//! chain of members, a typecast, a local, a function's result, an element.
 
 use super::super::pascal_overloads::past_text;
+use super::pascal_locals::{code_lines, pascal_result_text};
 use super::*;
 
 /// One link of an expression: `Items[I]` is `Items`, indexed; `TFoo.Create(Self)` two, the second called.
@@ -19,7 +20,7 @@ pub(super) fn closing(text: &str, open: usize) -> Option<usize> {
     let code = text.as_bytes();
     let (mut depth, mut at) = (0usize, open);
     while at < code.len() {
-        let past = past_text(code, at)?;
+        let past = past_text(code, at);
         if past > at {
             at = past;
             continue;
@@ -89,11 +90,21 @@ impl KernelResolver {
                 break None;
             }
             let Some(end) = closing(text, 0) else { return Ok(None) };
-            let rest = text[end + 1..].trim_start_matches(|c: char| c == '^' || c.is_whitespace());
-            if !rest.is_empty() {
-                let Some(links) = rest.strip_prefix('.').and_then(links_of) else { return Ok(None) };
-                members.push(links);
+            let past = |rest: &str, at: usize| at + rest[at..].len() - rest[at..].trim_start_matches(|c: char| c == '^' || c.is_whitespace()).len();
+            let mut at = past(text, end + 1);
+            let indexed = text[at..].starts_with('[');
+            if indexed {
+                let Some(end) = closing(text, at) else { return Ok(None) };
+                at = past(text, end + 1);
             }
+            let links = match &text[at..] {
+                "" => Vec::new(),
+                rest => match rest.strip_prefix('.').and_then(links_of) {
+                    Some(links) => links,
+                    None => return Ok(None),
+                },
+            };
+            members.push((indexed, links));
             text = text[1..end].trim();
         };
         let mut ty = if let Some(cast) = cast {
@@ -103,8 +114,9 @@ impl KernelResolver {
             let outer = outer(self, &links[0].name.to_lowercase())?;
             self.pascal_type_of_links(&links, outer, cls, r)?
         };
-        for links in members.iter().rev() {
-            ty = self.pascal_type_of_members((ty, false), links)?;
+        for (indexed, links) in members.iter().rev() {
+            let value = self.pascal_element_or(ty, *indexed)?;
+            ty = self.pascal_type_of_members((value, false), links)?;
         }
         Ok(ty)
     }
@@ -116,11 +128,14 @@ impl KernelResolver {
         let lower = head.name.to_lowercase();
         let file = r.file_path.as_str();
         let reached = if lower == "self" {
-            (cls.filter(|_| !head.indexed).map(|c| Arc::new(c.clone())), false)
-        } else if lower == "result" || (!head.called && self.pascal_declared_in_routine(&lower, r)?) {
-            return Ok(None);
+            (self.pascal_element_or(cls.map(|c| Arc::new(c.clone())), head.indexed)?, false)
+        } else if lower == "result" {
+            let result = self.pascal_routine_node(&r.from_node_id)?.and_then(|f| pascal_result_text(&f));
+            (self.pascal_type_of_text(&result.unwrap_or_default(), file, head.indexed, 0)?, false)
         } else if let Some(outer) = outer {
             self.pascal_reached(&outer, head)?
+        } else if let Some(local) = if head.called { None } else { self.pascal_local_type_text(&lower, r)? } {
+            (self.pascal_type_of_text(&local, file, head.indexed, 0)?, false)
         } else if let Some(decl) = self.pascal_declaration_in_scope(&lower, cls, r)? {
             self.pascal_reached(&decl.node, head)?
         } else if let (Some(unit), Some(first)) = (self.pascal_unit_file_named(&lower, file)?, rest.first()) {
@@ -132,7 +147,8 @@ impl KernelResolver {
             }
         } else if re!(r"^T[A-Z]").is_match(&head.name) {
             // A class the unit's `uses` don't show, by its name alone.
-            (self.pascal_class_named(&head.name, file)?.filter(|_| !head.indexed), !head.called)
+            let class = self.pascal_class_named(&head.name, file)?;
+            (self.pascal_element_or(class, head.indexed)?, !head.called && !head.indexed)
         } else {
             (None, false)
         };
@@ -169,23 +185,32 @@ impl KernelResolver {
 
     /// What a link that names a declaration reaches: the class (a value of it when called, a typecast), or a value of a type.
     fn pascal_reached(&mut self, decl: &KNode, link: &Link) -> Res<Reached> {
-        let is_class = CLASS_KINDS.contains(&decl.kind.as_str());
-        // (`TList(X)[0]` is an element, not the list.)
-        if link.indexed && (is_class || decl.kind == "type_alias") {
-            return Ok((None, false));
-        }
-        if is_class {
-            return Ok((Some(Arc::new(decl.clone())), !link.called));
+        let named = !link.called && !link.indexed;
+        if CLASS_KINDS.contains(&decl.kind.as_str()) {
+            return Ok((self.pascal_element_or(Some(Arc::new(decl.clone())), link.indexed)?, named));
         }
         if decl.kind == "type_alias" {
-            return Ok((self.pascal_class_named(&decl.name, &decl.file_path)?, !link.called));
+            return Ok((self.pascal_type_of_text(&decl.name, &decl.file_path, link.indexed, 0)?, named));
         }
         Ok((self.pascal_value_type(decl, link.indexed)?, false))
     }
 
-    /// The class a member's value is of: its declared type; indexed, the
-    /// element of an array, or what an array property gives.
+    /// A value's class, or indexed, what the class's default property gives.
+    fn pascal_element_or(&mut self, class: Option<Arc<KNode>>, indexed: bool) -> Res<Option<Arc<KNode>>> {
+        match class {
+            Some(class) if indexed => self.pascal_default_property_type(&class),
+            class => Ok(class),
+        }
+    }
+
+    /// The class a member's value is of: a declared type, a function's result;
+    /// indexed, the element of an array or a generic list, or what an array
+    /// property gives.
     fn pascal_value_type(&mut self, member: &KNode, indexed: bool) -> Res<Option<Arc<KNode>>> {
+        if pascal_is_routine(member) {
+            let Some(result) = pascal_result_text(member) else { return Ok(None) };
+            return self.pascal_type_of_text(&result, &member.file_path, indexed, 0);
+        }
         // An array property's declared type is its element's: `property Items[I: Integer]: TItem`.
         let array_property = indexed && member.kind == "property" && {
             let head = Self::cached_regex(&format!(r"(?i)\bproperty\s+{}\s*\[", regex::escape(&member.name)))?;
@@ -201,28 +226,52 @@ impl KernelResolver {
             }
         }
         let text = self.pascal_declared_type_text(member)?;
-        self.pascal_type_of_text(&text, &member.file_path, indexed && !array_property)
+        self.pascal_type_of_text(&text, &member.file_path, indexed && !array_property, 0)
     }
 
-    /// The class a written type names; for an indexed value, the element of an array.
-    fn pascal_type_of_text(&mut self, text: &str, from_file: &str, indexed: bool) -> Res<Option<Arc<KNode>>> {
-        let array = re!(r"(?i)^(?:packed\s+)?array\s*(?:\[[^\]]*\]\s*)?of\s+").find(text);
-        if indexed != array.is_some() {
-            return Ok(None);
-        }
+    /// The class a written type names; for an indexed value, the element of an
+    /// array (an alias of one too), of a generic collection (a dictionary's
+    /// value), or what a class's default array property gives.
+    fn pascal_type_of_text(&mut self, text: &str, from_file: &str, indexed: bool, depth: usize) -> Res<Option<Arc<KNode>>> {
+        let text = text.trim().trim_start_matches('^').trim_start();
         // (A generic instance, `TList<TFoo>`, is no class the project declares by that name.)
-        let name = re!(r"^&?([A-Za-z_][\w.]*)(\s*<)?").captures(&text[array.map_or(0, |m| m.end())..]).filter(|m| m.get(2).is_none());
-        name.map_or(Ok(None), |name| self.pascal_class_written(&name[1], from_file))
+        let name = re!(r"^&?([A-Za-z_][\w.]*)(\s*<)?").captures(text).filter(|m| m.get(2).is_none()).map(|m| m[1].to_string());
+        let element = if !indexed { None } else { re!(r"(?i)^(?:packed\s+)?array\s*(?:\[[^\]]*\]\s*)?of\s+&?([A-Za-z_][\w.]*)")
+            .captures(text)
+            .or_else(|| re!(r"^[A-Za-z_][\w.]*\s*<\s*(?:[^<>]*,\s*)?&?([A-Za-z_][\w.]*)\s*>").captures(text)) };
+        if let Some(element) = element {
+            return self.pascal_class_written(&element[1], from_file);
+        }
+        let Some(name) = name.filter(|_| depth <= 3) else { return Ok(None) };
+        // The first declaration in scope decides, a class or an alias.
+        let types = self.pascal_types_written(&name, &["class", "struct", "interface", "type_alias"], from_file)?;
+        if types.iter().any(|ty| ty.kind != "type_alias") {
+            let class = pascal_declaration_of(types.into_iter().filter(|ty| ty.kind != "type_alias").collect());
+            return self.pascal_element_or(class, indexed);
+        }
+        for alias in &types {
+            let aliased = self.pascal_aliased_type_text(alias)?;
+            let aliased = re!(r"(?i)^class\s+of\s+").replace(&aliased, "");
+            if let Some(ty) = self.pascal_type_of_text(&aliased, &alias.file_path, indexed, depth + 1)? {
+                return Ok(Some(ty));
+            }
+        }
+        Ok(None)
     }
 
-    /// The class a written name means in `from_file`: `Unit.TFoo` is that
-    /// unit's, whose name may leave out a namespace (`Vcl.Forms`), and
-    /// `TOuter.TInner` the class nested in that one. None for another unit's.
+    /// The class a written name means in `from_file`.
     fn pascal_class_written(&mut self, name: &str, from_file: &str) -> Res<Option<Arc<KNode>>> {
-        let parts: Vec<&str> = name.split('.').collect();
-        if parts.len() == 1 {
+        if !name.contains('.') {
             return self.pascal_class_named(name, from_file);
         }
+        Ok(pascal_declaration_of(self.pascal_types_written(name, CLASS_KINDS, from_file)?))
+    }
+
+    /// The types of `kinds` a written name means in `from_file`: `Unit.TFoo` is
+    /// that unit's, whose name may leave out a namespace (`Vcl.Forms`), and
+    /// `TOuter.TInner` the one nested in that class. None for another unit's.
+    fn pascal_types_written(&mut self, name: &str, kinds: &[&str], from_file: &str) -> Res<Vec<Arc<KNode>>> {
+        let parts: Vec<&str> = name.split('.').collect();
         let named = self.pascal_named(&parts[parts.len() - 1].to_lowercase())?;
         let called = |qn: String| named.iter().filter(move |n| n.qualified_name.eq_ignore_ascii_case(&qn)).cloned().collect::<Vec<_>>();
         for i in (1..parts.len()).rev() {
@@ -232,12 +281,29 @@ impl KernelResolver {
             }
             let Some(unit) = unit else { continue };
             let files = self.pascal_own_unit_files(&unit)?;
-            let there = called(parts[i..].join("::")).into_iter().filter(|n| files.contains(&n.file_path) && CLASS_KINDS.contains(&n.kind.as_str()));
-            if let Some(class) = pascal_declaration_of(there.collect()) {
-                return Ok(Some(class));
+            let there: Vec<_> = called(parts[i..].join("::")).into_iter().filter(|n| files.contains(&n.file_path) && kinds.contains(&n.kind.as_str())).collect();
+            if !there.is_empty() {
+                return Ok(there);
             }
         }
-        Ok(pascal_declaration_of(self.pascal_visible_named(&called(parts.join("::")), CLASS_KINDS, from_file)?))
+        self.pascal_visible_named(&called(parts.join("::")), kinds, from_file)
     }
 
+    /// What a class's default array property gives: `property Items[I: Integer]: TFoo …; default;`.
+    fn pascal_default_property_type(&mut self, cls: &KNode) -> Res<Option<Arc<KNode>>> {
+        for c in self.pascal_ancestors(cls)? {
+            let owner = c.qualified_name.to_lowercase();
+            let Some(source) = self.read_file(&c.file_path) else { continue };
+            let nodes = self.nodes_in_file(&c.file_path)?;
+            for n in nodes.iter().filter(|n| n.kind == "property" && pascal_owner_of(n) == owner) {
+                let row = (n.start_line - 1).max(0) as usize;
+                let head = code_lines(&source[row.min(source.len())..(row + 8).min(source.len())]).join(" ");
+                let default = Self::cached_regex(&format!(r"(?i)^\s*(?:class\s+)?property\s+{}\s*\[[^\]]*\][^;]*;\s*default\s*;", regex::escape(&n.name)))?;
+                if default.is_match(&head) {
+                    return self.pascal_value_type(n, false);
+                }
+            }
+        }
+        Ok(None)
+    }
 }
