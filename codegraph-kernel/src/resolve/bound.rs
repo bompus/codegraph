@@ -323,9 +323,11 @@ if site.language == "dart" && site.reference_kind == "calls" {
         // Specializations of the class's own member template, none the call's: what C++ finds is
         // the template, which has no body here, not a base's namesake (`IntCodec::Put` hides
         // `Codec::Put`).
-        if site.language == "cpp" && site.reference_kind == "calls" {
+        if matches!(site.language.as_str(), "cpp" | "objc") && site.reference_kind == "calls" {
             let family = self.nodes_by_qualified_name(&format!("{}::{}", owner.qualified_name, method))?;
             let family: Vec<_> = family.iter().filter(|n| n.kind == "method" && n.language == "cpp").cloned().collect();
+            let as_cpp = as_cpp_site(site, &family);
+            let site = as_cpp.as_ref().unwrap_or(site);
             if !family.is_empty() && self.cpp_specialization_pool(family, site).is_empty() { return Ok(None); }
         }
         // A db that may lack supertype edges (a pool worker's snapshot taken
