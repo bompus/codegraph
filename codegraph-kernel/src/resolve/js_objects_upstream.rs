@@ -115,7 +115,7 @@ impl KernelResolver {
         extent_lines[0] = js_slice(extent_lines[0], holder.start_column.max(0) as usize);
         let extent = strip_ts_comments(&extent_lines.join("\n"));
         let code: Vec<u16> = blank_string_contents(&extent).encode_utf16().collect();
-        let Some(open) = re!(r"^(?:[^=]|=>)*=\s*(?:(?:Object\.(?:freeze|seal)\s*)?\(\s*)*\{")
+        let Some(open) = re!(r"^(?:export\s+default\s*|(?:[^=]|=>)*=\s*)(?:(?:Object\.(?:freeze|seal)\s*)?\(\s*)*\{")
             .find(&String::from_utf16_lossy(&code))
             .map(|m| utf16_len(m.as_str()).saturating_sub(1))
         else { return Ok(None) };
@@ -484,10 +484,11 @@ impl KernelResolver {
         if self.member_call_receiver(r).is_none() { return Ok(false); }
         let Some(lines) = self.read_file(&r.file_path) else { return Ok(false) };
         let written = lines.get((r.line - 1).max(0) as usize).map(|l| names::js_slice(l, r.column.max(0) as usize)).unwrap_or("");
-        if !re!(r"^(?:this|super)(?-u:\b)").is_match(written) { return Ok(false); }
-        if target.kind != "function" { return Ok(true); }
+        // (`(this as any).m()` and `(<T>this).m()` are written on it too.)
+        if !re!(r"^(?:\(\s*|<[^<>()]*>\s*)*(?:this|super)(?-u:\b)").is_match(written) { return Ok(false); }
         let name = regex::escape(&target.name);
         if Self::cached_regex(&format!(r"\.\s*{name}\s*=\s*{name}(?:[^\w$]|$)"))?.is_match(lines.text()) { return Ok(false); }
+        if target.kind != "function" { return Ok(true); }
         // Where it starts: `function m (…)`, or the value of `const m = (…) =>`;
         // not a function assigned to a property or written as a member.
         let Some(source) = self.read_file(&target.file_path) else { return Ok(false) };
