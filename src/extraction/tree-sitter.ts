@@ -901,7 +901,7 @@ export class TreeSitterExtractor {
   // each assigned target is a genuine possible callee. Same-body locality is
   // the precision guard (the #932 table-dispatch philosophy scoped to locals).
   private cppLocalFnPtrs = new Map<string, Map<string, Set<string>>>();
-  private pascalRoutineIndex = new Map<string, Array<{ node: Node; signature: string; implemented: boolean; overloaded: boolean }>>();
+  private pascalRoutineIndex = new Map<string, Array<{ node: Node; signature: string; result: string; implemented: boolean; overloaded: boolean }>>();
   // Paren-less Pascal names (#2514): the names each routine or anonymous
   // method being walked declares itself (innermost last), the class the
   // routine belongs to, how many `with` bodies the walk is inside (a bare name
@@ -9240,17 +9240,19 @@ export class TreeSitterExtractor {
     }
   }
 
+  /** A type as written, without its spacing, comments and case. */
+  private pascalTypeText(node: SyntaxNode | null): string {
+    if (!node || node.type === 'comment') return '';
+    return node.childCount ? node.children.map((c) => this.pascalTypeText(c)).join('') : getNodeText(node, this.source).toLowerCase();
+  }
+
   /** Parameter types and modifiers identify overloads; names, grouping and defaults do not. */
   private pascalRoutineSignature(header: SyntaxNode): string {
-    const tokens = (node: SyntaxNode | null): string => {
-      if (!node || node.type === 'comment') return '';
-      return node.childCount ? node.children.map(tokens).join('') : getNodeText(node, this.source).toLowerCase();
-    };
     return (getChildByField(header, 'args')?.namedChildren ?? [])
       .filter((arg) => arg.type === 'declArg')
       .flatMap((arg) => {
         const modifier = arg.namedChildren.find((c) => c.type === 'kConst' || c.type === 'kVar' || c.type === 'kOut')?.type ?? '';
-        const type = tokens(getChildByField(arg, 'type'));
+        const type = this.pascalTypeText(getChildByField(arg, 'type'));
         return arg.namedChildren.filter((c) => c.type === 'identifier').map(() => `${modifier}:${type}`);
       }).join(';');
   }
@@ -9278,6 +9280,7 @@ export class TreeSitterExtractor {
     const candidate = {
       node,
       signature: this.pascalRoutineSignature(header),
+      result: this.pascalTypeText(getChildByField(header, 'type')),
       implemented: header.parent?.type === 'defProc',
       overloaded: header.namedChildren.some((c) => c.type === 'procAttribute' && c.namedChildren.some((a) => a.type === 'kOverload')),
     };
@@ -9328,7 +9331,12 @@ export class TreeSitterExtractor {
     const signature = this.pascalRoutineSignature(declProc);
     const matches = candidates.filter((candidate) => candidate.signature === signature);
     const args = getChildByField(declProc, 'args');
-    let candidate = matches.length === 1 ? matches[0] : undefined;
+    // Overloads can differ by their result type alone (`class operator
+    // Implicit`), and {$IFDEF} branches can write one header twice: the
+    // implementation is the first's that has none yet.
+    const result = this.pascalTypeText(getChildByField(declProc, 'type'));
+    const alike = matches.filter((candidate) => candidate.result === result);
+    let candidate = (alike.length > 0 ? alike : matches).find((c) => !c.implemented) ?? alike[0] ?? matches[0];
     // An unmatched, non-overloaded declaration is unique even when the body
     // qualifies a type differently; repeated headers can also omit parameters.
     if (
@@ -9338,6 +9346,8 @@ export class TreeSitterExtractor {
       candidate = candidates[0];
     }
     let routine = candidate?.node;
+    // A second implementation, another {$IFDEF} branch's, leaves the first one's range.
+    const located = candidate?.implemented === true;
     if (candidate) candidate.implemented = true;
 
     // No existing node? This is an implementation-only **free** procedure/function
@@ -9354,7 +9364,7 @@ export class TreeSitterExtractor {
       if (fnNode) routine = fnNode;
     }
 
-    if (routine) this.locatePascalRoutine(routine, node);
+    if (routine && !located) this.locatePascalRoutine(routine, node);
     const parentId = routine?.id ?? this.nodeStack[this.nodeStack.length - 1];
     if (!parentId) return;
 
