@@ -183,11 +183,8 @@ describe('a declaration with variance annotations parses in both walkers', () =>
       expect(getParser(language)!.parse(preParsed(file, source))!.rootNode.hasError).toBe(false);
     });
 
-    it.each(DECLARATIONS)(`${file}: the kernel reads %s itself`, (_name, source) => {
-      expect(kernel(file, source, language), 'the kernel deferred the file: it saw a parse error').not.toBeNull();
-    });
-
     it.each(DECLARATIONS)(`${file}: the kernel and the generic walker agree on %s`, (_name, source) => {
+      // `!`: null would mean the kernel left the file to the generic walker.
       expect(canon(kernel(file, source, language)!)).toEqual(canon(generic(file, source, language)));
     });
   }
