@@ -1,14 +1,16 @@
 /**
- * `codegraph affected` stops at a process boundary by default (#3320).
+ * `codegraph affected` stops between a client and its server by default (#3320).
  *
  * The tier pass links a client's literal HTTP call onto the route that serves
- * it, a queue job onto its consumer, an event onto its handler. Those links are
- * real at runtime, but a test on the other side mocks that boundary: an
- * Angular service's spec stubs `HttpClient`, so a change to the Spring
- * controller doesn't affect it. Following them turned one backend change into
- * the whole frontend's test run. `affected` now leaves them out, and
- * `--cross-tier` follows them again. The library call keeps its answer unless
- * asked.
+ * it, a socket event onto its handler. Those links are real at runtime, but a
+ * test on the other side mocks that boundary: an Angular service's spec stubs
+ * `HttpClient`, so a change to the Spring controller doesn't affect it.
+ * Following them turned one backend change into the whole frontend's test run.
+ * `affected` now leaves them out, and `--cross-tier` follows them again. The
+ * library call keeps its answer unless asked.
+ *
+ * A queue job's link is always followed: tests commonly run jobs inline, so a
+ * producer's test does run the consumer.
  *
  * Exercised end-to-end against the built binary.
  */
@@ -30,7 +32,7 @@ function affected(cwd: string, ...args: string[]): string[] {
   return out.split('\n').map((s) => s.trim()).filter(Boolean);
 }
 
-describe('codegraph affected — links across a process boundary (#3320)', () => {
+describe('codegraph affected — links between a client and its server (#3320)', () => {
   let root: string;
 
   beforeAll(async () => {
@@ -60,7 +62,7 @@ describe('codegraph affected — links across a process boundary (#3320)', () =>
       "import { loadItems } from './api'\n" +
         "test('loads items', () => loadItems())\n",
     );
-    // A producer, with its test, and the consumer another process runs.
+    // A queue producer, with its test, and the consumer.
     write('jobs/queue.ts', "import { Queue } from 'bullmq'\nexport const emailQueue = new Queue('email')\n");
     write(
       'jobs/signup.ts',
@@ -94,9 +96,8 @@ describe('codegraph affected — links across a process boundary (#3320)', () =>
     expect(affected(root, 'server/routes.js', '--cross-tier')).toEqual(['client/api.test.js', 'server/routes.test.js']);
   });
 
-  it('keeps a queue\'s producer out of a consumer\'s change, unless asked', () => {
-    expect(affected(root, 'jobs/email.processor.ts')).toEqual([]);
-    expect(affected(root, 'jobs/email.processor.ts', '--cross-tier')).toEqual(['jobs/signup.test.ts']);
+  it('selects a queue producer\'s test for a change to the consumer', () => {
+    expect(affected(root, 'jobs/email.processor.ts')).toEqual(['jobs/signup.test.ts']);
   });
 
   it('keeps the library call\'s answer unless asked to skip tiers', async () => {

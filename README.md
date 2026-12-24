@@ -843,7 +843,7 @@ codegraph affected src/auth.ts --filter "e2e/*"     # Whole-name glob; matches a
 | `-f, --filter <glob>` | Whole-name glob for test files: a pattern with no slash matches the file name at any depth; one with `/` matches from any folder boundary; a leading `/` or `./` anchors it at the project root; a trailing `/` takes everything under that folder | auto-detect |
 | `-j, --json` | Output as JSON | `false` |
 | `-q, --quiet` | Output file paths only | `false` |
-| `--cross-tier` | Also follow links across a process boundary: a client's HTTP call to its server's route, a queue job to its consumer, a socket event to its handler | `false` |
+| `--cross-tier` | Also follow links between a client and its server: an HTTP call to its route, a socket event to its handler | `false` |
 
 **CI/hook example:**
 

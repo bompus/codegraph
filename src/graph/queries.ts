@@ -126,7 +126,7 @@ export class GraphQueryManager {
    * Returns all files that import from this file.
    *
    * @param filePath - Path to the file
-   * @param opts - `skipTiers`: leave out links across a process boundary (#3320)
+   * @param opts - `skipTiers`: leave out links between a client and its server (#3320)
    * @returns Array of file paths that depend on this file
    */
   getFileDependents(filePath: string, opts: { skipTiers?: boolean } = {}): string[] {
