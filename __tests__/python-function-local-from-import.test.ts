@@ -132,9 +132,12 @@ describe('a from-import inside a Python function binds the name there only (#322
       'oneline.py': guarded('except ImportError: reverts = None'),
       'chained.py': guarded('except ImportError:\n    other = reverts = None'),
       'semicolon.py': guarded('except ImportError:\n    reverts = None; other = 1  # gone'),
+      'tuple.py': guarded('except ImportError:\n    other, reverts = None, None'),
+      'bracketed.py': guarded('except ImportError:\n    (reverts, other) = (None, None)'),
+      'single.py': guarded('except ImportError: reverts = (None)'),
       'other.py': guarded('except ImportError:\n    reverts = make(reverts=None)'),
     });
-    for (const file of ['tab.py', 'packed.py', 'oneline.py', 'chained.py', 'semicolon.py']) expect(callees(file, 'test_one'), file).toEqual(['reverts@pkg/core.py']);
+    for (const file of ['tab.py', 'packed.py', 'oneline.py', 'chained.py', 'semicolon.py', 'tuple.py', 'bracketed.py', 'single.py']) expect(callees(file, 'test_one'), file).toEqual(['reverts@pkg/core.py']);
     // (The module's own variable, not the import inside `setup`.)
     expect(callees('nested.py', 'test_one')).toEqual(['reverts@nested.py']);
     expect(callees('other.py', 'test_one')).not.toContain('reverts@pkg/core.py');

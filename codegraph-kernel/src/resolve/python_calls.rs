@@ -241,7 +241,7 @@ impl KernelResolver {
     pub(super) fn python_import_behind_none(&mut self, binding: &KBinding, r: &ResolveRefIn) -> Res<Option<KBinding>> {
         let Some(file) = self.read_file(&r.file_path) else { return Ok(None) };
         // (`name = None` anywhere on its line: `except ImportError: name = None`, `other = name = None`.)
-        let none = Self::cached_regex(&format!(r"(?:^|[;:=])\s*{}\s*(?::[^=;]*)?=\s*(?:[A-Za-z_]\w*\s*=\s*)*None\s*(?:;|$)", regex::escape(&binding.name)))?;
+        let none = Self::cached_regex(&format!(r"(?:^|[;:=])\s*{}\s*(?::[^=;]*)?=\s*(?:[A-Za-z_]\w*\s*=\s*)*(?:None|\(\s*None\s*\))\s*(?:;|$)", regex::escape(&binding.name)))?;
         let placeholder = file.python_file().stmt((binding.line - 1).max(0) as usize).is_some_and(|(_, code)| none.is_match(code));
         if !placeholder {
             return Ok(None);
