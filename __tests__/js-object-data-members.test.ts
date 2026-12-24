@@ -106,6 +106,9 @@ export function local() {\n  const INNER = {\n    /** zzlocal */\n    innerField
       return {
         'errors.ts': 'export class ParseError extends Error {}\nexport function fmt(x: string) { return x; }\nexport function compute() { return 1; }\n',
         'codes.ts': `import { compute } from './errors';\n${literal('ErrorCodes')}`,
+        // A bare name that is another script's function, beside a member of the same name.
+        'bare.js': `const BARE = {\n${documented ? '  /** Documented. */\n' : ''}  fmtBare: 1,\n};\nfunction run() { return fmtBare(BARE); }\n`,
+        'lib.js': 'function fmtBare() { return 1; }\n',
         'codes.vue': `<script>\nimport { compute } from './errors';\n${literal('VueCodes')}</script>\n`,
         'use.ts': `import { ParseError, fmt } from './errors';
 import { Widget } from 'some-package';
@@ -122,11 +125,12 @@ export function make(shape: Shape) { return new Widget(shape); }
       .map((e) => `${g.getNode(e.source)!.qualifiedName} -${e.kind}-> ${g.getNode(e.target)!.kind} ${g.getNode(e.target)!.qualifiedName} ${JSON.stringify(e.metadata ?? null)}`).sort();
     const without = links(await index(files(false)));
     const g = await index(files(true));
-    expect(members(g, 'codes.ts').length + members(g, 'codes.vue').length).toBe(12);
+    expect(['codes.ts', 'codes.vue', 'bare.js'].map((file) => members(g, file).length)).toEqual([6, 6, 1]);
+    expect(without.some((l) => l.startsWith('run -calls-> function fmtBare'))).toBe(true);
     expect(links(g)).toEqual(without);
     expect(without.some((l) => l.includes('-instantiates-> class ParseError'))).toBe(true);
     const report = buildDeadCodeReport(g, { kinds: ['field'] }); // Nor is one dead code for having no link.
-    expect([report.entries, report.excluded.declarations]).toEqual([[], report.candidates]);
+    expect([report.entries, report.excluded.declarations]).toEqual([[], 12]);
   });
 
   it('are no changed definition to a sync', async () => {
