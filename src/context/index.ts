@@ -1234,18 +1234,18 @@ export class ContextBuilder {
     // object of ten thousand. What says where a member belongs is what holds
     // it, so that is added: the nodes above it, up to the declaration.
     if (memberEntryIds) {
+      const placed = new Set<string>();
       for (const result of filteredResults) {
         if (!memberEntryIds.has(result.node.id)) continue;
         leafEntryIds.add(result.node.id);
         let id = result.node.id;
-        for (let level = 0; level < MEMBER_OWNER_MAX_LEVELS; level++) {
+        for (let level = 0; level < MEMBER_OWNER_MAX_LEVELS && !placed.has(id); level++) {
+          placed.add(id);
           const held = this.queries.getIncomingEdges(id, ['contains'])[0];
           const owner = held ? this.queries.getNodeById(held.source) : null;
           if (!held || !owner || owner.kind === 'file') break;
-          if (!nodes.has(owner.id)) {
-            nodes.set(owner.id, owner);
-            edges.push(held);
-          }
+          nodes.set(owner.id, owner);
+          edges.push(held);
           if (!MEMBER_NODE_KINDS.includes(owner.kind)) break;
           id = owner.id;
         }
@@ -1393,7 +1393,8 @@ export class ContextBuilder {
     }
     const rootSet = new Set(roots);
     for (const [, nodeIds] of fileCounts) {
-      if (nodeIds.length <= maxPerFile) continue;
+      // (An answer of members is small, and each needs what holds it.)
+      if (nodeIds.length <= maxPerFile || memberEntryIds) continue;
       // Sort: entry points first, then classes/interfaces, then others
       const kindPriority: Record<string, number> = {
         class: 3, interface: 3, struct: 3, trait: 3, protocol: 3, enum: 3,

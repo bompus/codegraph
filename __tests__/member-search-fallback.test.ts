@@ -48,6 +48,16 @@ export function area(shape: Shape) { return shape.width; }
     expect(await held(g, 'zzabsenttoken')).toEqual([]);
   });
 
+  it('joins every member to its declaration, and keeps the declarations when one file has many', async () => {
+    const g = await index({ ...FILES, 'dates.ts': ['A', 'B', 'C'].map((n) => `export interface Row${n} {\n  zzstamp: number;\n}\n`).join('') });
+    const joined = async (query: string) => {
+      const answer = await g.findRelevantContext(query);
+      return answer.edges.map((e) => `${answer.nodes.get(e.source)?.name} ${e.kind} ${answer.nodes.get(e.target)?.name}`).sort();
+    };
+    expect(await joined('width height')).toEqual(['Shape contains height', 'Shape contains width']);
+    expect(await joined('zzstamp')).toEqual(['RowA contains zzstamp', 'RowB contains zzstamp', 'RowC contains zzstamp']);
+  });
+
   it('leaves a question a declaration matches, or one that names its kinds, as it was', async () => {
     const g = await index(FILES);
     expect(await held(g, 'Shape')).toContain('interface Shape');
