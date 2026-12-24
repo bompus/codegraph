@@ -4,8 +4,9 @@
  * spelling before PHP 5.3), names one file as surely as a plain literal does,
  * so it gets the same file-to-file `imports` edge (#3298). `dirname(__DIR__)`
  * and `dirname(__FILE__, 2)` climb one directory. Anything else built at run
- * time (`$_SERVER['DOCUMENT_ROOT'] . '/x.php'`, `$base . '/x.php'`) stays
- * unlinked, as does a path that is no file of the project.
+ * time (`$base . '/x.php'`) stays unlinked, as does a path that is no file of
+ * the project, and `$_SERVER['DOCUMENT_ROOT'] . '/x.php'` links only under a
+ * `codegraph.json` `webRoot` (php-web-root-includes.test.ts).
  */
 import { afterEach, describe, expect, it } from 'vitest';
 import * as fs from 'fs';
@@ -255,7 +256,43 @@ function load() {
 `,
       paths: [
         './inc/a.php', './inc/b.php', './inc/c.php', '../../shared/d.php', '../../e.php', './f.php',
-        './g.php', './inc/double.php', `${up15}sixteen.php`, 'plain.php', './dot.php', './in_function.php',
+        './g.php', './inc/double.php', `${up15}sixteen.php`, "$_SERVER['DOCUMENT_ROOT']/docroot.php", 'plain.php', './dot.php',
+        './in_function.php',
+      ],
+    },
+    {
+      // The web server's root: written behind PHP_DOCUMENT_ROOT for the
+      // resolver to place under `codegraph.json`'s `webRoot`.
+      name: 'document-root',
+      src: String.raw`<?php
+require $_SERVER['DOCUMENT_ROOT'] . '/inc/a.php';
+require_once($_SERVER["DOCUMENT_ROOT"] . "/inc/b.php");
+include $_SERVER[ 'DOCUMENT_ROOT' ] . DIRECTORY_SEPARATOR . 'inc' . \DIRECTORY_SEPARATOR . 'c.php';
+include_once $_SERVER['DOCUMENT_ROOT'] . '/../lib/d.php';
+require $_SERVER['DOCUMENT_ROOT'] . 'no_slash.php';
+require $_SERVER['DOCUMENT_ROOT'] . '/dir/';
+require $_SERVER['DOCUMENT_ROOT'] . '/inc//double.php';
+require $_SERVER['DOCUMENT_ROOT'];
+require $_SERVER['document_root'] . '/lower-key.php';
+require $_SERVER['DOCUMENT_ROOT '] . '/spaced-key.php';
+require $_SERVER["DOCUMENT_\x52OOT"] . '/escaped-key.php';
+require $_server['DOCUMENT_ROOT'] . '/lower-var.php';
+require $_ENV['DOCUMENT_ROOT'] . '/env.php';
+require $GLOBALS['_SERVER']['DOCUMENT_ROOT'] . '/globals.php';
+require $_SERVER['DOCUMENT_ROOT'] . "/inc/{$name}.php";
+require $_SERVER['DOCUMENT_ROOT'] . '/a.php' . $suffix;
+require "{$_SERVER['DOCUMENT_ROOT']}/interpolated.php";
+require '$_SERVER[DOCUMENT_ROOT]/literal.php';
+function load() {
+    require $_SERVER['DOCUMENT_ROOT'] . '/in_function.php';
+}
+`,
+      paths: [
+        "$_SERVER['DOCUMENT_ROOT']/inc/a.php", "$_SERVER['DOCUMENT_ROOT']/inc/b.php",
+        "$_SERVER['DOCUMENT_ROOT']/inc/c.php", "$_SERVER['DOCUMENT_ROOT']/../lib/d.php",
+        // A doubled `/` is one, as it is behind `__DIR__` above and as PHP opens it.
+        "$_SERVER['DOCUMENT_ROOT']/inc/double.php",
+        '$_SERVER[DOCUMENT_ROOT]/literal.php', "$_SERVER['DOCUMENT_ROOT']/in_function.php",
       ],
     },
     {

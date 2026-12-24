@@ -216,7 +216,7 @@ impl KernelResolver {
         };
         let mut candidates: Vec<Arc<KNode>> = Vec::new();
         for n in raw.iter() {
-            if !TYPE_OWNER_KINDS.contains(&n.kind.as_str()) || n.language != r.language {
+            if !TYPE_OWNER_KINDS.contains(&n.kind.as_str()) || !(n.language == r.language || objcpp_reaches(n, r)) {
                 continue;
             }
             if !self.is_visible_across_files(n, r)? {
@@ -224,6 +224,8 @@ impl KernelResolver {
             }
             candidates.push(n.clone());
         }
+        // A type of the caller's own language comes before the other half of a `.mm` file.
+        if candidates.iter().any(|n| n.language == r.language) { candidates.retain(|n| n.language == r.language); }
         let local: Vec<Arc<KNode>> = candidates
             .iter()
             .filter(|n| n.file_path == r.file_path)
@@ -321,9 +323,11 @@ if site.language == "dart" && site.reference_kind == "calls" {
         // Specializations of the class's own member template, none the call's: what C++ finds is
         // the template, which has no body here, not a base's namesake (`IntCodec::Put` hides
         // `Codec::Put`).
-        if site.language == "cpp" && site.reference_kind == "calls" {
+        if matches!(site.language.as_str(), "cpp" | "objc") && site.reference_kind == "calls" {
             let family = self.nodes_by_qualified_name(&format!("{}::{}", owner.qualified_name, method))?;
             let family: Vec<_> = family.iter().filter(|n| n.kind == "method" && n.language == "cpp").cloned().collect();
+            let as_cpp = as_cpp_site(site, &family);
+            let site = as_cpp.as_ref().unwrap_or(site);
             if !family.is_empty() && self.cpp_specialization_pool(family, site).is_empty() { return Ok(None); }
         }
         // A db that may lack supertype edges (a pool worker's snapshot taken
@@ -786,6 +790,10 @@ if site.language == "dart" && site.reference_kind == "calls" {
     /// declared in the owner's file (Go: its package directory; C++: anywhere),
     /// the lone candidate or the owner-file one.
     fn own_bound_member(&mut self, owner: &KNode, method: &str, site: &ResolveRefIn) -> Res<Option<Arc<KNode>>> {
+        // PHP method names ignore case.
+        if site.language == "php" {
+            return self.php_own_method(owner, method);
+        }
         let members: Vec<Arc<KNode>> = self
             .nodes_by_qualified_name(&format!("{}::{}", owner.qualified_name, method))?
             .iter()
@@ -793,14 +801,18 @@ if site.language == "dart" && site.reference_kind == "calls" {
                 (n.kind == "method"
                     || (n.kind == "field"
                         && (site.language == "c" || site.language == "cpp")))
-                    && same_language_family(&n.language, &site.language)
+                    && member_reaches(n, site)
                     && (n.file_path == owner.file_path
                         || (site.language == "go"
                             && pos_dirname(&n.file_path) == pos_dirname(&owner.file_path))
-                        || site.language == "cpp")
+                        || site.language == "cpp"
+                        || objcpp_reaches(n, site))
             })
             .cloned()
             .collect();
+        // Objective-C code in a `.mm` file calls them as C++ code does.
+        let as_cpp = as_cpp_site(site, &members);
+        let site = as_cpp.as_ref().unwrap_or(site);
         // Of a member template's explicit specializations, the one the call's template arguments
         // name (cpp_specialization_pool).
         let members = self.cpp_specialization_pool(members, site);
@@ -906,7 +918,8 @@ if site.language == "dart" && site.reference_kind == "calls" {
             .iter()
             // Scala singletons can inherit members even though they cannot be parents.
             .filter(|n| {
-                n.language == r.language
+                // (Objective-C code in a `.mm` file has C++ types too.)
+                (n.language == r.language || (r.language == "objc" && objcpp_reaches(n, r)))
                     && (is_supertype_bearing_kind(&n.kind) || (n.language == "scala" && n.kind == "module"))
             })
             .cloned()
@@ -1341,7 +1354,7 @@ Ok(self.dart_member_of(type_name, method, r, false)?
             .iter()
             .filter(|m| {
                 m.kind == "method"
-                    && same_language_family(&m.language, &r.language)
+                    && member_reaches(m, r)
                     && (m.qualified_name == want
                         || (!exact && m.qualified_name.ends_with(&format!("::{}", want))))
             })
@@ -1400,6 +1413,9 @@ Ok(self.dart_member_of(type_name, method, r, false)?
             }
             return Ok(None);
         }
+        // Objective-C code in a `.mm` file calls them as C++ code does.
+        let as_cpp = as_cpp_site(r, &matches);
+        let r = as_cpp.as_ref().unwrap_or(r);
         // Of a member template's explicit specializations, the one the call's template arguments
         // name; none of them when it names another (cpp_specialization_pool).
         let matches = self.cpp_specialization_pool(matches, r);
@@ -1552,7 +1568,7 @@ Ok(self.dart_member_of(type_name, method, r, false)?
         let mut members: Vec<Arc<KNode>> = self
             .nodes_by_qualified_name(&format!("{}::{}", ty.qualified_name, method))?
             .iter()
-            .filter(|m| m.kind == "method" && same_language_family(&m.language, &r.language))
+            .filter(|m| m.kind == "method" && member_reaches(m, r))
             .cloned()
             .collect();
         // An extension member is qualified by its receiver type's written
@@ -1570,7 +1586,7 @@ Ok(self.dart_member_of(type_name, method, r, false)?
                 let extension: Vec<Arc<KNode>> = self
                     .nodes_by_qualified_name(&format!("{}::{}", ty.name, method))?
                     .iter()
-                    .filter(|m| m.kind == "method" && same_language_family(&m.language, &r.language))
+                    .filter(|m| m.kind == "method" && member_reaches(m, r))
                     .cloned()
                     .collect();
                 members.extend(extension);

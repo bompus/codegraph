@@ -316,7 +316,41 @@ impl KernelResolver {
     ) -> Res<Option<String>> {
         let base_path = pos_resolve(from_dir, import_path);
         let relative_path = pos_relative(&self.root_abs, &base_path);
-        Ok(self.probe_extensions(&relative_path, language))
+        let hit = self.probe_extensions(&relative_path, language);
+        // A folder's `package.json` `main` comes before its index files and
+        // after a file of its name, as Node and the bundlers load a folder.
+        // Nix, Python and the rest load one their own way. (Without an index
+        // file the hit is the folder itself, which is no indexed file.)
+        let index_file = |file: &str| file.strip_prefix(&relative_path)
+            .is_some_and(|rest| rest.trim_start_matches('/').starts_with("index.") && (rest.starts_with('/') || relative_path.is_empty()));
+        if matches!(language, "javascript" | "typescript" | "tsx" | "jsx") && hit.as_deref().is_none_or(|file| index_file(file) || !self.known_file(file)) {
+            if let Some(main) = self.folder_main(&relative_path) {
+                let entry = pos_relative(&self.root_abs, &pos_resolve(&base_path, &main));
+                if !entry.is_empty() && !escapes_root(&entry) {
+                    if let Some(entry) = self.indexed_target(&entry, language) {
+                        return Ok(Some(entry));
+                    }
+                }
+            }
+        }
+        Ok(hit)
+    }
+
+    /// The `main` of the `package.json` in `dir`, a byte-order mark skipped as
+    /// Node skips it. A sync sees an edit to one through the module-config
+    /// snapshot (`getModuleConfigSnapshot`).
+    fn folder_main(&mut self, dir: &str) -> Option<String> {
+        if escapes_root(dir) {
+            return None;
+        }
+        let path = if dir.is_empty() { "package.json".to_string() } else { format!("{dir}/package.json") };
+        let manifest = self.read_file(&path)?;
+        let text = manifest.text().trim_start_matches('\u{feff}');
+        let main: String = self.conn().ok()?
+            .query_row("SELECT json_extract(?1, '$.main') WHERE json_type(?1, '$.main') = 'text'", [text], |row| row.get(0))
+            .ok()?;
+        let main = main.trim();
+        (!main.is_empty()).then(|| main.to_string())
     }
 
     /// The first existing file among `base` + each of the language's
@@ -1151,6 +1185,17 @@ impl KernelResolver {
         // is loaded exactly as written: PHP adds no extension (#3298). A path
         // that names no indexed file is a dead end, never a name match.
         if is_php_include_path_ref(r) {
+            // `$_SERVER['DOCUMENT_ROOT'] . '/x.php'` goes under the web root,
+            // exactly as written and never outside the project. Without one it
+            // names nothing: a guess at the project root would link
+            // `public/index.php`'s `/config.php` to the root's config.php.
+            if let Some(written) = r.reference_name.strip_prefix(crate::php::imports::DOCUMENT_ROOT) {
+                let Some(root) = self.php_web_root.clone() else { return Ok(None) };
+                let target = pos_relative(&self.root_abs, &pos_resolve(&self.root_abs, format!("{root}{written}").trim_start_matches('/')));
+                if escapes_root(&target) || !self.file_exists(&target) { return Ok(None); }
+                return Ok(self.nodes_in_file(&target)?.iter().find(|n| n.kind == "file")
+                    .map(|n| KCand { node: n.clone(), confidence: 0.9, resolved_by: "import" }));
+            }
             let from_dir = pos_dirname(&pos_join(&self.root_abs, &r.file_path)).to_string();
             let rel = pos_relative(&self.root_abs, &pos_resolve(&from_dir, &r.reference_name));
             let resolved = if self.file_exists(&rel) {
@@ -1304,11 +1349,36 @@ impl KernelResolver {
             }
         }
 
+        // An import a function or block holds (`const { x } = await import('./a')`)
+        // binds the name there alone: of the bindings around the ref the
+        // innermost is its own, and outside them all only the module's count.
+        // (The class of a receiver, `Emails` for `this.emails.send()`, is asked
+        // for where it isn't written: its binding is wherever the field was set.)
+        let head = r.reference_name.split('.').next().unwrap_or("");
+        let mut scoped = None;
+        if is_esm_import_language(&r.language) && imports.iter().any(|i| i.local_name == head) {
+            let rows = self.bindings(&r.file_path)?;
+            let own = || rows.iter().filter(|b| b.kind == "import" && b.name == head);
+            if own().any(|b| b.is_scoped_import()) {
+                let around = own()
+                    .filter(|b| !b.is_scoped_import() || b.scope_start <= r.line && r.line <= b.scope_end)
+                    .min_by_key(|b| (!b.is_scoped_import(), b.scope_end - b.scope_start));
+                if let Some(b) = around {
+                    scoped = Some((b.target_spec.clone().unwrap_or_default(), b.target_name.clone().unwrap_or_else(|| b.name.clone())));
+                } else {
+                    let lines = self.read_file(&r.file_path);
+                    let line = lines.as_ref().and_then(|l| l.get((r.line - 1).max(0) as usize));
+                    if line.is_some_and(|l| super::cpp_implicit_this::contains_word(l, head)) {
+                        return Ok(None);
+                    }
+                }
+            }
+        }
         for imp in imports.iter() {
             let is_member = r
                 .reference_name
                 .starts_with(&format!("{}.", imp.local_name));
-            if imp.local_name != r.reference_name && !is_member {
+            if imp.local_name != r.reference_name && !is_member || scoped.as_ref().is_some_and(|(source, name)| *source != imp.source || *name != imp.exported_name) {
                 continue;
             }
             let mut resolved_path =
@@ -1394,6 +1464,28 @@ impl KernelResolver {
             }
             if target.is_none() {
                 target = self.find_exported_symbol(&resolved_path, &want, &r.language, &mut visited, 0)?;
+            }
+            // A name the module exports as a namespace is that module, as
+            // `import * as` of it is: its member is what the module exports.
+            if target.is_none() && !imp.is_namespace && is_esm_import_language(&r.language) {
+                if let Some(module) = self.namespace_export_module(&resolved_path, &want.exported_name, &r.language)? {
+                    let node = if is_member {
+                        let member = &r.reference_name[imp.local_name.len() + 1..];
+                        let want = ExportWant {
+                            is_default: false,
+                            is_namespace: true,
+                            exported_name: member.split('.').next().unwrap_or("").to_string(),
+                            member_name: Some(member.to_string()),
+                        };
+                        self.find_exported_symbol(&module, &want, &r.language, &mut HashSet::new(), 0)?
+                    } else if r.reference_kind == "imports" {
+                        self.nodes_in_file(&module)?.iter().find(|n| n.kind == "file").cloned()
+                    } else {
+                        None
+                    };
+                    if let Some(node) = node { return Ok(Some(KCand { node, confidence: 0.9, resolved_by: "import" })); }
+                    continue;
+                }
             }
             let target = if target.is_none() && r.language == "python" { self.python_module_symbol(&resolved_path,want.member_name.as_deref().unwrap_or(&want.exported_name),0,&mut HashSet::new())? } else { target };
             // `named.second()` through a default binding (`require('./m')`, a
@@ -1493,7 +1585,10 @@ impl KernelResolver {
                 if r.reference_kind == "calls"
                     && (target.kind == "function" || target.kind == "method")
                 {
-                    return Ok(None);
+                    // `fn.call(…)` and `fn.apply(…)` run it, and `fn.bind(…)` hands it on.
+                    let runs = matches!(&r.reference_name[imp.local_name.len() + 1..], "call" | "apply" | "bind");
+                    let runs = runs && target.kind == "function" && is_js_family(&r.language);
+                    return Ok(runs.then_some(KCand { node: target, confidence: 0.9, resolved_by: "import" }));
                 }
             }
             return Ok(Some(KCand {
@@ -1687,8 +1782,8 @@ impl KernelResolver {
     }
 
     /// A member call on a module's anonymous default instance,
-    /// `export default new ApiClient()`: the method on the class the
-    /// exporting module binds to that name.
+    /// `export default new ApiClient()` or `module.exports = new ApiClient()`:
+    /// the method on the class the exporting module binds to that name.
     fn resolve_default_instance_member(
         &mut self,
         module_path: &str,
@@ -1697,7 +1792,7 @@ impl KernelResolver {
     ) -> Res<Option<KCand>> {
         let Some(lines) = self.read_file(module_path) else { return Ok(None) };
         let text = lines.text();
-        let Some((type_name, at)) = re!(r"(?m)^[ \t]*export[ \t]+default[ \t]+new[ \t]+([A-Za-z_$][A-Za-z0-9_$]*)[ \t]*[(<]")
+        let Some((type_name, at)) = re!(r"(?m)^[ \t]*(?:export[ \t]+default|(?:exports[ \t]*=[ \t]*)?module\.exports[ \t]*=)[ \t]*new[ \t]+([A-Za-z_$][A-Za-z0-9_$]*)[ \t]*(?:[(<;]|$)")
             .captures(text)
             .and_then(|c| c.get(1))
             .map(|m| (m.as_str().to_string(), m.start()))
@@ -2289,7 +2384,10 @@ impl KernelResolver {
         r: &ResolveRefIn,
         local_name: &str,
     ) -> Res<Option<Arc<KNode>>> {
-        if !is_static_member_container(&container.kind) {
+        // A JS constructor function's static methods (`Model.insertMany =
+        // function () {…}`) are reached the same way; what it nests is not.
+        let constructor_fn = container.kind == "function" && is_js_family(&container.language);
+        if !is_static_member_container(&container.kind) && !constructor_fn {
             return Ok(None);
         }
         let chain = js_slice(&r.reference_name, utf16_len(local_name) + 1);
@@ -2303,7 +2401,7 @@ impl KernelResolver {
         let candidates: Vec<Arc<KNode>> = self
             .nodes_by_qualified_name(&member_qn)?
             .iter()
-            .filter(|n| n.file_path == container.file_path)
+            .filter(|n| n.file_path == container.file_path && (!constructor_fn || (n.kind == "method" && n.is_static)))
             .cloned()
             .collect();
         if candidates.is_empty() {

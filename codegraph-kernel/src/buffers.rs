@@ -209,16 +209,42 @@ pub const NONE_STR: StrRef = (NONE, 0);
 
 /// UTF-8 string arena. Strings are appended verbatim; no dedup (per-file
 /// buffers are transient and small — intern later if profiling says so).
-#[derive(Default)]
+///
+/// It holds at most `limit` bytes, the budget `stack::run_guarded` arms for
+/// the extraction (read once, when the walker makes its arena). A string that
+/// would take it past the budget is not copied: `put` returns an empty
+/// reference and trips the guard, which unwinds every walker and defers the
+/// file (stack.rs). The budget is under 4 GiB, so an offset never wraps.
 pub struct Arena {
     buf: Vec<u8>,
+    limit: usize,
+}
+
+impl Default for Arena {
+    fn default() -> Self {
+        Arena { buf: Vec::new(), limit: crate::stack::arena_limit() }
+    }
 }
 
 impl Arena {
     pub fn put(&mut self, s: &str) -> StrRef {
         let off = self.buf.len() as u32;
+        if !self.fits(s.len()) {
+            return (off, 0);
+        }
         self.buf.extend_from_slice(s.as_bytes());
         (off, s.len() as u32)
+    }
+
+    /// Whether `len` more bytes stay within the budget; trips the guard when
+    /// they would not.
+    #[inline]
+    fn fits(&self, len: usize) -> bool {
+        if len <= self.limit - self.buf.len() {
+            return true;
+        }
+        crate::stack::pass_arena_budget();
+        false
     }
 
     /// `put`, or NONE_STR for an absent string.
@@ -234,6 +260,11 @@ impl Arena {
     pub fn put_list(&mut self, items: &[String]) -> StrRef {
         if items.is_empty() {
             return NONE_STR;
+        }
+        // Checked before the join, so an over-budget list is never built.
+        let joined_len = items.iter().map(String::len).sum::<usize>() + items.len() - 1;
+        if !self.fits(joined_len) {
+            return (self.buf.len() as u32, 0);
         }
         let joined = items.join("\0");
         self.put(&joined)
@@ -327,7 +358,7 @@ pub const EXPORT_PUBLIC: u8 = 6;
 ///   24  str  target spec (import / re-export specifier, NONE otherwise)
 ///   32  str  target name (imported / re-exported name; `default`, `*`)
 ///   40  str  exported as (NONE when not exported)
-///   48  str  storage (language visibility word, NONE for JS/TS)
+///   48  str  storage (language visibility word; for JS/TS, `scoped` on an import a function or block holds)
 ///   56  u32  line of the binding site
 ///   60  u32  pad
 pub struct BindingRow {

@@ -190,7 +190,7 @@ impl KernelResolver {
             }
         };
         Ok(self
-            .kotlin_declared_type_in(&text, name, &at, 0)?
+            .kotlin_declared_type_in(&text, name, &at)?
             .map(|d| match d {
                 KotlinDeclared::Type(t) => t,
                 KotlinDeclared::External => KOTLIN_EXTERNAL.to_string(),
@@ -240,13 +240,13 @@ impl KernelResolver {
                 let from = ((property.start_line - 1).max(0) as usize).min(lines.len());
                 let to = (property.end_line.max(0) as usize).clamp(from, lines.len());
                 let text = lines[from..to].join("\n");
-                self.kotlin_declared_type_in(&text, name, &at, 0)?
+                self.kotlin_declared_type_in(&text, name, &at)?
             }
             None => {
                 let lines = self.kotlin_file_lines(&owner.file_path);
                 let Some(lines) = lines else { return Ok(Some(None)) };
                 let header = self.kotlin_class_header(owner, &in_file, &lines);
-                self.kotlin_declared_type_in(&header, name, &at, 0)?
+                self.kotlin_declared_type_in(&header, name, &at)?
             }
         };
         Ok(Some(result.map(|d| match d {
@@ -306,6 +306,37 @@ impl KernelResolver {
         Ok(None)
     }
 
+    /// What an alias names (`val a = b`), three aliases deep at most, counted
+    /// over the whole walk: one that goes on through a property or a superclass
+    /// can come back to where it started (#3527).
+    fn kotlin_through_alias<T>(&mut self, read: impl FnOnce(&mut Self) -> Res<Option<T>>) -> Res<Option<T>> {
+        if self.kotlin_alias_depth >= 3 {
+            return Ok(None);
+        }
+        self.kotlin_alias_depth += 1;
+        let found = read(self);
+        self.kotlin_alias_depth -= 1;
+        found
+    }
+
+    /// For code on `r`'s line that is in no function (a property's initializer,
+    /// a class header, top-level code), the spans of lines that declare nothing
+    /// it can name: a function's, and those of a class that isn't around it.
+    /// Empty inside a function.
+    pub(super) fn kotlin_hidden_spans(&mut self, r: &ResolveRefIn) -> Res<Vec<(i64, i64)>> {
+        let nodes = self.nodes_in_file(&r.file_path)?;
+        let holds = |n: &KNode| n.start_line <= r.line && n.end_line >= r.line;
+        let function = |n: &KNode| matches!(n.kind.as_str(), "function" | "method");
+        if nodes.iter().any(|n| function(n) && holds(n)) {
+            return Ok(Vec::new());
+        }
+        Ok(nodes
+            .iter()
+            .filter(|n| function(n) || matches!(n.kind.as_str(), "class" | "interface" | "enum") && !holds(n))
+            .map(|n| (n.start_line, n.end_line))
+            .collect())
+    }
+
     /// The type a Kotlin declaration of `name` in `text` gives it: `name:
     /// Type`, a constructor call `name = Type(…)`, or a call `name =
     /// Owner.fn(…)` / `name = fn(…)`, typed by `fn`'s declared return type.
@@ -316,7 +347,6 @@ impl KernelResolver {
         text: &str,
         name: &str,
         r: &ResolveRefIn,
-        depth: u32,
     ) -> Res<Option<KotlinDeclared>> {
         let escaped = regex::escape(name);
         // A package written before the type is dropped by kotlin_type_name.
@@ -334,8 +364,8 @@ impl KernelResolver {
         ))?;
         if let Some(m) = alias.captures(text) {
             let other = m[1].to_string();
-            if other != name && depth < 3 {
-                return self.kotlin_receiver_declared_type(&other, r, depth + 1);
+            if other != name {
+                return self.kotlin_through_alias(|this| this.kotlin_receiver_declared_type(&other, r));
             }
         }
         // `(` or a trailing lambda `{`: `Thread { … }`, `thread { … }`.
@@ -385,7 +415,7 @@ impl KernelResolver {
                 .captures(text)
                 .map(|m| m[1].to_string());
             let Some(arg) = arg.filter(|arg| arg != name) else { return Ok(None) };
-            let arg_type = self.infer_local_receiver_type(&arg, r, false)?;
+            let arg_type = self.kotlin_through_alias(|this| this.infer_local_receiver_type(&arg, r, false))?;
             return Ok(arg_type
                 .filter(|t| t.chars().next().is_some_and(|c| c.is_ascii_uppercase()))
                 .map(KotlinDeclared::Type));
@@ -516,7 +546,7 @@ impl KernelResolver {
     /// function) — each outer function above the nested one, whose locals it
     /// captures. Lines of a function nested in a scanned one that does not
     /// enclose `r` are skipped: its locals are not visible. Outside any
-    /// function, every line above the call.
+    /// function, the lines above the call that such code sees.
     fn kotlin_local_scan_lines(&mut self, r: &ResolveRefIn, line_count: usize) -> Res<Vec<usize>> {
         let call_idx = ((r.line - 1).max(0) as usize).min(line_count.saturating_sub(1));
         let fns: Vec<Arc<KNode>> = self
@@ -535,7 +565,8 @@ impl KernelResolver {
         enclosing.sort_by_key(|n| std::cmp::Reverse(n.start_line));
         let mut out: Vec<usize> = Vec::new();
         if enclosing.is_empty() {
-            return Ok((0..=call_idx).rev().collect());
+            let hidden = self.kotlin_hidden_spans(r)?;
+            return Ok((0..=call_idx).rev().filter(|i| !hidden.iter().any(|(from, to)| (*from..=*to).contains(&(*i as i64 + 1)))).collect());
         }
         let mut hi = call_idx;
         for func in &enclosing {
@@ -599,7 +630,6 @@ impl KernelResolver {
         &mut self,
         name: &str,
         r: &ResolveRefIn,
-        depth: u32,
     ) -> Res<Option<KotlinDeclared>> {
         let mut local_declared = false;
         if let Some(lines) = self.kotlin_file_lines(&r.file_path) {
@@ -610,7 +640,11 @@ impl KernelResolver {
                 if line.len() > 10_000 || !declares.is_match(line) {
                     continue;
                 }
-                if let Some(local) = self.kotlin_declared_type_in(line, name, r, depth)? {
+                // Read where it is written: what `val a = b` names is the `b` in
+                // scope on that line, not one declared between it and the call.
+                let mut at = r.clone();
+                at.line = i as i64 + 1;
+                if let Some(local) = self.kotlin_declared_type_in(line, name, &at)? {
                     return Ok(Some(local));
                 }
                 local_declared = true;
@@ -701,7 +735,7 @@ impl KernelResolver {
         let mut ty: Option<String> = if owner.is_some() {
             None
         } else {
-            match self.kotlin_receiver_declared_type(segments[0], r, 0)? {
+            match self.kotlin_receiver_declared_type(segments[0], r)? {
                 Some(KotlinDeclared::Type(t)) => Some(t),
                 Some(KotlinDeclared::External) => return Ok(Some(KotlinDeclared::External)),
                 None => None,
@@ -860,7 +894,7 @@ impl KernelResolver {
         // be read. A chain that starts in project code and passes through a
         // library type is that library object's, and gets no edge.
         let first = receiver.split('.').next().unwrap_or(&receiver);
-        let recovered = match self.kotlin_receiver_declared_type(first, r, 0)? {
+        let recovered = match self.kotlin_receiver_declared_type(first, r)? {
             Some(KotlinDeclared::Type(first_type)) => !self.is_project_type(&first_type, r)?,
             _ => !first.chars().next().is_some_and(|c| c.is_ascii_uppercase()),
         };

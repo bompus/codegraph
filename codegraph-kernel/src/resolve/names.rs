@@ -1167,6 +1167,12 @@ impl KernelResolver {
             candidates.retain(|n| n.file_path == r.file_path);
         }
 
+        // A name a function takes from a project module (`import('./m').then(({ x
+        // }) => x())`) is that module's export or nothing.
+        if !candidates.is_empty() && self.is_missing_scoped_import(r)? {
+            return Ok(None);
+        }
+
         // A name bound to a bare external import can land only on a same-file
         // definition (#1709).
         if candidates.iter().any(|n| n.file_path != r.file_path)
@@ -1191,7 +1197,16 @@ impl KernelResolver {
         let candidates = self.nearest_dart_members(candidates, r)?;
         let candidates = self.nearest_swift_members(candidates, r)?;
         let candidates = self.cpp_specialization_pool(candidates, r);
-        let candidates = self.ruby_constant_pool(candidates, r)?;
+        let mut candidates = self.ruby_constant_pool(candidates, r)?;
+        // A Pascal call written through a receiver is not the routine making
+        // it: `Attribute[i].Assign(…)` in `THighlighter.Assign`. Of several
+        // others, nothing here says which.
+        if r.language == "pascal" && candidates.len() > 1 && candidates.iter().any(|n| n.id == r.from_node_id) && self.collapsed_non_recursion(r)? {
+            candidates.retain(|n| n.id != r.from_node_id);
+            if candidates.len() > 1 {
+                return Ok(None);
+            }
+        }
 
         // C/C++ call-site form.
         let Some(cpp_form) = self.apply_cpp_call_site_form(r, candidates)? else {
@@ -1379,9 +1394,27 @@ impl KernelResolver {
         };
 
         let segments: Vec<&str> = caller.qualified_name.split("::").collect();
-        let start = if MEMBER_OWNER_KINDS.contains(&caller.kind.as_str()) { segments.len() } else { segments.len() - 1 };
+        // A constructor function's own `this.m()` reads its methods too.
+        let start = if MEMBER_OWNER_KINDS.contains(&caller.kind.as_str())
+            || (receiver == ReceiverKind::Slf && caller.kind == "function"
+                && self.js_value_owns_members(&caller.qualified_name, &members(&caller.qualified_name), r)?)
+        { segments.len() } else { segments.len() - 1 };
+        // Whether `this` at the call is still that of the scope looked at.
+        let mut captured = receiver == ReceiverKind::Slf && is_js_family(&r.language);
         for i in (1..=start).rev() {
             let scope = segments[..i].join("::");
+            // `this.m()` in a member of a JS/TS owner that is no type
+            // declaration: the owner's own `m`, as a class's would be. An arrow
+            // function in the member has the member's `this`.
+            if captured {
+                let found = members(&scope);
+                if self.js_value_owns_members(&scope, &found, r)? {
+                    if let Some(own) = found.into_iter().find(|c| c.file_path == r.file_path) {
+                        return Ok(Some(own));
+                    }
+                }
+                captured = i < segments.len() && self.js_arrow_in_file(&segments[..=i].join("::"), r)?;
+            }
             let type_decls = self.types_named(&scope, &r.language)?;
             if type_decls.is_empty() {
                 // `this.`/`super.` name a class member; only a bare call sees locals.
@@ -1435,6 +1468,31 @@ impl KernelResolver {
             }
         }
         Ok(None)
+    }
+
+    /// Whether `qn` in the caller's file is an arrow function, around the call.
+    fn js_arrow_in_file(&mut self, qn: &str, r: &ResolveRefIn) -> Res<bool> {
+        let around = self.nodes_by_qualified_name(qn)?.iter()
+            .find(|n| n.kind == "function" && n.file_path == r.file_path && n.start_line <= r.line && n.end_line >= r.line).cloned();
+        Ok(around.is_some_and(|node| self.js_arrow_member(&node)))
+    }
+
+    /// JS/TS also hang members on what is no type declaration: a constructor
+    /// function given methods (`Ctor.prototype.m = function () {…}`,
+    /// `Ctor.m = …`), and an object literal's owner (`const api = { load() {…}
+    /// }`, `module.exports = {…}`). Such a `scope` is its members' `this` when
+    /// the caller's file holds both it and the member called.
+    fn js_value_owns_members(&mut self, scope: &str, found: &[Arc<KNode>], r: &ResolveRefIn) -> Res<bool> {
+        if !is_js_family(&r.language) {
+            return Ok(false);
+        }
+        let holds = |kind: &str| found.iter().any(|c| c.file_path == r.file_path && c.kind == kind);
+        let (method, function) = (holds("method"), holds("function"));
+        if !method && !function {
+            return Ok(false);
+        }
+        Ok(self.nodes_by_qualified_name(scope)?.iter().any(|n| n.file_path == r.file_path
+            && (matches!(n.kind.as_str(), "variable" | "constant") || (n.kind == "function" && method))))
     }
 
     /// The receiver a call site's line names: `render()`, `this.render()`,
@@ -2006,7 +2064,7 @@ impl KernelResolver {
                 self.is_shadowed_import_name(r)?
             } else {
                 self.is_bare_js_call(r)? && self.is_param_shadowed(r)?
-            };
+            } || self.is_missing_scoped_import(r)?;
             // Fuzzy settles a name one definition carries. A class that shares
             // its exact name with an interface or type alias in another file
             // is not that: a `Locator` type imported from vitest's public API

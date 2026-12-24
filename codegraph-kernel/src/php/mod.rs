@@ -17,7 +17,7 @@
 //! first base; property type-hints emit no refs from field nodes. Positions in
 //! UTF-16 code units. Files with parse errors are walked like any other (tree-sitter's recovery is canonical; buffers::parse_collapse_warning reports a collapsed parse).
 
-mod imports;
+pub(crate) mod imports;
 mod calls;
 mod bindings;
 mod refs;

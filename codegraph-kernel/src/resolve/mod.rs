@@ -161,6 +161,9 @@ pub struct KernelResolverConfig {
     pub scoped_aliases: Option<Vec<KernelScopedAliasIn>>,
     pub workspaces: Option<KernelWorkspaceIn>,
     pub go_modules: Option<Vec<KernelGoModule>>,
+    /// The folder PHP's `$_SERVER['DOCUMENT_ROOT']` names, project-relative
+    /// ('' for the root): the project's `codegraph.json` `webRoot`.
+    pub php_web_root: Option<String>,
     /// Already-resolved compile_commands include dirs (may be empty →
     /// the kernel applies the same hardcoded fallback as the TS path).
     pub cpp_include_dirs: Option<Vec<String>>,
@@ -639,6 +642,7 @@ mod dart_local;
 mod dart_calls;
 mod lua_alias;
 mod member_scope;
+mod pascal_overloads;
 mod pascal_scope;
 mod ruby_paths;
 mod ruby_suites;
@@ -717,6 +721,7 @@ pub struct KernelResolver {
     scoped_aliases: Vec<KernelScopedAliasIn>,
     workspaces: Option<WorkspaceK>,
     go_modules: Vec<KernelGoModule>,
+    php_web_root: Option<String>,
     cpp_include_dirs: Vec<String>,
     node_builtins: HashSet<String>,
     frameworks_active: bool,
@@ -760,6 +765,8 @@ pub struct KernelResolver {
     export_index: HashMap<String, Rc<FileExportIndexK>>,
     import_path_memo: HashMap<String, Option<String>>,
     exported_symbol_memo: HashMap<String, Option<Arc<KNode>>>,
+    /// namespace_export_module, by file, name and language.
+    namespace_export_memo: HashMap<String, Option<String>>,
     sealed_memo: HashMap<String, bool>,
     esm_exports_memo: HashMap<String, (bool, HashSet<String>)>,
     /// `file\0name` -> the JS file uses the name only as a receiver (#2907).
@@ -822,6 +829,8 @@ pub struct KernelResolver {
     /// variable, by `owner\0name`. `None` = untyped (left to the other
     /// strategies); `Some(None)` = typed to a class the project lacks.
     ruby_ivar_memo: HashMap<String, Option<Option<Arc<KNode>>>>,
+    /// How many Kotlin aliases (`val a = b`) are being followed.
+    kotlin_alias_depth: u32,
     /// kotlinFileScope, by file.
     declared_member_memo: HashMap<(String, String), Option<String>>,
     declared_member_lines: HashMap<String, Rc<Vec<(String, usize)>>>,
@@ -1137,6 +1146,7 @@ impl KernelResolver {
             scoped_aliases: config.scoped_aliases.unwrap_or_default(),
             workspaces,
             go_modules: config.go_modules.unwrap_or_default(),
+            php_web_root: config.php_web_root,
             cpp_include_dirs,
             node_builtins: config.node_builtin_specifiers.into_iter().collect(),
             frameworks_active: config.frameworks_active,
@@ -1151,6 +1161,7 @@ impl KernelResolver {
             export_index: HashMap::new(),
             import_path_memo: HashMap::new(),
             exported_symbol_memo: HashMap::new(),
+            namespace_export_memo: HashMap::new(),
             sealed_memo: HashMap::new(),
             esm_exports_memo: HashMap::new(),
             js_host_receiver_only: HashMap::new(),
@@ -1203,6 +1214,7 @@ impl KernelResolver {
             kotlin_scope_memo: HashMap::new(),
             kotlin_supers_memo: HashMap::new(),
             ruby_ivar_memo: HashMap::new(),
+            kotlin_alias_depth: 0,
             py_descendants_memo: HashMap::new(),
             py_bases_memo: HashMap::new(),
             cpp_visible_memo: None,

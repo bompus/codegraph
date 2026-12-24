@@ -1,8 +1,9 @@
 /**
  * A sync follows a change to the files import resolution is configured by
  * (#2977): `tsconfig.json` / `jsconfig.json` `paths` and `baseUrl`, their
- * `extends` chain, a `go.mod` module path, Cargo manifests and a
- * `compile_commands.json`. The resolver read them once and
+ * `extends` chain, a `go.mod` module path, Cargo manifests, a
+ * `compile_commands.json`, and the PHP `webRoot` of a `codegraph.json`
+ * (#3298). The resolver read them once and
  * kept the maps for its lifetime, and the watcher follows source files only,
  * so an edit kept resolving imports by the old mapping — in the same process,
  * and in later ones too, since a sync re-resolves only the changed files.
@@ -12,6 +13,7 @@
  * its own.
  */
 import { describe, it, expect, afterEach, vi } from 'vitest';
+import { execFileSync } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -126,6 +128,22 @@ function includeTarget(graph: CodeGraph, file: string): string[] {
     .map((e) => graph.getNode(e.target)!.filePath);
 }
 
+/** A site whose server serves public/, with a file of the same name at the project root. */
+const PHP_SITE: Files = {
+  'public/index.php': "<?php\nrequire_once $_SERVER['DOCUMENT_ROOT'] . '/config.php';\n",
+  'public/config.php': '<?php\nfunction public_config() {}\n',
+  'config.php': '<?php\nfunction private_config() {}\n',
+};
+
+/** The files a PHP file's includes link to. */
+function phpIncludeTargets(graph: CodeGraph, file: string): string[] {
+  return graph.getNodesInFile(file)
+    .flatMap((n) => graph.getOutgoingEdges(n.id))
+    .filter((e) => e.kind === 'imports' && graph.getNode(e.target)?.kind === 'file')
+    .map((e) => graph.getNode(e.target)!.filePath)
+    .sort();
+}
+
 /** What a full index of C_BEFORE holds under a compile database naming `dir`, which names the folder it's in. */
 async function fullIndexWithDb(dir: string): Promise<string[]> {
   const root = tempRoot();
@@ -145,6 +163,18 @@ async function syncEdit(before: Files, after: Files): Promise<{ root: string; gr
   return { root, graph, full: stateOf(fullRoot, await index(fullRoot)) };
 }
 
+/** Leave the stored snapshot as an engine from before folder mains counted wrote it. */
+function forgetFolderManifests(root: string): void {
+  const db = DatabaseConnection.open(getDatabasePath(root));
+  try {
+    const stored = db.getDb().prepare("SELECT value FROM project_metadata WHERE key = 'module_config_snapshot'").get() as { value: string };
+    const old = Object.fromEntries(Object.entries(JSON.parse(stored.value) as Record<string, string>).filter(([rel]) => !rel.endsWith('package.json')));
+    db.getDb().prepare("UPDATE project_metadata SET value = ? WHERE key = 'module_config_snapshot'").run(JSON.stringify(old));
+  } finally {
+    db.close();
+  }
+}
+
 describe('a sync follows a module-config change (#2977)', () => {
   it('tsconfig paths retargeted, the importer untouched', async () => {
     const { root, graph, full } = await syncEdit(TS_BEFORE, { 'tsconfig.json': tsconfig('lib2') });
@@ -160,6 +190,132 @@ describe('a sync follows a module-config change (#2977)', () => {
     });
     expect(callTargets(graph, 'bar')).toEqual(['lib2/u.ts::foo']);
     expect(stateOf(root, graph)).toEqual(full);
+  }, 120_000);
+
+  it("a folder's package.json main retargeted, the importer untouched (#2964)", async () => {
+    const before: Files = {
+      'lib/package.json': JSON.stringify({ main: 'a.js' }),
+      'lib/a.js': 'function a () { return 1 }\nmodule.exports = a\n',
+      'lib/b.js': 'function b () { return 2 }\nmodule.exports = b\n',
+      'app.js': "const lib = require('./lib')\nfunction go () { return lib() }\n",
+    };
+    const { root, graph, full } = await syncEdit(before, { 'lib/package.json': JSON.stringify({ main: 'b.js' }) });
+    expect(callTargets(graph, 'go')).toEqual(['lib/b.js::b']);
+    expect(stateOf(root, graph)).toEqual(full);
+  }, 120_000);
+
+  it("a folder's package.json that gains a main after the index was made", async () => {
+    const before: Files = {
+      'lib/package.json': JSON.stringify({ private: true }),
+      'lib/index.js': 'function a () { return 1 }\nmodule.exports = a\n',
+      'lib/b.js': 'function b () { return 2 }\nmodule.exports = b\n',
+      'app.js': "const lib = require('./lib')\nfunction go () { return lib() }\n",
+    };
+    const { root, graph, full } = await syncEdit(before, { 'lib/package.json': JSON.stringify({ main: 'b.js' }) });
+    expect(callTargets(graph, 'go')).toEqual(['lib/b.js::b']);
+    expect(stateOf(root, graph)).toEqual(full);
+  }, 120_000);
+
+  const FOLDER: Files = {
+    'lib/index.js': 'function a () { return 1 }\nmodule.exports = a\n',
+    'lib/b.js': 'function b () { return 2 }\nmodule.exports = b\n',
+    'app.js': "const lib = require('./lib')\nfunction go () { return lib() }\n",
+  };
+  const MAIN_B: Files = { 'lib/package.json': JSON.stringify({ main: 'b.js' }) };
+
+  it("a folder that gains a package.json, also when a sync of other files saw it first", async () => {
+    const { root, graph, full } = await syncEdit(FOLDER, MAIN_B);
+    expect(callTargets(graph, 'go')).toEqual(['lib/b.js::b']);
+    expect(stateOf(root, graph)).toEqual(full);
+
+    const other = tempRoot();
+    write(other, FOLDER);
+    (await index(other)).close();
+    write(other, { ...MAIN_B, 'lib/b.js': `${FOLDER['lib/b.js']}\n` });
+    const later = await CodeGraph.open(other);
+    try {
+      await later.sync({ paths: ['lib/b.js'] });
+      await later.sync();
+      expect(callTargets(later, 'go')).toEqual(['lib/b.js::b']);
+    } finally {
+      later.close();
+    }
+  }, 120_000);
+
+  it('a package.json no manifest walk reaches: seven folders deep, or under a dot-folder', async () => {
+    for (const dir of ['a/b/c/d/e/f/g', '.tools/lib']) {
+      const at = (files: Files): Files => Object.fromEntries(Object.entries(files).map(([rel, text]) =>
+        [rel.replace(/^lib\//, `${dir}/`), text.replace('./lib', `./${dir}`)]));
+      const { root, graph, full } = await syncEdit(at({ ...FOLDER, 'lib/package.json': JSON.stringify({ main: 'index.js' }) }), at(MAIN_B));
+      expect(callTargets(graph, 'go'), dir).toEqual([`${dir}/b.js::b`]);
+      expect(stateOf(root, graph), dir).toEqual(full);
+    }
+  }, 120_000);
+
+  it("an index from before a folder's main counted, on its first sync", async () => {
+    const root = tempRoot();
+    write(root, FOLDER);
+    const graph = await index(root);
+    forgetFolderManifests(root);
+    write(root, MAIN_B);
+    await graph.sync();
+    expect(callTargets(graph, 'go')).toEqual(['lib/b.js::b']);
+  }, 120_000);
+
+  it('in a git repository large enough for a sync to take the manifests from git, not a walk', async () => {
+    const git = (root: string, ...args: string[]): void => {
+      execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: root, stdio: 'ignore' });
+    };
+    const folders: Files = Object.fromEntries(Array.from({ length: 80 }, (_, i) => [`src/m${i}/index.js`, `exports.own${i} = function own${i} () {}\n`]));
+    const oldMain: Files = { 'lib/package.json': JSON.stringify({ main: 'index.js' }) };
+    const cases: Array<[string, Files, Files, boolean]> = [
+      ['edited', oldMain, MAIN_B, false],
+      ['new', {}, MAIN_B, false],
+      ['old index', oldMain, MAIN_B, true],
+    ];
+    for (const [name, before, after, oldIndex] of cases) {
+      const root = tempRoot();
+      write(root, { '.gitignore': '.codegraph/\n', 'package.json': JSON.stringify({ name: 'app' }), ...folders, ...FOLDER, ...before });
+      git(root, 'init', '-q');
+      git(root, 'add', '-A');
+      git(root, 'commit', '-qm', 'all');
+      const indexed = await index(root);
+      expect(callTargets(indexed, 'go'), name).toEqual(['lib/index.js::a']);
+      indexed.close();
+      if (oldIndex) forgetFolderManifests(root);
+      // As `codegraph sync` does: a process that has walked nothing yet.
+      const graph = await CodeGraph.open(root);
+      write(root, after);
+      const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+      vi.stubEnv('CODEGRAPH_SYNTH_TIMINGS', '1');
+      try {
+        await graph.sync();
+        const manifests = log.mock.calls.map((c) => String(c[0])).find((line) => line.includes('sync-workspace-manifests'));
+        // A manifest git newly lists is worth a walk; an edited one is not.
+        expect(manifests, name).toContain(name === 'new' ? '(walked)' : 'read where the last walk found them');
+      } finally {
+        vi.unstubAllEnvs();
+        log.mockRestore();
+      }
+      expect(callTargets(graph, 'go'), name).toEqual(['lib/b.js::b']);
+      const fullRoot = tempRoot();
+      write(fullRoot, { 'package.json': JSON.stringify({ name: 'app' }), ...folders, ...FOLDER, ...before, ...after });
+      expect(stateOf(root, graph), name).toEqual(stateOf(fullRoot, await index(fullRoot)));
+      graph.close();
+    }
+  }, 240_000);
+
+  it('a package.json over the source size limit has no main, for resolution and for the snapshot', async () => {
+    const { root, graph, full } = await syncEdit(FOLDER, { 'lib/package.json': JSON.stringify({ main: 'b.js', pad: 'x'.repeat(1024 * 1024) }) });
+    expect(callTargets(graph, 'go')).toEqual(['lib/index.js::a']);
+    expect(stateOf(root, graph)).toEqual(full);
+    const db = DatabaseConnection.open(getDatabasePath(root));
+    try {
+      const stored = db.getDb().prepare("SELECT value FROM project_metadata WHERE key = 'module_config_snapshot'").get() as { value: string };
+      expect((JSON.parse(stored.value) as Record<string, string>)['lib/package.json']).toMatch(/^absent/);
+    } finally {
+      db.close();
+    }
   }, 120_000);
 
   it('a mapping declared in the extends chain', async () => {
@@ -230,6 +386,44 @@ describe('a sync follows a module-config change (#2977)', () => {
     expect(stateOf(root, graph)).toEqual(await fullIndexWithDb('other'));
   }, 120_000);
 
+  it("a codegraph.json webRoot appears, the PHP untouched (#3298)", async () => {
+    const { root, graph, full } = await syncEdit(PHP_SITE, { 'codegraph.json': JSON.stringify({ webRoot: 'public' }) });
+    expect(phpIncludeTargets(graph, 'public/index.php')).toEqual(['public/config.php']);
+    expect(stateOf(root, graph)).toEqual(full);
+  }, 120_000);
+
+  it('a webRoot moves to the project root, then goes away', async () => {
+    const { root, graph, full } = await syncEdit(
+      { ...PHP_SITE, 'codegraph.json': JSON.stringify({ webRoot: 'public' }) },
+      { 'codegraph.json': JSON.stringify({ webRoot: '.' }) }
+    );
+    expect(phpIncludeTargets(graph, 'public/index.php')).toEqual(['config.php']);
+    expect(stateOf(root, graph)).toEqual(full);
+    write(root, { 'codegraph.json': JSON.stringify({ deprioritize: ['scripts/'] }) });
+    await graph.sync();
+    expect(phpIncludeTargets(graph, 'public/index.php')).toEqual([]);
+    const fullRoot = tempRoot();
+    write(fullRoot, { ...PHP_SITE, 'codegraph.json': JSON.stringify({ deprioritize: ['scripts/'] }) });
+    expect(stateOf(root, graph)).toEqual(stateOf(fullRoot, await index(fullRoot)));
+  }, 120_000);
+
+  it('a codegraph.json that sets no webRoot re-opens nothing, written or edited', async () => {
+    const root = tempRoot();
+    write(root, PHP_SITE);
+    const graph = await index(root);
+    const before = stateOf(root, graph);
+    const reopen = vi.spyOn(ExtractionOrchestrator.prototype, 'resurrectResolutionEdgesForLanguage');
+    try {
+      write(root, { 'codegraph.json': JSON.stringify({ deprioritize: ['scripts/'] }) });
+      await graph.sync();
+      write(root, { 'codegraph.json': JSON.stringify({ deprioritize: ['scripts/', 'tools/'] }) });
+      await graph.sync();
+      expect(reopen).not.toHaveBeenCalled();
+    } finally {
+      reopen.mockRestore();
+    }
+    expect(stateOf(root, graph)).toEqual(before);
+  }, 120_000);
   it('a later process sees the change too', async () => {
     const root = tempRoot();
     write(root, TS_BEFORE);

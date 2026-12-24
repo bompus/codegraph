@@ -378,7 +378,7 @@ if super::lang_scope::is_dart_member_read(r) {
             }
             // A Python/Go member value (`self.store.fetch`, `c.store.Fetch`)
             // resolves through its receiver's scope alone (#1820).
-            if (r.language == "python" || r.language == "go") && r.reference_name.contains('.') {
+            if matches!(r.language.as_str(), "python" | "go" | "csharp") && r.reference_name.contains('.') {
                 let cand = self.match_member_function_ref(r)?;
                 return match self.gate_language(cand, r) {
                     Some(c) => self.finish_pre_framework(r, c),
@@ -459,8 +459,7 @@ if super::lang_scope::is_dart_member_read(r) {
         // the bound-receiver claim can bind the whole text to its first link.
 // matchBoundReceiverCall — claimed refs are terminal either way.
         let namespace_chain = is_unresolved_js_member_call(r)
-            && self.import_mappings(&r.file_path)?.iter().any(|m| m.is_namespace
-                && m.local_name == r.reference_name.split('.').next().unwrap_or(""));
+            && self.is_namespace_import(r, r.reference_name.split('.').next().unwrap_or(""))?;
         if is_binding_receiver_call(r) && !namespace_chain && !self.is_component_receiver_out_of_scope(r)? {
             let mut bound = probe!(r, "bound_receiver_claim", self.bound_receiver_claim(r)?);
             if bound.is_none() && self.cpp_alias_allows_fallback(r)? {
@@ -520,7 +519,7 @@ if super::lang_scope::is_dart_member_read(r) {
         // discarded by the TS `return null` as well.
         if is_unresolved_js_member_call(r) {
             let root = r.reference_name.split('.').next().unwrap_or("");
-            let namespace = self.import_mappings(&r.file_path)?.iter().any(|m| m.is_namespace && m.local_name == root);
+            let namespace = self.is_namespace_import(r, root)?;
             if namespace {
                 if let Some(c) = self.resolve_via_import_member(r)? {
                     if matches!(c.node.kind.as_str(), "function" | "method" | "class" | "constant" | "variable") {
@@ -1154,7 +1153,10 @@ if super::lang_scope::is_dart_member_read(r) {
         // A Pascal name written without parentheses (#2514) links only to
         // a routine its scope reaches, or through a receiver to a method
         // of the receiver's declared type; data of that name links nothing.
-        if let Some(outcome) = self.resolve_pascal_parenless(r)? { return Ok(outcome); }
+        if let Some(outcome) = self.resolve_pascal_parenless(r)? {
+            // (`Make().Run(1, 2)` comes this way too, and passes arguments.)
+            return if r.reference_name.starts_with("{args") { self.fit_pascal_overload(outcome, r) } else { Ok(outcome) };
+        }
         // So does a Pascal call to a name the compiler or the System unit
         // gives meaning to (`SizeOf`, `TypeInfo`, `length(S)`, `Pointer(P)`),
         // whatever its case: only a declaration in the call's scope shadows

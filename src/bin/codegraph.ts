@@ -75,6 +75,7 @@ import { unsupportedRuntimeBanner } from './node-version-check';
 import { installFatalHandlers } from './fatal-handler';
 import { requireKernel } from '../extraction/kernel/loader';
 import { installCommandSupervision, watchParent } from './command-supervision';
+import { canAskInTerminal, offerReindex, type ReindexReason } from './reindex-offer';
 import { EXTRACTION_VERSION } from '../extraction/extraction-version';
 import type { CodeGraph } from '../codegraph';
 import { MAX_SOURCE_FILE_SIZE_BYTES } from '../file-limits';
@@ -763,7 +764,15 @@ function applyLocalOnlyGitignore(
   projectPath: string,
 ): void {
   const file = `${path.basename(getCodeGraphDir(projectPath))}/.gitignore`;
-  switch (makeGitignoreLocalOnly(projectPath)) {
+  let result: ReturnType<typeof makeGitignoreLocalOnly>;
+  try {
+    result = makeGitignoreLocalOnly(projectPath);
+  } catch (err) {
+    // The index does not need the file: go on without it.
+    clack.log.warn(`Left ${file} as it is because it could not be written: ${err instanceof Error ? err.message : String(err)}`);
+    return;
+  }
+  switch (result) {
     case 'written':
       clack.log.success(`${file} now ignores itself, so nothing of CodeGraph's shows in git.`);
       break;
@@ -903,6 +912,7 @@ async function runInit(
       if (seeded) {
         const { source, sync } = seeded;
         clack.log.success(`Initialized in ${projectPath} from the index in ${source.root}`);
+        if (options.localOnly) applyLocalOnlyGitignore(clack, projectPath);
         clack.log.info(
           `${formatNumber(source.changedFiles)} files changed since that index's commit; ` +
           `synced ${formatNumber(sync.filesAdded)} added, ${formatNumber(sync.filesModified)} modified, ` +
@@ -1603,7 +1613,9 @@ program
       const missingSymbols = describeFilesMissingSymbols(health);
       for (const line of missingSymbols) warn(line);
       if (totalChanges === 0 && missingSymbols.length === 0) {
-        success('Index is up to date');
+        // (No "up to date" above a warning that it isn't: sync tells the two apart the same way.)
+        if (reindexRecommended || frameworkChanges) info('No files changed since the last sync');
+        else success('Index is up to date');
       }
       // Up to date and still not whole: files left out for their size.
       const oversize = describeOversizeFiles(health.oversize);
@@ -1612,23 +1624,35 @@ program
 
       // Re-index hint: the index was built by an older engine than the one now
       // running, so a rebuild would add data a migration can't backfill.
+      const reasons: ReindexReason[] = [];
       if (reindexRecommended) {
         const builtWith = buildInfo.version ? `v${buildInfo.version.replace(/^v/, '')}` : 'an earlier version';
-        warn(`Index was built by ${builtWith}; re-index to pick up this engine's improvements.`);
-        info('Run "codegraph index" for a full rebuild');
-        console.log();
+        reasons.push({
+          warning: `Index was built by ${builtWith}; re-index to pick up this engine's improvements.`,
+          hint: 'Run "codegraph index" for a full rebuild',
+        });
       }
       if (frameworkChanges) {
         const changed = [
           ...(frameworkChanges.added.length > 0 ? [`added ${frameworkChanges.added.join(', ')}`] : []),
           ...(frameworkChanges.removed.length > 0 ? [`removed ${frameworkChanges.removed.join(', ')}`] : []),
         ].join('; ');
-        warn(`Frameworks changed since the last full index (${changed}); files indexed before then were read without the change.`);
-        info('Run "codegraph index" to re-index every file with them');
-        console.log();
+        reasons.push({
+          warning: `Frameworks changed since the last full index (${changed}); files indexed before then were read without the change.`,
+          hint: 'Run "codegraph index" to re-index every file with them',
+        });
       }
 
+      // Closed before a rebuild replaces the file: on Windows an open one stays.
       cg.destroy();
+
+      // Not offered where `codegraph index` would refuse.
+      const canAsk = canAskInTerminal(options) && !rebuildInProgress && !unsafeIndexRootReason(projectPath);
+      const wanted = await offerReindex(reasons, stats.fileCount, { warn, info, gap: () => console.log() }, canAsk ? async (message, signal) => {
+        const clack = await importESM('@clack/prompts');
+        return (await clack.confirm({ message, initialValue: true, signal })) === true;
+      } : null);
+      if (wanted) await program.parseAsync(['index', projectPath], { from: 'user' });
     } catch (err) {
       error(`Failed to get status: ${err instanceof Error ? err.message : String(err)}`);
       process.exit(1);
@@ -1905,12 +1929,13 @@ program
 /**
  * codegraph prompt-hook  (hidden)
  *
- * A Claude Code `UserPromptSubmit` hook entry point. Reads `{prompt, cwd}` JSON
- * on stdin; for a structural/flow/impact prompt it runs `codegraph_explore` on
- * the indexed project and prints the result to stdout, which Claude injects into
- * the agent's context — so the agent's reflex grep/read has nothing left to find
- * and reliably uses CodeGraph (the adoption problem). Installed by the installer
- * into Claude's settings.json (opt-in, default-yes).
+ * A `UserPromptSubmit` hook entry point, for Claude Code and for Codex CLI
+ * (#3335): both pipe `{prompt, cwd, …}` JSON to the hook and add what it prints
+ * to the agent's context. For a structural/flow/impact prompt it runs
+ * `codegraph_explore` on the indexed project and prints the result to stdout —
+ * so the agent's reflex grep/read has nothing left to find and reliably uses
+ * CodeGraph (the adoption problem). Installed by the installer into Claude's
+ * settings.json or Codex's hooks.json (opt-in, default-yes).
  *
  * LOAD-BEARING: this must NEVER break the user's prompt. Every failure path —
  * kill-switch, non-structural prompt, no index, engine error — exits 0 with no
@@ -1918,7 +1943,7 @@ program
  */
 program
   .command('prompt-hook', { hidden: true })
-  .description('Claude UserPromptSubmit hook: inject CodeGraph context for structural prompts (reads {prompt,cwd} JSON on stdin)')
+  .description('UserPromptSubmit hook (Claude Code, Codex CLI): inject CodeGraph context for structural prompts (reads {prompt,cwd} JSON on stdin)')
   .action(async () => {
     try {
       let input = earlyPromptHook;

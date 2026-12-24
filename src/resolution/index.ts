@@ -4,6 +4,7 @@
  * Coordinates all reference resolution strategies.
  */
 
+import { loadWebRoot, PROJECT_CONFIG_FILENAME } from '../project-config';
 import * as fs from 'fs';
 import * as path from 'path';
 import { createHash } from 'node:crypto';
@@ -25,7 +26,7 @@ import {
   CPP_DEFINE_SIGNATURE,
 } from './types';
 import { isBindingReceiverCall,  crossesKnownFamily, crossesCodeBoundary, resolveAmbiguousNameCeiling, sameLanguageFamily} from './gates';
-import { isExternalImport, resolveImportPath, importMappingsFromBindings, CPP_COMPILE_DB_FILES, loadCppIncludeDirsFromCompileDB, loadCppIncludeDirsHeuristic, readCompileDbIncludeDirs, isBoundToOutOfRepoImport, importBindingTail, clearImportResolverMemos, ESM_IMPORT_LANGUAGES, jsModuleFile } from './import-resolver';
+import { isExternalImport, resolveImportPath, packageJsonMain, importMappingsFromBindings, CPP_COMPILE_DB_FILES, loadCppIncludeDirsFromCompileDB, loadCppIncludeDirsHeuristic, readCompileDbIncludeDirs, isBoundToOutOfRepoImport, importBindingTail, clearImportResolverMemos, ESM_IMPORT_LANGUAGES, jsModuleFile } from './import-resolver';
 import { gateSwiftTypeTarget, clearSwiftTypeVisibility } from './swift-type-visibility';
 import { gateTypeParameter, clearTypeParameterMemos } from './type-parameters';
 import { gateRustScope, clearRustScopeMemos } from './rust-scope';
@@ -41,7 +42,7 @@ import { clearDeclaredDependencies } from './frameworks/package-deps';
 import { collectSynthesisInputs, synthesizeCallbackEdges } from './callback-synthesizer';
 import { createYielder, type MaybeYield } from './cooperative-yield';
 import { FlowChange, planParameterFlows } from './parameter-flow';
-import { MAX_SOURCE_FILE_SIZE_BYTES, readSourceText } from '../file-limits';
+import { MAX_SOURCE_FILE_SIZE_BYTES, readRegularFileSync, readSourceText } from '../file-limits';
 import { aliasConfigFields, loadProjectAliases, loadScopedAliases, scopedAliasesForFile, type AliasMap, type AliasScope } from './path-aliases';
 import { findGoModuleForImport, goModulePackageDir, loadGoModule, type GoModule } from './go-module';
 import { loadWorkspacePackagesAndManifests, workspaceFingerprint, workspacePackageDirOf, type ManifestDiscovery, type WorkspacePackages } from './workspace-packages';
@@ -111,8 +112,11 @@ export * from './types';
 export { hasSynthesisPattern, isJsxChildCandidate, mayFeedSynthesis } from './callback-synthesizer';
 export { aliasMayName } from './const-alias-synthesizer';
 
-/** The module-config files at the project root a resolver reads, present or not (#2977). */
-const MODULE_CONFIG_ROOT_FILES = ['tsconfig.json', 'jsconfig.json', 'tsconfig.base.json', 'go.mod', 'Cargo.toml', ...CPP_COMPILE_DB_FILES] as const;
+/**
+ * The module-config files at the project root a resolver reads, present or not
+ * (#2977): `codegraph.json` for its PHP `webRoot` (#3298).
+ */
+const MODULE_CONFIG_ROOT_FILES = ['tsconfig.json', 'jsconfig.json', 'tsconfig.base.json', 'go.mod', 'Cargo.toml', 'package.json', ...CPP_COMPILE_DB_FILES, PROJECT_CONFIG_FILENAME] as const;
 
 /**
  * Project-relative config path → `<digest>@<stamp>`: a digest of what
@@ -166,24 +170,36 @@ function moduleConfigEntry(abs: string, previous: string | undefined, projectRoo
  * A digest of what resolution reads from one config file, 'absent' for one not
  * there: a go.mod's module path, a tsconfig / jsconfig's `extends`, `baseUrl`
  * and `paths`, what a Cargo manifest declares (see cargoManifestFields), the
- * include directories a compile database names. Not of its bytes: a dependency
+ * include directories a compile database names, a package.json's `main`, which
+ * an import of its folder loads. Not of its bytes: a dependency
  * bump, a `strict` flag or a build that writes its database again moves no
  * import, and would re-open every one.
  */
 function moduleConfigDigest(abs: string, projectRoot: string): string {
   if (!fs.existsSync(abs)) return 'absent';
   const file = path.basename(abs);
-  const read = file === 'go.mod'
+  // A codegraph.json counts for its `webRoot` alone. One that sets none reads
+  // as no file, so writing one to `exclude` a folder, or a snapshot from before
+  // it counted, re-opens nothing.
+  if (file === PROJECT_CONFIG_FILENAME) {
+    const webRoot = loadWebRoot(path.dirname(abs));
+    return webRoot === null ? 'absent' : createHash('sha256').update(`webRoot=${webRoot}`).digest('hex').slice(0, 16);
+  }
+  // A manifest without a `main` says no more than one that is not there.
+  const main = file === 'package.json' ? packageJsonMain(readText(abs)) : null;
+  if (file === 'package.json' && !main) return 'absent';
+  const read = main ?? (file === 'go.mod'
     ? loadGoModule(path.dirname(abs))?.modulePath ?? ''
-    : file === 'Cargo.toml' ? cargoManifestDigestText(abs)
+    : file === 'Cargo.toml' ? cargoManifestFields(readText(abs))
     : file === 'compile_commands.json' ? (readCompileDbIncludeDirs(abs, projectRoot) ?? []).join('\n')
-    : aliasConfigFields(abs) ?? '';
+    : aliasConfigFields(abs) ?? '');
   return createHash('sha256').update(read).digest('hex').slice(0, 16);
 }
 
-function cargoManifestDigestText(abs: string): string {
+/** A config file's text, '' for one that can't be read or is over the source size limit. */
+function readText(abs: string): string {
   try {
-    return cargoManifestFields(fs.readFileSync(abs, 'utf-8'));
+    return readSourceText(abs) ?? '';
   } catch {
     return '';
   }
@@ -201,13 +217,14 @@ export function changedModuleConfigs(was: ModuleConfigSnapshot, now: ModuleConfi
 
 /**
  * The languages whose imports a changed config file governs: the ES-module
- * family for a tsconfig / jsconfig, Go for a go.mod, Rust for a Cargo manifest,
+ * family for a tsconfig / jsconfig or a package.json, Go for a go.mod, Rust for a Cargo manifest,
  * C and C++ for a compile database.
  */
 export function moduleConfigLanguages(changed: readonly string[]): Set<Language> {
   const languages = new Set<Language>();
   for (const rel of changed) {
     if (/(?:^|\/)go\.mod$/.test(rel)) languages.add('go');
+    else if (rel === PROJECT_CONFIG_FILENAME) languages.add('php');
     else if (/(?:^|\/)Cargo\.toml$/.test(rel)) languages.add('rust');
     else if (/(?:^|\/)compile_commands\.json$/.test(rel)) for (const language of ['c', 'cpp'] as const) languages.add(language);
     else for (const language of ESM_IMPORT_LANGUAGES) languages.add(language);
@@ -1221,8 +1238,10 @@ export class ReferenceResolver {
    * file the snapshot holds, and a new top folder of headers can be an include
    * directory, so what is read from the tree's layout is read again. A
    * snapshot from before manifests counted has its members to learn too.
+   * `folderManifests` adds each package.json beside or above an indexed script,
+   * for a caller that acts on one it had not seen.
    */
-  getModuleConfigSnapshot(previous: string | null, treeMoved = false): ModuleConfigSnapshot {
+  getModuleConfigSnapshot(previous: string | null, treeMoved = false, folderManifests = false): ModuleConfigSnapshot {
     const was = parseModuleConfigSnapshot(previous);
     if (treeMoved || !('Cargo.toml' in was)) {
       this.cargoCrates = undefined;
@@ -1231,8 +1250,19 @@ export class ReferenceResolver {
     }
     const files = new Set<string>(this.moduleConfigFiles);
     for (const name of MODULE_CONFIG_ROOT_FILES) files.add(path.join(this.projectRoot, name));
+    if (folderManifests) for (const manifest of this.sourceFolderManifests()) files.add(manifest);
     for (const rel of Object.keys(was)) files.add(path.join(this.projectRoot, rel));
     return moduleConfigSnapshot(this.projectRoot, files, was);
+  }
+
+  /** Every package.json in a folder at or above an indexed script, which an import of the folder can load by its `main`. */
+  private sourceFolderManifests(): string[] {
+    const folders = new Set<string>();
+    for (const file of this.queries.getAllFilePaths()) {
+      if (!/\.(?:[cm]?[jt]sx?|vue|svelte|astro)$/i.test(file)) continue;
+      for (let dir = path.posix.dirname(file); dir !== '.' && !folders.has(dir); dir = path.posix.dirname(dir)) folders.add(dir);
+    }
+    return [...folders].map((dir) => path.join(this.projectRoot, dir, 'package.json')).filter((manifest) => fs.existsSync(manifest));
   }
 
   /** The Cargo workspace's crates, read from disk the first time; every member's manifest joins the snapshot. */
@@ -1249,7 +1279,7 @@ export class ReferenceResolver {
     const root = this.projectRoot;
     return {
       readFile: (rel: string) => {
-        try { return fs.readFileSync(path.join(root, rel), 'utf-8'); } catch { return null; }
+        try { return readRegularFileSync(path.join(root, rel), 'utf-8'); } catch { return null; }
       },
       listDirectories: (rel: string) => {
         try {
@@ -1687,6 +1717,7 @@ export class ReferenceResolver {
           }
         : undefined,
       goModules: this.getGoModules().map(m => ({ modulePath: m.modulePath, dir: path.relative(this.projectRoot, m.rootDir).split(path.sep).join('/') })),
+      phpWebRoot: loadWebRoot(this.projectRoot) ?? undefined,
       cppIncludeDirs: this.context.getCppIncludeDirs?.() ?? [],
       nodeBuiltinSpecifiers: [...builtinModules],
       frameworksActive: this.frameworks.length > 0,
