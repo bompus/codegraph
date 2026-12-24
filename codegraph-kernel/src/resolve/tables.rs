@@ -1005,6 +1005,39 @@ pub(super) static PYTHON_BUILT_INS: LazyLock<HashSet<&'static str>> = LazyLock::
     .collect()
 });
 
+/// The rest of Python's builtins: functions, types, constants, exceptions and
+/// warnings. Unlike PYTHON_BUILT_INS, a name here is the builtin only where the
+/// file can't mean anything else by it (python_unbound_builtin): projects define
+/// their own `TimeoutError`, `format` or `filter` all the time.
+pub(super) static PYTHON_BUILTIN_NAMES: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
+    [
+        "abs", "aiter", "all", "anext", "any", "ascii", "bin", "bool", "breakpoint", "bytearray", "bytes",
+        "callable", "chr", "classmethod", "compile", "complex", "delattr", "dict", "dir", "divmod",
+        "enumerate", "eval", "exec", "filter", "float", "format", "frozenset", "getattr", "globals",
+        "hasattr", "hash", "help", "hex", "id", "input", "int", "isinstance", "issubclass", "iter", "len",
+        "list", "locals", "map", "max", "memoryview", "min", "next", "object", "oct", "open", "ord", "pow",
+        "print", "property", "range", "repr", "reversed", "round", "set", "setattr", "slice", "sorted",
+        "staticmethod", "str", "sum", "super", "tuple", "type", "vars", "zip", "__import__", "Ellipsis",
+        "NotImplemented", "exit", "quit", "copyright", "credits", "license", "BaseException",
+        "BaseExceptionGroup", "Exception", "ExceptionGroup", "GeneratorExit", "KeyboardInterrupt",
+        "SystemExit", "ArithmeticError", "FloatingPointError", "OverflowError", "ZeroDivisionError",
+        "AssertionError", "AttributeError", "BufferError", "EOFError", "ImportError", "ModuleNotFoundError",
+        "LookupError", "IndexError", "KeyError", "MemoryError", "NameError", "UnboundLocalError", "OSError",
+        "EnvironmentError", "IOError", "WindowsError", "BlockingIOError", "ChildProcessError",
+        "ConnectionError", "BrokenPipeError", "ConnectionAbortedError", "ConnectionRefusedError",
+        "ConnectionResetError", "FileExistsError", "FileNotFoundError", "InterruptedError",
+        "IsADirectoryError", "NotADirectoryError", "PermissionError", "ProcessLookupError", "TimeoutError",
+        "ReferenceError", "RuntimeError", "NotImplementedError", "PythonFinalizationError", "RecursionError",
+        "StopAsyncIteration", "StopIteration", "SyntaxError", "IndentationError", "TabError", "SystemError",
+        "TypeError", "ValueError", "UnicodeError", "UnicodeDecodeError", "UnicodeEncodeError",
+        "UnicodeTranslateError", "Warning", "BytesWarning", "DeprecationWarning", "EncodingWarning",
+        "FutureWarning", "ImportWarning", "PendingDeprecationWarning", "ResourceWarning", "RuntimeWarning",
+        "SyntaxWarning", "UnicodeWarning", "UserWarning",
+    ]
+    .into_iter()
+    .collect()
+});
+
 /// JS_BUILT_IN_METHODS (import-resolver.ts): methods of the JavaScript
 /// built-ins, almost always the built-in when called on an unknown receiver.
 pub(super) static JS_BUILT_IN_METHODS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
