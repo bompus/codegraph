@@ -126,7 +126,7 @@ describe('a Python builtin written bare (#3232)', () => {
     expect(edgesFrom('t.py')).toContain('instantiates TimeoutError@other/far.py');
   });
 
-  it('leaves a name bound where it is called as it was, and only there', async () => {
+  it('leaves a name the class body binds as it was, and only there', async () => {
     await index({
       'other/__init__.py': '',
       'other/tools.py': 'def format(x):\n    return x\n',
@@ -159,6 +159,7 @@ describe('a Python builtin written bare (#3232)', () => {
     });
     const target = cg!.getNodesByName('format').find((n) => n.filePath === 'other/tools.py')!;
     const callers = cg!.getIncomingEdges(target.id).filter((e) => e.kind === 'calls').map((e) => cg!.getNode(e.source)!.name);
-    expect(callers.sort()).toEqual(['Table', 'by_comprehension', 'by_lambda', 'by_walrus']);
+    // A name a lambda, a walrus or a comprehension binds is that value (python-local-scope-calls.test.ts).
+    expect(callers.sort()).toEqual(['Table']);
   });
 });
