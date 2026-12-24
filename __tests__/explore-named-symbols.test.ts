@@ -31,6 +31,11 @@ describe('the symbols a query names', () => {
     expect(named('src/openStore/makeMock.ts makeMock.ts')).toEqual([]);
   });
 
+  it('list code before members and values, vendored code last, and no document heading', () => {
+    const found = [node('runAll', '.repos/x/a.ts', 1), node('runAll', 'a.ts', 2, { kind: 'property' }), node('runAll', 'README.md', 3, { kind: 'module', language: 'markdown' }), node('runAll', 'z.ts', 4)];
+    expect(namedSymbols('runAll', () => found)[0]!.definitions.map((d) => d.filePath)).toEqual(['z.ts', 'a.ts', '.repos/x/a.ts']);
+  });
+
   it('are the owner\'s own when the query gives one', () => {
     expect(named('openStore')).toEqual(['openStore: src/a.ts:1 src/b.ts:2']);
     expect(named('FileStore.openStore')).toEqual(['openStore: src/a.ts:1']);

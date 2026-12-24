@@ -16,12 +16,17 @@ export interface NamedSymbol {
 /** Definitions a row lists for one name; the rest are counted. */
 const PLACES = 5;
 
+/** What a name most likely means comes first: code before members and values, a hidden folder (vendored code) last. */
+function placeRank(n: Node): number {
+  return (/^\.|\/\./.test(n.filePath) ? 2 : 0) + (['property', 'field', 'enum_member', 'variable', 'constant'].includes(n.kind) ? 1 : 0);
+}
+
 /**
  * The names a query writes as code (`getNodeById`, `match_by_name`,
  * `FTS_LIMIT`, `col16`, `Store.open`), each looked up exactly as written. A plain word
  * that is also a symbol (`timeout`, `exact`) is left to the search: nothing
  * says the query means the symbol. A definition in a test counts only when
- * the name has no other.
+ * the name has no other, a heading in a document never.
  */
 export function namedSymbols(query: string, lookup: (name: string) => Node[]): NamedSymbol[] {
   const out = new Map<string, NamedSymbol>();
@@ -30,13 +35,13 @@ export function namedSymbols(query: string, lookup: (name: string) => Node[]): N
     const parts = token.split(/\.|::/);
     parts.forEach((name, i) => {
       if (out.has(name) || !/[a-z0-9][A-Z]|[A-Za-z0-9]_[A-Za-z0-9]|[A-Z]{2,}[a-z]|[A-Za-z]{2}\d/.test(name)) return;
-      const found = lookup(name).filter((n) => !['import', 'export', 'file', 'parameter'].includes(n.kind) && !isConfigLeafNode(n));
+      const found = lookup(name).filter((n) => !['import', 'export', 'file', 'parameter'].includes(n.kind) && n.language !== 'markdown' && !isConfigLeafNode(n));
       const owner = parts[i - 1];
       const owned = owner ? found.filter((n) => n.qualifiedName.split(/\.|::/).slice(0, -1).includes(owner)) : [];
       const meant = owned.length > 0 ? owned : found;
       const inCode = meant.filter((n) => !isTestFile(n.filePath));
       const definitions = [...new Map((inCode.length > 0 ? inCode : meant).map((n) => [`${n.filePath}:${n.startLine}`, n])).values()];
-      if (definitions.length > 0) out.set(name, { name, definitions });
+      if (definitions.length > 0) out.set(name, { name, definitions: definitions.sort((a, b) => placeRank(a) - placeRank(b)) });
     });
   }
   return [...out.values()];

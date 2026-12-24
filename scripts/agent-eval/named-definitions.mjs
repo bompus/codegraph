@@ -33,7 +33,7 @@ export function namedDefinitions(dbPath, queries) {
   if (!existsSync(dbPath)) throw new Error(`no index at ${dbPath}`);
   const db = new DatabaseSync(dbPath, { readOnly: true });
   try {
-    const find = db.prepare("SELECT DISTINCT name, file_path AS file, start_line AS line FROM nodes WHERE name = ? AND kind NOT IN ('import', 'export', 'file', 'parameter') ORDER BY file, line");
+    const find = db.prepare("SELECT DISTINCT name, file_path AS file, start_line AS line FROM nodes WHERE name = ? AND kind NOT IN ('import', 'export', 'file', 'parameter') AND language != 'markdown' ORDER BY file, line");
     return queries.map((query) => codeNames(query).flatMap((name) => {
       const found = find.all(name);
       const inCode = found.filter((d) => !TEST_FILE.test(d.file));
