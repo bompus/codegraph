@@ -17,9 +17,10 @@ pub(in super::super) struct RustModule {
     pub(in super::super) choices: Vec<String>,
 }
 
+/// The named children, without the comments between them.
 pub(in super::super) fn rust_children(n: tree_sitter::Node<'_>) -> Vec<tree_sitter::Node<'_>> {
     // A cursor steps between siblings; `named_child(i)` counts from the first each time.
-    n.named_children(&mut n.walk()).collect()
+    n.named_children(&mut n.walk()).filter(|c| !matches!(c.kind(), "line_comment" | "block_comment")).collect()
 }
 pub(in super::super) fn rust_text<'a>(n: tree_sitter::Node<'_>, text: &'a str) -> &'a str {
     &text[n.byte_range()]
