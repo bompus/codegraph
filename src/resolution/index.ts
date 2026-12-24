@@ -25,7 +25,7 @@ import {
   CPP_DEFINE_SIGNATURE,
 } from './types';
 import { isBindingReceiverCall,  crossesKnownFamily, crossesCodeBoundary, resolveAmbiguousNameCeiling, sameLanguageFamily} from './gates';
-import { isExternalImport, resolveImportPath, importMappingsFromBindings, CPP_COMPILE_DB_FILES, loadCppIncludeDirsFromCompileDB, loadCppIncludeDirsHeuristic, readCompileDbIncludeDirs, isBoundToOutOfRepoImport, importBindingTail, clearImportResolverMemos, ESM_IMPORT_LANGUAGES, jsModuleFile } from './import-resolver';
+import { isExternalImport, resolveImportPath, packageJsonMain, importMappingsFromBindings, CPP_COMPILE_DB_FILES, loadCppIncludeDirsFromCompileDB, loadCppIncludeDirsHeuristic, readCompileDbIncludeDirs, isBoundToOutOfRepoImport, importBindingTail, clearImportResolverMemos, ESM_IMPORT_LANGUAGES, jsModuleFile } from './import-resolver';
 import { gateSwiftTypeTarget, clearSwiftTypeVisibility } from './swift-type-visibility';
 import { gateTypeParameter, clearTypeParameterMemos } from './type-parameters';
 import { gateRustScope, clearRustScopeMemos } from './rust-scope';
@@ -112,7 +112,7 @@ export { hasSynthesisPattern, isJsxChildCandidate, mayFeedSynthesis } from './ca
 export { aliasMayName } from './const-alias-synthesizer';
 
 /** The module-config files at the project root a resolver reads, present or not (#2977). */
-const MODULE_CONFIG_ROOT_FILES = ['tsconfig.json', 'jsconfig.json', 'tsconfig.base.json', 'go.mod', 'Cargo.toml', ...CPP_COMPILE_DB_FILES] as const;
+const MODULE_CONFIG_ROOT_FILES = ['tsconfig.json', 'jsconfig.json', 'tsconfig.base.json', 'go.mod', 'Cargo.toml', 'package.json', ...CPP_COMPILE_DB_FILES] as const;
 
 /**
  * Project-relative config path → `<digest>@<stamp>`: a digest of what
@@ -166,24 +166,29 @@ function moduleConfigEntry(abs: string, previous: string | undefined, projectRoo
  * A digest of what resolution reads from one config file, 'absent' for one not
  * there: a go.mod's module path, a tsconfig / jsconfig's `extends`, `baseUrl`
  * and `paths`, what a Cargo manifest declares (see cargoManifestFields), the
- * include directories a compile database names. Not of its bytes: a dependency
+ * include directories a compile database names, a package.json's `main`, which
+ * an import of its folder loads. Not of its bytes: a dependency
  * bump, a `strict` flag or a build that writes its database again moves no
  * import, and would re-open every one.
  */
 function moduleConfigDigest(abs: string, projectRoot: string): string {
   if (!fs.existsSync(abs)) return 'absent';
   const file = path.basename(abs);
-  const read = file === 'go.mod'
+  // A manifest without a `main` says no more than one that is not there.
+  const main = file === 'package.json' ? packageJsonMain(readText(abs)) : null;
+  if (file === 'package.json' && !main) return 'absent';
+  const read = main ?? (file === 'go.mod'
     ? loadGoModule(path.dirname(abs))?.modulePath ?? ''
-    : file === 'Cargo.toml' ? cargoManifestDigestText(abs)
+    : file === 'Cargo.toml' ? cargoManifestFields(readText(abs))
     : file === 'compile_commands.json' ? (readCompileDbIncludeDirs(abs, projectRoot) ?? []).join('\n')
-    : aliasConfigFields(abs) ?? '';
+    : aliasConfigFields(abs) ?? '');
   return createHash('sha256').update(read).digest('hex').slice(0, 16);
 }
 
-function cargoManifestDigestText(abs: string): string {
+/** A file's text, '' for one that can't be read. */
+function readText(abs: string): string {
   try {
-    return cargoManifestFields(fs.readFileSync(abs, 'utf-8'));
+    return fs.readFileSync(abs, 'utf-8');
   } catch {
     return '';
   }
@@ -194,14 +199,17 @@ export function changedModuleConfigs(was: ModuleConfigSnapshot, now: ModuleConfi
   const digest = (entry: string): string => entry.split('@')[0]!;
   // A snapshot from before manifests and compile databases counted says nothing about them.
   const buildFilesKnown = 'Cargo.toml' in was;
+  // Nor does one from before a folder's package.json `main` counted.
+  const mainsKnown = 'package.json' in was;
   return Object.keys(now).filter((rel) =>
     (buildFilesKnown || !/(?:^|\/)(?:Cargo\.toml|compile_commands\.json)$/.test(rel)) &&
+    (mainsKnown || !/(?:^|\/)package\.json$/.test(rel)) &&
     digest(was[rel] ?? 'absent') !== digest(now[rel]!));
 }
 
 /**
  * The languages whose imports a changed config file governs: the ES-module
- * family for a tsconfig / jsconfig, Go for a go.mod, Rust for a Cargo manifest,
+ * family for a tsconfig / jsconfig or a package.json, Go for a go.mod, Rust for a Cargo manifest,
  * C and C++ for a compile database.
  */
 export function moduleConfigLanguages(changed: readonly string[]): Set<Language> {
@@ -1213,7 +1221,8 @@ export class ReferenceResolver {
   /**
    * The module-config files the index was resolved by, with a digest of each
    * (see `moduleConfigSnapshot`): every tsconfig / jsconfig this resolver read
-   * (`extends` chains included), every go.mod, and the root's candidates
+   * (`extends` chains included), every go.mod, every package.json the manifest
+   * walk found (an import of its folder loads its `main`), and the root's candidates
    * whether present or not, so one that appears is seen too. `previous` is the
    * snapshot the index was stamped with; its files are read again, so a config
    * this process never loaded still counts. `treeMoved` says files came or went
@@ -1231,6 +1240,7 @@ export class ReferenceResolver {
     }
     const files = new Set<string>(this.moduleConfigFiles);
     for (const name of MODULE_CONFIG_ROOT_FILES) files.add(path.join(this.projectRoot, name));
+    for (const rel of this.workspaceDiscovery?.manifests ?? []) if (path.basename(rel) === 'package.json') files.add(path.join(this.projectRoot, rel));
     for (const rel of Object.keys(was)) files.add(path.join(this.projectRoot, rel));
     return moduleConfigSnapshot(this.projectRoot, files, was);
   }
