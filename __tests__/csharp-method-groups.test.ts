@@ -239,3 +239,62 @@ namespace App.Two { public class Twin : Worker { public void Wire() { Action a =
     expect(calls('Aliased')).toEqual(['Other::Worker::Run']);
   });
 });
+
+const TWO_NAMES: Record<string, string> = {
+  'Types.cs': `namespace My.App
+{
+    public class Worker { public static void Tick() { } public void Run() { } }
+    public class Base { public void Run() { } }
+}
+namespace Lib.Core { public class Root { public void Run() { } } }
+namespace Third.Core { public class Root { public void Run() { } } }
+`,
+  'Use.cs': `using System;
+using W = My.App.Worker;
+using Lib.Core;
+
+namespace Mine.Code
+{
+    public class User
+    {
+        public void Path() { Task.Run(My.App.Worker.Tick); }
+        public void Alias() { Task.Run(W.Tick); }
+        public void Parameter(My.App.Worker worker) { Task.Run(worker.Run); }
+        public void AliasParameter(W worker) { Task.Run(worker.Run); }
+    }
+    public class Written : My.App.Base { public void OnBase() { Action a = base.Run; } }
+    public class Rooted : global::My.App.Base { public void OnRooted() { Action a = base.Run; } }
+    public class Imported : Root { public void OnImported() { Action a = base.Run; } }
+}
+`,
+};
+
+describe('C# method groups on types of a namespace of two names', () => {
+  let root = '';
+  let cg: CodeGraph | undefined;
+
+  beforeAll(async () => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-cs-group-names-'));
+    for (const [rel, content] of Object.entries(TWO_NAMES)) fs.writeFileSync(path.join(root, rel), content);
+    cg = await CodeGraph.init(root, { index: true });
+  }, 60_000);
+
+  afterAll(() => {
+    cg?.close();
+    if (root) fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it.each([
+    ['Path', 'My.App::Worker::Tick'],
+    ['Alias', 'My.App::Worker::Tick'],
+    ['Parameter', 'My.App::Worker::Run'],
+    ['AliasParameter', 'My.App::Worker::Run'],
+    ['OnBase', 'My.App::Base::Run'],
+    ['OnRooted', 'My.App::Base::Run'],
+    ['OnImported', 'Lib.Core::Root::Run'],
+  ])('%s links %s', (name, expected) => {
+    const from = cg!.getNodesInFile('Use.cs').find((n) => n.name === name)!;
+    const methods = cg!.getOutgoingEdges(from.id).filter((e) => e.kind === 'references').map((e) => cg!.getNode(e.target)!).filter((t) => t.kind === 'method');
+    expect(methods.map((t) => t.qualifiedName)).toEqual([expected]);
+  });
+});

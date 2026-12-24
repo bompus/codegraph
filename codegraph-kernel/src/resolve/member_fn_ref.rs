@@ -75,18 +75,20 @@ impl KernelResolver {
                 }
                 scope = scope.rsplit_once("::").map_or("", |(outer, _)| outer);
             }
-            return self.resolve_bound_type(written, r, 0);
+            return self.resolve_bound_type(written, &r.clone().naming(written, "references"), 0);
         }
         let path = [alias.as_deref().unwrap_or(first)].into_iter().chain(rest).collect::<Vec<_>>().join("::").replace('.', "::");
         let tail = format!("::{path}");
         let types = self.nodes_by_name(path.rsplit("::").next().unwrap_or(&path))?;
+        // (`namespace My.App` is one name of a qualified name.)
+        let named = |n: &KNode| n.qualified_name.replace('.', "::");
         let mut found = types.iter().filter(|n| {
             n.language == "csharp"
                 && super::member_scope::is_csharp_type_kind(&n.kind)
-                && (n.qualified_name == path || (alias.is_none() && n.qualified_name.ends_with(&tail)))
+                && (named(n) == path || (alias.is_none() && named(n).ends_with(&tail)))
         });
         let only = found.next();
-        Ok(only.filter(|only| found.all(|n| n.qualified_name == only.qualified_name)).cloned())
+        Ok(only.filter(|only| found.all(|n| named(n) == named(only))).cloned())
     }
 
     /// The innermost type around `r`.

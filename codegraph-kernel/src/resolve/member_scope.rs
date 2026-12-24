@@ -321,7 +321,7 @@ impl KernelResolver {
         }
         let joined = head.join(" ");
         let bases = Self::cached_regex(&format!(r"(?-u:\b){}\s*:\s*(.*?)(?:(?-u:\b)where(?-u:\b)|;|$)", regex::escape(&decl.name)))?;
-        let head = joined.split('{').next().unwrap_or("");
+        let head = joined.split('{').next().unwrap_or("").replace("global::", "");
         // Blank nested `<…>` and `(…)` (type arguments, primary constructors).
         let mut depth = 0usize;
         let mut flat = String::new();
