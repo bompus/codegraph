@@ -1190,7 +1190,8 @@ impl KernelResolver {
             // names nothing: a guess at the project root would link
             // `public/index.php`'s `/config.php` to the root's config.php.
             if let Some(written) = r.reference_name.strip_prefix(crate::php::imports::DOCUMENT_ROOT) {
-                let Some(root) = self.php_web_root.clone() else { return Ok(None) };
+                let folder = Some(pos_dirname(&r.file_path)).filter(|dir| *dir != ".").unwrap_or("");
+                let Some(root) = self.php_web_root.as_ref().or_else(|| self.php_web_roots.get(folder)).cloned() else { return Ok(None) };
                 let target = pos_relative(&self.root_abs, &pos_resolve(&self.root_abs, format!("{root}{written}").trim_start_matches('/')));
                 if escapes_root(&target) || !self.file_exists(&target) { return Ok(None); }
                 return Ok(self.nodes_in_file(&target)?.iter().find(|n| n.kind == "file")
