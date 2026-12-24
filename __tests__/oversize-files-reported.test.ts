@@ -124,6 +124,12 @@ describe('files left out of the graph for their size are said to be', () => {
     const only = cli('init', dir);
     expect(`${only.stdout}\n${only.stderr}`).toContain('src/big.ts (1.0 MB)');
     expect(`${only.stdout}\n${only.stderr}`).not.toContain('No files found');
+    // Nor beside a file of a language CodeGraph has no parser for.
+    fs.rmSync(path.join(dir, '.codegraph'), { recursive: true });
+    write({ 'notes.move': 'module x {}\n' });
+    const beside = cli('init', dir);
+    expect(`${beside.stdout}\n${beside.stderr}`).toContain('src/big.ts (1.0 MB)');
+    expect(`${beside.stdout}\n${beside.stderr}`).not.toContain('No supported source files found');
   });
 
   it('names a file of a language without symbols too, in sync and status', () => {

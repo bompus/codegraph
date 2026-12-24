@@ -552,7 +552,7 @@ function printIndexResult(clack: typeof import('@clack/prompts'), result: IndexR
     }
   } else if (hasErrors) {
     clack.log.error(`Indexing failed ${getGlyphs().dash} all ${formatNumber(result.filesErrored)} files had errors`);
-  } else if (result.filesSkippedUnsupported) {
+  } else if (!oversize && result.filesSkippedUnsupported) {
     // A project CodeGraph has no grammar for used to be indistinguishable from
     // an empty one: same message, same `complete` state, same exit 0. Say which
     // files were there and that the graph is empty on purpose, so nobody — and
