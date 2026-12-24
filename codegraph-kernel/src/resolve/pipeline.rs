@@ -733,7 +733,7 @@ if super::lang_scope::is_dart_member_read(r) {
                 None
             });
         }
-        if self.is_import_binding_call_target(&cand.node, r)? {
+        if self.is_import_binding_call_target(&cand.node, r)? || self.is_lexical_binding_of_this_call(&cand.node, r)? {
             return Ok(None);
         }
         if r.language == "go" && cand.node.language == "go" {
@@ -996,6 +996,16 @@ if super::lang_scope::is_dart_member_read(r) {
                             }
                         }
                     }
+                }
+            }
+        }
+        // A Python `self.x()` names a member of the instance or the class: never
+        // another file's module-level function, nor what a binding of the
+        // attribute doesn't name.
+        if r.language == "python" && r.reference_kind == "calls" && outcome.status == "resolved" {
+            if let Some(target) = outcome.target_node_id.clone().map(|id| self.node_by_id(&id)).transpose()?.flatten() {
+                if !self.python_self_call_reaches(&target, r)? {
+                    outcome = self.refused();
                 }
             }
         }
@@ -1456,7 +1466,11 @@ if super::lang_scope::is_dart_member_read(r) {
         let mut winner = winner;
         // Bound receiver calls already prove their value/import owner. A Go
         // package-level value in another file is not an unknown package name.
-        if r.language == "go" && !is_binding_receiver_call(r) && self.go_written_qualifier(r)?.is_some() && self.go_ref_qualifier(r)?.is_none() { return Ok(ResolveOutcome::unresolved()); }
+        if r.language == "go" && !is_binding_receiver_call(r) {
+            if let Some(qualifier) = self.go_written_qualifier(r)? {
+                if self.go_ref_qualifier(r)?.is_none() && !self.go_clause_import(&qualifier, &winner.node, r)? { return Ok(ResolveOutcome::unresolved()); }
+            }
+        }
         if !self.name_post_guard(&winner,r)? { return Ok(ResolveOutcome::unresolved()); }
         if winner.node.id == r.from_node_id && is_inheritance_ref(&r.reference_kind) {
             let Some(other) = self.other_supertype_named(r)? else { return Ok(ResolveOutcome::unresolved()); }; winner=other;

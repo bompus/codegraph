@@ -4,6 +4,7 @@
  * Handles parsing source code and extracting structural information.
  */
 
+import { withoutLongRuns } from '../file-limits';
 import type { TreeNode as SyntaxNode, ParsedTree as Tree } from './parse-tree';
 import * as path from 'path';
 import {
@@ -521,6 +522,12 @@ const STATIC_OBJECT_KEY_TYPES: ReadonlySet<string> = new Set(['property_identifi
  * often `var self = this`, so `self.x = {…}` stays an ordinary path.)
  */
 const HOST_GLOBAL_ROOTS: ReadonlySet<string> = new Set(['window', 'globalThis']);
+/**
+ * A single-file component, whose script blocks the TS/JS extractor reads under
+ * the component's own path: what a Vue script default-exports is the component
+ * (#3393). Mirrored in the kernel (tsjs/extractors.rs), which never sees one.
+ */
+const SFC_SCRIPT_HOST_FILE = /\.(?:vue|svelte|astro)$/i;
 /** The field of a `this.<field>.<method>()` receiver: public or ES private (#1496, #1987). */
 const THIS_FIELD_PROPERTY_TYPES = new Set(['property_identifier', 'private_property_identifier']);
 /** A Swift receiver that is a path of types, `API.PackageController.GetRoute` — two segments or more, each capitalized. */
@@ -872,6 +879,8 @@ export class TreeSitterExtractor {
   /** Later-exported top-level names (JS family) — see collectLaterExports. */
   private laterExports = new Set<string>();
   private nodes: Node[] = [];
+  /** Those nodes by id, the first of an id where two share one. */
+  private nodesById = new Map<string, Node>();
   private nodeIds = new NodeIdAllocator();
   private edges: Edge[] = [];
   /** Binding rows from the kernel's AST-only emitter (TS/JS family, ArkTS). */
@@ -1088,7 +1097,7 @@ export class TreeSitterExtractor {
       };
       const fileDocstring = this.extractor?.getBodyDocstring?.(this.tree.rootNode, this.source);
       if (fileDocstring) fileNode.docstring = fileDocstring;
-      this.nodes.push(fileNode);
+      this.addNode(fileNode);
 
       // Push file node onto stack so top-level declarations get contains edges
       this.nodeStack.push(fileNode.id);
@@ -1692,7 +1701,7 @@ export class TreeSitterExtractor {
       const nsName = this.extractor.extractPackage?.(node, this.source);
       if (nsName) {
         const topId = this.nodeStack[this.nodeStack.length - 1];
-        const top = this.nodes.find((n) => n.id === topId);
+        const top = this.nodesById.get(topId!);
         const outer = top?.kind === 'namespace' ? top : null;
         if (outer) this.nodeStack.pop();
         const ns = this.createNode('namespace', outer ? `${outer.name}.${nsName}` : nsName, node);
@@ -2025,23 +2034,16 @@ export class TreeSitterExtractor {
       const parentId = this.nodeStack[this.nodeStack.length - 1];
       if (parentId) this.emitReExportRefs(node, parentId);
     }
-    // Vuex MODULE default export — `export default { namespaced, actions: {…},
-    // mutations: {…} }` (the canonical Vuex module shape). Object-literal methods
-    // aren't otherwise extracted, so scan the config's actions/mutations/getters
-    // collections and extract their methods as nodes. Store-file gated (the
-    // ≥2-signal heuristic) so a plain default-exported object is untouched; skip
-    // the subtree afterward (the collection methods are now handled).
+    // `export default { … }` — a Vuex module, or any other object with
+    // function members (extractDefaultExportObject). Skip the subtree when it
+    // was handled.
     else if (
       nodeType === 'export_statement' &&
       (this.language === 'typescript' || this.language === 'tsx' ||
        this.language === 'javascript' || this.language === 'jsx') &&
-      this.looksLikeVueStoreFile()
+      this.extractDefaultExportObject(node)
     ) {
-      const exported = getChildByField(node, 'value');
-      if (exported && (exported.type === 'object' || exported.type === 'object_expression')) {
-        this.extractStoreCollectionMethods(exported);
-        skipChildren = true;
-      }
+      skipChildren = true;
     }
     else if (nodeType === 'macro_invocation') {
       this.extractRustMacroArgRefs(node);
@@ -2164,7 +2166,7 @@ export class TreeSitterExtractor {
       newNode.decorators = [...(newNode.decorators ?? []), ...mods];
     }
 
-    this.nodes.push(newNode);
+    this.addNode(newNode);
     if (this.language === 'pascal' && node.type === 'declProc' && (kind === 'method' || kind === 'function')) {
       this.indexPascalRoutine(newNode, node);
     }
@@ -2282,7 +2284,7 @@ export class TreeSitterExtractor {
         parts.splice(0, parts.length, pathOwner);
         continue;
       }
-      const node = this.nodes.find((n) => n.id === nodeId);
+      const node = this.nodesById.get(nodeId);
       if (node && node.kind !== 'file') {
         parts.push(node.name);
       }
@@ -2358,6 +2360,11 @@ export class TreeSitterExtractor {
     }
   }
 
+  private addNode(node: Node): void {
+    this.nodes.push(node);
+    if (!this.nodesById.has(node.id)) this.nodesById.set(node.id, node);
+  }
+
   private currentReferenceOwnerId(): string | null {
     if (this.nodeStack.length > 0) {
       return this.nodeStack[this.nodeStack.length - 1] ?? null;
@@ -2424,7 +2431,7 @@ export class TreeSitterExtractor {
     if (this.nodeStack.length === 0) return false;
     const parentId = this.nodeStack[this.nodeStack.length - 1];
     if (!parentId) return false;
-    const parentNode = this.nodes.find((n) => n.id === parentId);
+    const parentNode = this.nodesById.get(parentId);
     if (!parentNode) return false;
     return (
       parentNode.kind === 'class' ||
@@ -3753,6 +3760,44 @@ export class TreeSitterExtractor {
   }
 
   /**
+   * `export default { … }` (TS/JS), read one of two ways; true when the
+   * statement's subtree is handled here:
+   * - A Vuex MODULE in a store file (the ≥2-signal heuristic), `export default
+   *   { namespaced, actions: {…}, mutations: {…} }`: the methods of its
+   *   actions/mutations/getters collections are extracted as nodes
+   *   (extractStoreCollectionMethods). A store file's default object with
+   *   neither a collection nor a function member is skipped, as before.
+   * - Any other object with function members owns them as a named literal
+   *   does (#2300, #3393): a Vuex module split into files (`actions.js` is
+   *   `export default { fetchUser() {…} }`), an API module. It has no name of
+   *   its own, so its owner is named for the export, `default`, as
+   *   `module.exports = {…}` is named for its own (#2966): the members read
+   *   `default::fetchUser`. The owner is the statement, a constant (the export
+   *   binding is never reassigned) and the module's default export; its
+   *   members are exported with it, and the rest of the literal is walked
+   *   under it, as a module-scope declaration's is (#693). A single-file
+   *   component's script is not read so: what it default-exports is the
+   *   component, whose options the Vue extractor names (vue-options-api).
+   * Mirrored in the kernel (tsjs/extractors.rs extract_default_export_object).
+   */
+  private extractDefaultExportObject(statement: SyntaxNode): boolean {
+    const value = getChildByField(statement, 'value');
+    if (value?.type !== 'object' && value?.type !== 'object_expression') return false;
+    if (this.looksLikeVueStoreFile() && this.extractStoreCollectionMethods(value)) return true;
+    const obj = SFC_SCRIPT_HOST_FILE.test(this.filePath) ? null : this.ownedObjectValue(value);
+    if (!obj) return this.looksLikeVueStoreFile();
+    const initValue = getNodeText(obj, this.source).slice(0, 100);
+    const owner = this.createNode('constant', 'default', statement, {
+      docstring: this.docstringFor(statement),
+      signature: `= ${initValue}${initValue.length >= 100 ? '...' : ''}`,
+      isExported: true,
+    });
+    if (!owner) return this.looksLikeVueStoreFile();
+    this.extractOwnedObjectMembers(obj, owner.id, true, false);
+    return true;
+  }
+
+  /**
    * The links of an assignment target written as plain names — `dw_page` →
    * `['dw_page']`, `window.App` → `['window', 'App']`, `App.utils.dom` →
    * `['App', 'utils', 'dom']`, `module.exports` (the module's export object,
@@ -4165,8 +4210,10 @@ export class TreeSitterExtractor {
   /** Extract the methods of a store-config object's `actions`/`mutations`/`getters`
    *  properties. Used for the canonical Vuex MODULE shape `export default {
    *  namespaced, actions: {…}, mutations: {…} }` — object-literal methods aren't
-   *  otherwise extracted, so the actions/mutations would never be nodes. */
-  private extractStoreCollectionMethods(configObj: SyntaxNode): void {
+   *  otherwise extracted, so the actions/mutations would never be nodes. Returns
+   *  whether the object has such a collection. */
+  private extractStoreCollectionMethods(configObj: SyntaxNode): boolean {
+    let found = false;
     for (let j = 0; j < configObj.namedChildCount; j++) {
       const member = configObj.namedChild(j);
       if (member?.type !== 'pair') continue;
@@ -4175,8 +4222,10 @@ export class TreeSitterExtractor {
       const value = getChildByField(member, 'value');
       if (value && (value.type === 'object' || value.type === 'object_expression')) {
         this.extractObjectLiteralFunctions(value);
+        found = true;
       }
     }
+    return found;
   }
 
   /** The SETUP function of a Pinia setup store (`defineStore('id', () => {…})`)
@@ -7531,7 +7580,7 @@ export class TreeSitterExtractor {
         const attribute = sibling.namedChild(0);
         const name = attribute?.namedChild(0)?.text.replace(/\s/g, '');
         if (name === 'tauri::command') {
-          const decorated = this.nodes.find(n => n.id === decoratedId);
+          const decorated = this.nodesById.get(decoratedId);
           if (decorated) decorated.decorators = ['tauri::command'];
           break;
         }
@@ -7637,39 +7686,18 @@ export class TreeSitterExtractor {
     //    (e.g. `@A class Foo {} @B class Bar {}` would otherwise
     //    attribute @A to Bar).
     //
-    //    Note on identity: tree-sitter web bindings return fresh JS
-    //    wrapper objects from `parent`/`namedChild` navigation, so
-    //    `sibling === declNode` is unreliable — `startIndex` does
-    //    the matching instead.
-    //
     //    A grammar that wraps the declaration (Dart's `declaration`
     //    around a member with no body) puts the annotations before the
     //    wrapper, so the scan starts there. One that lets comments sit
     //    between the annotations and the declaration (Dart) steps over them.
     const anchor = this.extractor?.getDeclarationWrapper?.(declNode) ?? declNode;
     const stepOver = this.extractor?.decoratorStepOverTypes;
-    const parent = anchor.parent;
-    if (parent) {
-      const declStart = anchor.startIndex;
-      let declIdx = -1;
-      for (let i = 0; i < parent.namedChildCount; i++) {
-        const sibling = parent.namedChild(i);
-        if (sibling && sibling.startIndex === declStart) {
-          declIdx = i;
-          break;
-        }
+    for (let sibling = anchor.previousNamedSibling; sibling; sibling = sibling.previousNamedSibling) {
+      if (stepOver?.includes(sibling.type)) continue;
+      if (sibling.type !== 'decorator' && sibling.type !== 'annotation' && sibling.type !== 'marker_annotation') {
+        break; // non-decorator separator → stop consuming
       }
-      if (declIdx > 0) {
-        for (let j = declIdx - 1; j >= 0; j--) {
-          const sibling = parent.namedChild(j);
-          if (!sibling) continue;
-          if (stepOver?.includes(sibling.type)) continue;
-          if (sibling.type !== 'decorator' && sibling.type !== 'annotation' && sibling.type !== 'marker_annotation') {
-            break; // non-decorator separator → stop consuming
-          }
-          consider(sibling);
-        }
-      }
+      consider(sibling);
     }
   }
 
@@ -10607,7 +10635,9 @@ function isMarkdownPathStringNode(nodeType: string): boolean {
   return MARKDOWN_PATH_STRING_NODE_TYPES.has(nodeType);
 }
 
-function extractMarkdownPathCandidates(text: string): Array<{ referenceName: string; column: number }> {
+function extractMarkdownPathCandidates(literal: string): Array<{ referenceName: string; column: number }> {
+  // An embedded asset's text names no file, and the pattern would start a path at each of its characters.
+  const text = withoutLongRuns(literal);
   const candidates: Array<{ referenceName: string; column: number }> = [];
   const pattern = /((?:\.{1,2}[\\/]+|[A-Za-z0-9_.@-]+[\\/]+|[\\/]+)?(?:[A-Za-z0-9_.@-]+[\\/]+)*[A-Za-z0-9_.@-]+\.(?:mdx|markdown|md)(?:\?[^'"`\s)>,;]*)?(?:#[^'"`\s)>,;]*)?)/gi;
   let match: RegExpExecArray | null;

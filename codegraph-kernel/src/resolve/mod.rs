@@ -153,6 +153,12 @@ pub struct KernelGoModule {
 }
 
 #[cfg_attr(feature = "addon", napi(object))]
+pub struct KernelPhpWebRoot {
+    pub folder: String,
+    pub root: String,
+}
+
+#[cfg_attr(feature = "addon", napi(object))]
 pub struct KernelResolverConfig {
     pub db_path: String,
     pub project_root: String,
@@ -164,6 +170,9 @@ pub struct KernelResolverConfig {
     /// The folder PHP's `$_SERVER['DOCUMENT_ROOT']` names, project-relative
     /// ('' for the root): the project's `codegraph.json` `webRoot`.
     pub php_web_root: Option<String>,
+    /// Without one: the root the project's includes agree on, for each folder
+    /// that holds such an include (php-web-root.ts).
+    pub php_web_roots: Option<Vec<KernelPhpWebRoot>>,
     /// Already-resolved compile_commands include dirs (may be empty →
     /// the kernel applies the same hardcoded fallback as the TS path).
     pub cpp_include_dirs: Option<Vec<String>>,
@@ -398,6 +407,10 @@ enum McShape {
 // Tiny LRU for file contents (queries.fileCache equivalent).
 // ---------------------------------------------------------------------------
 
+/// The nodes hidden from a reference: class expressions' members, mocks.
+type NodeView = (bool, bool);
+type LineTypeKey = (String, i64, bool, NodeView);
+
 /// A cached source file: its lines (what the TS fileCache holds), plus
 /// whole-file derivations computed on first use instead of once per ref.
 pub(super) struct SourceFile {
@@ -415,6 +428,22 @@ pub(super) struct SourceFile {
     python_field_file: OnceCell<bound::PyFile>,
     cpp_field_tree: OnceCell<Option<Rc<tree_sitter::Tree>>>,
     dart_tokens: OnceCell<Vec<dart_libraries::DartToken>>,
+    /// On a script's long lines: the type `infer_local_receiver_type` finds, by
+    /// receiver, line and whether the name is kept as written, and what
+    /// `js_binding_says_nothing` says, by name, its binding's line and the call's.
+    /// Both also by which nodes the reference sees (`node_view`).
+    js_line_types: RefCell<HashMap<LineTypeKey, Option<String>>>,
+    /// By receiver and whether the name is kept as written: a run of the lines
+    /// that name it, as places in `lines_containing`, which say nothing of its type.
+    untyping_lines: RefCell<HashMap<(String, bool), (usize, usize)>>,
+    js_says_nothing: RefCell<HashMap<(String, i64, i64, NodeView), bool>>,
+    /// The object literals read from this text, by their extent.
+    literals: RefCell<object_literal::LiteralReads>,
+    /// UTF-16 units before each line, its line breaks counted.
+    line_units: OnceCell<Vec<i64>>,
+    js_braces: OnceCell<object_literal::BraceScopes>,
+    /// The names a JS file hangs on the global object, `window.btoa = …`.
+    js_global_assignments: OnceCell<HashSet<String>>,
     /// `lines_containing` memo, by needle.
     needle_lines: RefCell<HashMap<String, Rc<[u32]>>>,
 }
@@ -436,6 +465,13 @@ impl SourceFile {
             python_field_file: OnceCell::new(),
             cpp_field_tree: OnceCell::new(),
             dart_tokens: OnceCell::new(),
+            js_line_types: RefCell::new(HashMap::new()),
+            untyping_lines: RefCell::new(HashMap::new()),
+            js_says_nothing: RefCell::new(HashMap::new()),
+            literals: RefCell::new(HashMap::new()),
+            line_units: OnceCell::new(),
+            js_braces: OnceCell::new(),
+            js_global_assignments: OnceCell::new(),
             needle_lines: RefCell::new(HashMap::new()),
         }
     }
@@ -448,6 +484,18 @@ impl SourceFile {
     /// The 0-based line, or None past the file's end.
     pub(super) fn line(&self, i: usize) -> Option<&str> {
         self.lines.get(i).map(String::as_str)
+    }
+
+    /// The UTF-16 units before 0-based line `i`; the text's end past the last.
+    fn units_before_line(&self, i: usize) -> i64 {
+        let sums = self.line_units.get_or_init(|| {
+            let mut sums = vec![0i64];
+            for line in &self.lines {
+                sums.push(sums[sums.len() - 1] + utf16_len(line) as i64 + 1);
+            }
+            sums
+        });
+        sums.get(i).copied().unwrap_or(sums[sums.len() - 1])
     }
 
     fn dart_tokens(&self) -> &[dart_libraries::DartToken] {
@@ -536,6 +584,9 @@ impl std::ops::Deref for SourceFile {
 }
 
 /// A bounded map that evicts its oldest insertion first.
+/// A line longer than this is a minified script's, asked about by many calls.
+const LONG_LINE: usize = 4096;
+
 struct Lru<V> {
     map: HashMap<String, V>,
     order: VecDeque<String>,
@@ -627,6 +678,7 @@ mod names;
 mod name_scope;
 mod language_type_scope;
 mod resolver_upstream;
+mod js_modules;
 mod js_scope_upstream;
 mod js_objects_upstream;
 mod js_object_facts_upstream;
@@ -670,6 +722,7 @@ mod kotlin_receiver;
 mod this_member;
 mod member_fn_ref;
 mod python_globals;
+mod python_import_paths;
 mod python_expression_scope;
 mod python_calls;
 mod object_literal;
@@ -722,6 +775,7 @@ pub struct KernelResolver {
     workspaces: Option<WorkspaceK>,
     go_modules: Vec<KernelGoModule>,
     php_web_root: Option<String>,
+    php_web_roots: HashMap<String, String>,
     cpp_include_dirs: Vec<String>,
     node_builtins: HashSet<String>,
     frameworks_active: bool,
@@ -814,6 +868,8 @@ pub struct KernelResolver {
     vb: vbnet::VbMemo,
     pascal: pascal_scope::PasMemo,
     js_objects: js_objects_upstream::JsObjects,
+    /// enclosing_scope_start_line for each line of a file, by language and file.
+    scope_starts: Lru<Rc<Vec<i64>>>,
     dart_libraries: dart_libraries::DartLibraries,
     dart_locals: dart_local::DartLocals,
     dart_supers_memo: HashMap<String, Rc<Vec<String>>>,
@@ -991,6 +1047,7 @@ pub struct KernelResolver {
     /// overload instead of recursing (#2999).
     cpp_argument_choices_in_flight: HashSet<String>,
     rust_scope_memo: HashMap<String, Rc<rust_scope::RustScopeFacts>>,
+    rust_macro_scope_memo: HashMap<String, Option<Rc<rust_scope::RustScopeFacts>>>,
     /// factory_initializer memo: (file, binding line, root, binding node).
     factory_init_memo: HashMap<(String, i64, String, Option<String>), Rc<method_call::FactoryInit>>,
     /// C/C++ directive summaries and per-root macro timelines (#1838).
@@ -1006,6 +1063,12 @@ pub struct KernelResolver {
     python_hierarchies: HashMap<String, Rc<Vec<Arc<KNode>>>>,
     /// Whether a Python class rebinds a name as an attribute, by (class id, name).
     python_rebinds: HashMap<(String, String), bool>,
+    /// The last Python name looked up by `python_bound_in_function`: file, line, name.
+    python_local: Option<python_calls::PythonLocalLookup>,
+    /// And by `python_expression_binds`: file, line, column, name.
+    python_expression: Option<((String, i64, i64, String), bool)>,
+    /// What each Python class binds to its attributes, by class id.
+    python_attributes: HashMap<String, Rc<HashMap<String, Vec<python_calls::PythonAttributeValue>>>>,
     file_cache: FileCache,
     /// Trees the iteration and guard inference walk, by language and file.
     tree_cache: TreeCache,
@@ -1148,6 +1211,7 @@ impl KernelResolver {
             workspaces,
             go_modules: config.go_modules.unwrap_or_default(),
             php_web_root: config.php_web_root,
+            php_web_roots: config.php_web_roots.unwrap_or_default().into_iter().map(|w| (w.folder, w.root)).collect(),
             cpp_include_dirs,
             node_builtins: config.node_builtin_specifiers.into_iter().collect(),
             frameworks_active: config.frameworks_active,
@@ -1186,6 +1250,7 @@ impl KernelResolver {
             vb: vbnet::VbMemo::default(),
             pascal: pascal_scope::PasMemo::default(),
             js_objects: Default::default(),
+            scope_starts: Lru::new(32),
             dart_libraries: Default::default(),
             dart_locals: Default::default(),
             dart_supers_memo: HashMap::new(),
@@ -1281,6 +1346,7 @@ impl KernelResolver {
             rust_ambiguous_module: false,
             cpp_argument_choices_in_flight: HashSet::new(),
             rust_scope_memo: HashMap::new(),
+            rust_macro_scope_memo: HashMap::new(),
             factory_init_memo: HashMap::new(),
             cpp_macros: cpp::MacroCache::default(),
             cpp_namespaces: cpp_namespace::NamespaceCache::default(),
@@ -1290,6 +1356,9 @@ impl KernelResolver {
             inherited_class_methods: HashMap::new(),
             python_hierarchies: HashMap::new(),
             python_rebinds: HashMap::new(),
+            python_local: None,
+            python_expression: None,
+            python_attributes: HashMap::new(),
             file_cache: FileCache::new(1024),
             ref_line: None,
             tree_cache: TreeCache::new(32),
@@ -1314,6 +1383,9 @@ impl KernelResolver {
         self.ref_line = None;
         self.bindings_cache.clear();
         self.js_objects.clear();
+        self.python_local = None;
+        self.python_expression = None;
+        self.python_attributes.clear();
         self.vb = Default::default();
     }
 
@@ -1834,7 +1906,7 @@ mod tests {
              start_line INTEGER NOT NULL, end_line INTEGER NOT NULL, start_column INTEGER NOT NULL, \
              end_column INTEGER NOT NULL, signature TEXT, visibility TEXT, \
              is_exported INTEGER NOT NULL DEFAULT 0, return_type TEXT, type_parameters TEXT, decorators TEXT, \
-             is_async INTEGER NOT NULL DEFAULT 0, is_static INTEGER NOT NULL DEFAULT 0); \
+             is_async INTEGER NOT NULL DEFAULT 0, is_static INTEGER NOT NULL DEFAULT 0, is_abstract INTEGER NOT NULL DEFAULT 0); \
              CREATE INDEX idx_nodes_name ON nodes(name); \
              CREATE INDEX idx_nodes_qualified_name ON nodes(qualified_name); \
              CREATE INDEX idx_nodes_file_path ON nodes(file_path); \
@@ -1900,6 +1972,8 @@ mod tests {
 
     const RECEIVERS: [&str; 7] = ["user", "x", "my_var", "über", "Foo", "this", "req"];
     const LINES: &[&str] = &[
+        "foreach (string user in names)",
+        "- (void)run:(const app::Tracker &)user;  app::Tracker user;",
         "let user = try! Foo.Bar<Baz>(path: p); var x = await Loader()",
         "const user = new UserStore();",
         "const user = inject<Foo.Bar>(TOKEN); x = this.svc.createInstance(Baz, 1); req = inject(Loader)",
@@ -1992,6 +2066,7 @@ mod tests {
             ("csharp", &[
                 r"(?-u:\b)R(?-u:\b)\s*=\s*new\s+([A-Za-z_][A-Za-z0-9_.]*)",
                 r"(?-u:\b)([A-Z][A-Za-z0-9_.]*)(?:\s*<[^;=(){}<>]*(?:<[^;=(){}<>]*>[^;=(){}<>]*)*>)?(?:\s*\[[\s,]*\])*\??\s+R(?-u:\b)\s*(?:[=;,)]|in\b)",
+                r"(?-u:\b)((?:bool|byte|sbyte|char|decimal|double|float|int|uint|long|ulong|short|ushort|string))\??\s+R(?-u:\b)\s*(?:[=;,)]|in\b)",
             ]),
             ("swift", &[
                 r"(?-u:\b)R(?-u:\b)\s*=\s*(_*[A-Z][A-Za-z0-9_.]*)\s*(?:<[^;=(){}<>]*(?:<[^;=(){}<>]*>[^;=(){}<>]*)*>)?\s*(?:\[[\s,]*\]\s*)*\(",
@@ -2001,8 +2076,10 @@ mod tests {
             ]),
             ("ruby", &[r"(?-u:\b)R(?-u:\b)\s*=\s*([A-Z][A-Za-z0-9_:]*)\.new(?-u:\b)"]),
             ("objc", &[
-                r"(?-u:\b)([A-Z][A-Za-z0-9_]*)\s*(?:<[^<>;]*>\s*)?\*\s*(?:(?:_Nullable|_Nonnull|__strong|__weak|__unsafe_unretained|const)\s+)*R(?-u:\b)",
-                r"\(\s*(?:(?:nullable|nonnull|__kindof)\s+)*([A-Z][A-Za-z0-9_]*)\s*(?:<[^<>)]*>\s*)?\*[^)]*\)\s*R(?-u:\b)",
+                r"(?-u:\b)([A-Z][A-Za-z0-9_]*)\s*(?:<[^<>;]*>\s*|[A-Z][A-Z0-9_]*\s*\([^;{}]*?\)\s*)?\*\s*(?:(?:_Nullable|_Nonnull|__strong|__weak|__unsafe_unretained|const)\s+)*R(?-u:\b)",
+                r"\(\s*(?:(?:nullable|nonnull|__kindof)\s+)*([A-Z][A-Za-z0-9_]*)\s*(?:<[^<>)]*>\s*|[A-Z][A-Z0-9_]*\s*\([^;{}]*?\)\s*)?\*[^)]*\)\s*R(?-u:\b)",
+                r"\(\s*(?:const\s+)?(?:[a-z_]\w*::)+([A-Z][A-Za-z0-9_]*)\s*(?:<[^<>)]*>\s*)?[*&][^)]*\)\s*R(?-u:\b)",
+                r"(?-u:\b)(?:[a-z_]\w*::)+([A-Z][A-Za-z0-9_]*)(?:\s*<[^<>;]*>)?(?:\s*&\s*|\s+)R(?-u:\b)",
             ]),
             ("scala", &[
                 r"(?-u:\b)R(?-u:\b)\s*=\s*(?:new\s+)?([A-Z][A-Za-z0-9_.]*)",

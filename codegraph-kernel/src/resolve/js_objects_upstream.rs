@@ -5,6 +5,7 @@ use super::js_object_facts_upstream::JsObjectFacts;
 
 pub(super) struct JsObjects {
     pub files: Lru<Rc<JsObjectFacts>>,
+    pub nodes: Lru<Rc<object_literal::FileNodes>>,
     owners: HashMap<String,Option<Arc<KNode>>>,
     /// literalBlockOf, by (holder id, function id).
     literal_blocks: HashMap<(String,String),Option<(i64,i64)>>,
@@ -14,7 +15,7 @@ pub(super) struct JsObjects {
 
 impl Default for JsObjects {
     fn default() -> Self {
-        Self { files: Lru::new(32), owners: HashMap::new(), literal_blocks: HashMap::new(),
+        Self { files: Lru::new(32), nodes: Lru::new(32), owners: HashMap::new(), literal_blocks: HashMap::new(),
             this_callers: HashMap::new(), globals: HashMap::new() }
     }
 }
@@ -115,7 +116,7 @@ impl KernelResolver {
         extent_lines[0] = js_slice(extent_lines[0], holder.start_column.max(0) as usize);
         let extent = strip_ts_comments(&extent_lines.join("\n"));
         let code: Vec<u16> = blank_string_contents(&extent).encode_utf16().collect();
-        let Some(open) = re!(r"^(?:[^=]|=>)*=\s*(?:(?:Object\.(?:freeze|seal)\s*)?\(\s*)*\{")
+        let Some(open) = re!(r"^(?:export\s+default\s*|(?:[^=]|=>)*=\s*)(?:(?:Object\.(?:freeze|seal)\s*)?\(\s*)*\{")
             .find(&String::from_utf16_lossy(&code))
             .map(|m| utf16_len(m.as_str()).saturating_sub(1))
         else { return Ok(None) };
@@ -468,6 +469,76 @@ impl KernelResolver {
             None => Ok(None),
         }
     }
+}
+
+/// `this.cast(x)` (or `super.cast(x)`, or fields deep from `this`) is recorded
+/// by the bare name `cast` and reads a property of the object.
+impl KernelResolver {
+    /// Whether `target` is a lexical binding, which a call written on `this`
+    /// never names: a `const`/`let`/`var`, a `require` binding among them, or a
+    /// declared function. One the calling file hands to a property of its name
+    /// is that property (fastify's `fastify.ready = ready`, then `this.ready()`).
+    pub(super) fn is_lexical_binding_of_this_call(&mut self, target: &KNode, r: &ResolveRefIn) -> Res<bool> {
+        if r.reference_kind != "calls" || !is_js_family(&r.language) || !matches!(target.kind.as_str(), "function" | "constant" | "variable") {
+            return Ok(false);
+        }
+        if self.member_call_receiver(r).is_none() { return Ok(false); }
+        let Some(lines) = self.read_file(&r.file_path) else { return Ok(false) };
+        let written = lines.get((r.line - 1).max(0) as usize).map(|l| names::js_slice(l, r.column.max(0) as usize)).unwrap_or("");
+        // (`(this as any).m()` and `(<T>this).m()` are written on it too.)
+        if !re!(r"^(?:\(\s*|<[^<>()]*>\s*)*(?:this|super)(?-u:\b)").is_match(written) { return Ok(false); }
+        let name = regex::escape(&target.name);
+        if Self::cached_regex(&format!(r"\.\s*{name}\s*=\s*{name}(?:[^\w$]|$)"))?.is_match(lines.text()) { return Ok(false); }
+        if target.kind != "function" { return Ok(true); }
+        // Where it starts: `function m (…)`, or the value of `const m = (…) =>`;
+        // not a function assigned to a property or written as a member.
+        let Some(source) = self.read_file(&target.file_path) else { return Ok(false) };
+        let at = (target.start_line - 1).max(0) as usize;
+        let Some(line) = source.get(at) else { return Ok(false) };
+        let column = target.start_column.max(0) as usize;
+        let above = source.lines[at.saturating_sub(20)..at].join("\n");
+        let before = awaited::blank_string_contents(&awaited::strip_ts_comments(&format!("{above}\n{}", names::js_prefix(line, column))));
+        let own = names::js_slice(line, column);
+        Ok(is_function_statement(&before, own) || is_declarator_value(&before))
+    }
+}
+
+/// Whether a function starts a statement, given the code before it and its own:
+/// `function m () {…}`, not the `function` of a value (`x = function`,
+/// `run(function`, `return function`).
+fn is_function_statement(before: &str, own: &str) -> bool {
+    if !re!(r"^(?:export\s+(?:default\s+)?)?(?:declare\s+)?(?:async\s+)?function(?-u:\b)").is_match(own) { return false; }
+    let before = re!(r"(?:^|[^\w$.])(?:export\s+(?:default\s+)?)?(?:declare\s+)?(?:async\s+)?$").find(before)
+        .map_or(before, |m| &before[..m.start() + m.as_str().chars().next().filter(|c| !c.is_alphabetic()).map_or(0, char::len_utf8)]);
+    let before = before.trim_end();
+    !before.ends_with(['=', '(', ',', ':', '?', '[', '&', '|', '!', '+', '-', '*', '/', '%', '<', '>', '~', '^'])
+        && !re!(r"(?:^|[^\w$.])(?:return|typeof|new|void|delete|await|yield|throw|in|of|instanceof|case)$").is_match(before)
+}
+
+/// Whether what follows `before` is the value a `const`, `let` or `var` gives a
+/// name: the first of its declarators or a later one, on its line or its own.
+fn is_declarator_value(before: &str) -> bool {
+    let bytes = before.as_bytes();
+    // Back to the declarator's keyword or the comma before it, over whole brackets.
+    let (mut depth, mut start) = (0i32, None);
+    for at in (0..bytes.len()).rev() {
+        match bytes[at] {
+            b')' | b']' | b'}' => depth += 1,
+            b'(' | b'[' | b'{' if depth == 0 => break,
+            b'(' | b'[' | b'{' => depth -= 1,
+            b';' if depth == 0 => break,
+            b',' if depth == 0 && start.is_none() => start = Some(at + 1),
+            b'c' | b'l' | b'v' if depth == 0 && (at == 0 || !(bytes[at - 1].is_ascii_alphanumeric() || matches!(bytes[at - 1], b'_' | b'$' | b'.'))) => {
+                let Some(keyword) = re!(r"^(?:const|let|var)\s+").find(&before[at..]) else { continue };
+                // From the last comma, or, where that one is in a type's `<K, V>`,
+                // from the keyword: with a declarator before it, that text has its `=` too.
+                return [start.unwrap_or(at + keyword.end()), at + keyword.end()].iter()
+                    .any(|&from| re!(r"^\s*[\w$]+\s*(?::(?:[^=]|=>)*)?=\s*(?:async\s*)?$").is_match(&before[from..]));
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 /// matchJsSuperCall (js-super-calls.ts): a TS/JS call written `super.name(…)`

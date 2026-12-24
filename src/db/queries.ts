@@ -25,6 +25,7 @@ import { isGeneratedFile } from '../extraction/generated-detection';
 import { CROSS_PROCESS_EDGE_SQL } from '../resolution/cross-process-links';
 import { splitIdentifierSegments } from '../search/identifier-segments';
 import { isModuleKey, referenceNameTail, MEMBER_TAIL_SQL, MODULE_PARKED_SQL } from './reference-tail';
+import { OBJECT_DATA_MEMBER_SQL } from '../resolution/object-members';
 import { ParameterFlowQueries } from './parameter-flow-queries';
 import { NAME_SUBSTRING_KINDS, buildNameSubstringIndex, searchNameSubstring, type NameSubstringIndex } from './name-substring-index';
 
@@ -543,6 +544,7 @@ export class QueryBuilder {
     existingNodeIdsFull?: SqliteStatement;
     getNodeIdentitiesByFile?: SqliteStatement;
     getFileNodesByNamePrefix?: SqliteStatement;
+    getPhpDocumentRootIncludes?: SqliteStatement;
     getNodesByQualifiedNameExact?: NodeStatement;
     getNodesByLowerName?: NodeStatement;
     hasFilesOfLanguage?: SqliteStatement;
@@ -1963,6 +1965,20 @@ export class QueryBuilder {
     return rows.map(rowToNode);
   }
 
+  /**
+   * The PHP includes built from `$_SERVER['DOCUMENT_ROOT']` (#3298): the import
+   * nodes the extractors name `prefix` + the path appended to the web root,
+   * each with its file. By index range scan, ordered for a stable reading.
+   */
+  getPhpDocumentRootIncludes(prefix: string): Array<{ filePath: string; name: string }> {
+    if (!this.stmts.getPhpDocumentRootIncludes) {
+      this.stmts.getPhpDocumentRootIncludes = this.db.prepare(
+        "SELECT file_path AS filePath, name FROM nodes WHERE name >= ? AND name < ? AND kind = 'import' AND language = 'php' ORDER BY name, file_path"
+      );
+    }
+    return this.stmts.getPhpDocumentRootIncludes.all(prefix, prefix + '￿') as Array<{ filePath: string; name: string }>;
+  }
+
   /** File nodes whose basename starts with `prefix`, without a result cap. */
   getFileNodesByNamePrefix(prefix: string): Node[] {
     if (!this.stmts.getFileNodesByNamePrefix) {
@@ -2103,7 +2119,7 @@ export class QueryBuilder {
       : this.searchAllByFilters({ kinds, languages, limit: limit * 5, offset }, hard);
 
     // If no FTS results, try LIKE-based substring search
-    if (results.length === 0 && text.length >= 2) {
+    if (results.length === 0 && text.length >= 2 && !options.indexedTextOnly) {
       results = this.searchNodesLike(text, { kinds, languages, limit, offset }, hard);
     }
 
@@ -2111,7 +2127,7 @@ export class QueryBuilder {
     // a tight Levenshtein distance. Only fires when both FTS and LIKE
     // returned nothing AND there's a text portion long enough to be
     // worth fuzzing (1-char queries would match too much).
-    if (results.length === 0 && text.length >= 3) {
+    if (results.length === 0 && text.length >= 3 && !options.indexedTextOnly) {
       results = this.searchNodesFuzzy(text, { kinds, languages, limit }, hard);
     }
 
@@ -3188,6 +3204,12 @@ export class QueryBuilder {
       }
     }
     return found;
+  }
+
+  /** Where a reference that ends in `name` (`name`, `store.name`) found no definition: its symbol and line, in file order. */
+  getUnresolvedSites(name: string): Array<{ id: string; line: number }> {
+    return this.db.prepare(`SELECT from_node_id AS id, MIN(line) AS line FROM unresolved_refs
+      WHERE status = 'failed' AND name_tail = ? GROUP BY from_node_id ORDER BY file_path, line`).all(name) as Array<{ id: string; line: number }>;
   }
 
   /**
@@ -5884,6 +5906,7 @@ export class QueryBuilder {
    * definition genuinely appeared or vanished and every reference to that name
    * repo-wide may now bind elsewhere. Keying by file makes each definition its
    * own fact, so the move is seen as one removal plus one addition.
+   * An object literal's data members are left out: no reference binds to one.
    */
   getNodeNamePairsByFiles(filePaths: string[]): Set<string> {
     const pairs = new Set<string>();
@@ -5897,7 +5920,7 @@ export class QueryBuilder {
                            (SELECT COUNT(*) FROM unresolved_refs u WHERE u.from_node_id = nodes.id AND u.reference_kind = 'decorates')
                            + (SELECT COUNT(*) FROM edges e WHERE e.source = nodes.id AND e.kind = 'decorates')
                          ELSE 0 END) AS decorators
-                    FROM nodes WHERE file_path IN (${placeholders}) GROUP BY file_path, name`)
+                    FROM nodes WHERE file_path IN (${placeholders}) AND NOT ${OBJECT_DATA_MEMBER_SQL} GROUP BY file_path, name`)
         .all(...chunk) as Array<{ file_path: string; name: string; python_defs: number; decorators: number }>;
       // NUL-joined: a path or a symbol name can contain a space, never a NUL.
       // A Python name a file defines more than once (typing.overload stubs and
