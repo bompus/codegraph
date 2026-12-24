@@ -284,4 +284,29 @@ describe('which binding of a name a Python call reads', () => {
     expect(callees('wrapped')).toEqual(['handler@pkg/tools.py', 'wrap@pkg/tools.py']);
     expect(callees('before')).toEqual(['handler@pkg/tools.py']);
   });
+
+  it('is a wrap when the call it is given takes the name itself, however that is laid out', async () => {
+    const wraps = {
+      wrapped_lines: 'wrap(\n        handler,\n    )',
+      wrapped_twice: 'wrap(wrap(handler))',
+      wrapped_keyword: 'wrap(f=handler)',
+      made_by_name: 'make("handler")',
+      made_with_comment: 'make()  # handler',
+      made_from_attribute: 'make(options.handler)',
+    };
+    await index({
+      'pkg/__init__.py': '',
+      'pkg/tools.py': 'def handler():\n    return 1\n',
+      't.py': [
+        ...Object.entries(wraps).map(([name, value]) => `def ${name}(wrap, make, options):\n    from pkg.tools import handler\n    handler = ${value}\n    return handler()`),
+        'def wrapped_annotated(wrap):\n    from pkg.tools import handler\n    handler: object = wrap(handler)\n    return handler()',
+        'def wrapped_inline(wrap, on):\n    from pkg.tools import handler\n    if on: handler = wrap(handler)\n    return handler()',
+        '',
+      ].join('\n\n\n'),
+    });
+    for (const name of ['wrapped_lines', 'wrapped_twice', 'wrapped_keyword', 'wrapped_annotated', 'wrapped_inline']) {
+      expect(callees(name), name).toEqual(['handler@pkg/tools.py']);
+    }
+    for (const name of ['made_by_name', 'made_with_comment', 'made_from_attribute']) expect(callees(name), name).toEqual([]);
+  });
 });

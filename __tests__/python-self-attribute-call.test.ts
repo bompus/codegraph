@@ -236,4 +236,15 @@ describe('a Python call on self or cls (#2958)', () => {
     });
     expect(callees('eq')).toEqual(['_is_comparable_to@cmp.py']);
   });
+
+  it('reads an attribute given an import under another name, but not a parameter of that name', async () => {
+    const cls = (name: string, params: string) =>
+      `class ${name}:\n    def __init__(self${params}):\n        self.helper = assist\n\n    def ${name.toLowerCase()}(self):\n        return self.helper()\n`;
+    await index({
+      'tools.py': 'def helper():\n    return 1\n',
+      'svc.py': `from tools import helper as assist\n\n\n${cls('Imported', '')}\n\n${cls('Given', ', assist')}`,
+    });
+    expect(callees('imported')).toEqual(['helper@tools.py']);
+    expect(callees('given')).toEqual([]);
+  });
 });

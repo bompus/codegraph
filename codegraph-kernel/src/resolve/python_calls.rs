@@ -91,8 +91,8 @@ impl KernelResolver {
     /// Whether a `self.x()` or `cls.x()` call, recorded by its bare name, can
     /// mean `target` (#2958). A method of the class, of a project base or of a
     /// subclass is the call. When the class or a base binds `x` itself, the
-    /// call is that value, and `target` only when the value names it under its
-    /// own name (`self.x = x` with a module-level `x`, `x = staticmethod(x)`,
+    /// call is that value, and `target` only when the value names it, by its
+    /// own name or an import's for it (`self.x = x` with a module-level `x`, `x = staticmethod(x)`,
     /// `self.Graph = nx.Graph`). Otherwise a module-level function or variable
     /// is out of reach, but for a function of the caller's own file, which the
     /// file can put on the class. A class stays, and so does another class's
@@ -132,13 +132,16 @@ impl KernelResolver {
             }
             for value in values {
                 bound = true;
-                if value.name != target.name {
-                    continue;
-                }
                 let mut site = r.clone();
                 site.file_path = value.file;
                 site.line = value.line;
                 site.column = 0;
+                // `self.x = other` where `other` is the target's name in an import (`import x as other`).
+                if value.name != target.name
+                    && (value.dotted || value.name.is_empty() || !self.resolve_via_import(&site.clone().naming(&value.name, "references"))?.is_some_and(|hit| hit.node.id == target.id))
+                {
+                    continue;
+                }
                 if value.dotted || !self.python_bound_in_function(&value.name, &site, target)? {
                     return Ok(true);
                 }
@@ -253,7 +256,7 @@ impl KernelResolver {
         }
         let mut above: Vec<_> = own.iter().filter(|b| b.line <= r.line && !self.python_annotation_only(b, r)).collect();
         above.sort_by_key(|b| b.line);
-        while above.len() > 1 && above.last().is_some_and(|b| b.kind == "local" && self.python_wraps_itself(name, b.line, &r.file_path)) {
+        while above.len() > 1 && above.last().is_some_and(|b| b.kind == "local" && self.python_wraps_itself(name, b.line, r)) {
             above.pop();
         }
         let binding = above.last().map_or(innermost, |b| **b);
@@ -278,10 +281,35 @@ impl KernelResolver {
         })
     }
 
-    /// Whether the statement on `line` gives `name` a call it is an argument of.
-    fn python_wraps_itself(&mut self, name: &str, line: i64, file: &str) -> bool {
-        let wraps = Self::cached_regex(&format!(r"^\s*{0}\s*=\s*[\w.]+\(.*\b{0}\b", regex::escape(name)));
-        self.read_file(file).zip(wraps.ok()).is_some_and(|(f, wraps)| f.line((line - 1).max(0) as usize).is_some_and(|l| wraps.is_match(l)))
+    /// Whether the assignment on `line` gives `name` a call it is an argument
+    /// of, at any depth: `name = wrap(name)`, `name = wrap(log(name))`.
+    fn python_wraps_itself(&mut self, name: &str, line: i64, r: &ResolveRefIn) -> bool {
+        let Some(file) = self.read_file(&r.file_path) else { return false };
+        let Some(tree) = self.parsed_tree(&file, r) else { return false };
+        let source = file.text();
+        let row = (line - 1).max(0) as usize;
+        let mut pending = vec![tree.root_node()];
+        let mut value = None;
+        while let Some(node) = pending.pop() {
+            let named = |n: PyNode| text_of(n, source) == name;
+            if node.kind() == "assignment" && node.start_position().row == row && node.child_by_field_name("left").is_some_and(named) {
+                value = node.child_by_field_name("right");
+                break;
+            }
+            pending.extend(named_children(node).into_iter().filter(|c| c.start_position().row <= row && c.end_position().row >= row));
+        }
+        let mut pending: Vec<_> = value.into_iter().collect();
+        while let Some(node) = pending.pop() {
+            let Some(arguments) = (node.kind() == "call").then(|| node.child_by_field_name("arguments")).flatten() else { continue };
+            for argument in named_children(arguments) {
+                let argument = argument.child_by_field_name("value").filter(|_| argument.kind() == "keyword_argument").unwrap_or(argument);
+                if argument.kind() == "identifier" && text_of(argument, source) == name {
+                    return true;
+                }
+                pending.push(argument);
+            }
+        }
+        false
     }
 
     /// Whether any function around `r` binds `name`, a function or a class
