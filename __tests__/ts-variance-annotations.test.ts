@@ -112,6 +112,7 @@ const DECLARATIONS: Array<[string, string]> = [
   ['a class with no name', 'export default class<in out T> extends Base<T> {}\n'],
   ['decorated classes', '@Component({ a: b() }) export class Box<in out T> {}\n@Foo class P<out T> {}\n'],
   ['a generator', 'function*gen<in out T>(x: T) {}\n'],
+  ['class expressions', 'register(class W<in out T> extends Base<T> {});\nconst C = class<out T> {};\nconst mk = () => { return class<in T> {}; };\n'],
   [
     'an interface with defaults that extends',
     'export interface Eff<out A, out E = never, in R = never> extends Base<A>, Pipe { run(r: R): A }\nexport function use(e: Eff<Foo, Bar, Baz>): Qux { return go(e); }\n',
@@ -202,7 +203,7 @@ describe('a declaration with variance annotations parses in both engines', () =>
   });
 
   it('keeps the declaration and what follows it', () => {
-    const [, source] = DECLARATIONS[8]!;
+    const [, source] = DECLARATIONS[9]!;
     const result = wasm('src/types.ts', source, 'typescript');
     expect(result.nodes.filter((n) => n.kind !== 'file').map((n) => `${n.kind} ${n.name}@${n.startLine}`)).toEqual([
       'interface Chan@1',
