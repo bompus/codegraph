@@ -106,11 +106,12 @@ impl KernelResolver {
             && !self.python_module_binds(&r.file_path, &r.reference_name)?)
     }
 
-    /// Whether the function around `r`, or one enclosing it, binds `name`: a
-    /// parameter, an assignment, a loop or `with` target. A class body in
-    /// between binds nothing a method sees, and the module's own binding is
-    /// not this.
-    pub(super) fn python_bound_in_function(&mut self, name: &str, r: &ResolveRefIn) -> Res<bool> {
+    /// Whether the function around `r`, or one enclosing it, binds `name` to
+    /// something other than `target`: a parameter, an assignment, a loop or
+    /// `with` target, or an import, which is never `target` when that is the
+    /// file's own. A class body in between binds nothing a method sees, and
+    /// the module's own binding is not this.
+    pub(super) fn python_bound_in_function(&mut self, name: &str, r: &ResolveRefIn, target: &KNode) -> Res<bool> {
         let rows = self.bindings(&r.file_path)?;
         let Some(binding) = rows
             .iter()
@@ -119,17 +120,25 @@ impl KernelResolver {
         else {
             return Ok(false);
         };
-        if binding.kind != "local" {
-            return Ok(binding.kind == "param");
+        // `global handler` in the calling function, or in one between it and
+        // the binding, makes the name the module's there.
+        let Some(source) = self.read_file(&r.file_path) else { return Ok(true) };
+        let file = source.python_file();
+        let mut function = file.scope.get((r.line - 1).max(0) as usize).copied().flatten();
+        while let Some(def) = function.filter(|def| *def as i64 + 1 >= binding.scope_start) {
+            let global = |s: &str| {
+                re!(r"^\s*global\s+(.+)$").captures(s).is_some_and(|m| m[1].split([',', ';']).any(|n| n.trim() == name))
+            };
+            if file.stmts.iter().any(|(i, s)| file.scope[*i] == Some(def) && global(s)) {
+                return Ok(false);
+            }
+            function = file.scope[def];
         }
-        // `global handler` makes the function's assignment the module's.
-        let (from, to) = (binding.scope_start.max(1) as u32 - 1, binding.scope_end.max(0) as u32);
-        let Some(file) = self.read_file(&r.file_path) else { return Ok(true) };
-        let global = file.lines_containing("global").iter().filter(|i| (from..to).contains(i)).any(|i| {
-            let line = file.line(*i as usize).unwrap_or("").split('#').next().unwrap_or("").trim_start();
-            line.strip_prefix("global ").is_some_and(|names| names.split([',', ';']).any(|n| n.trim() == name))
-        });
-        Ok(!global)
+        Ok(match binding.kind.as_str() {
+            "local" | "param" => true,
+            "import" => target.file_path == r.file_path,
+            _ => false,
+        })
     }
 
     /// Whether any function around `r` binds `name`, a function or a class

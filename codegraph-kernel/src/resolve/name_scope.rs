@@ -581,7 +581,7 @@ impl KernelResolver {
                 // #3231). A fixture is what a test's parameter of its name receives.
                 Ok(n.qualified_name.contains("::")
                     || self.python_fixture_reachable(n, &r.file_path)
-                    || !(self.python_expression_binds(&r.reference_name, r) || self.python_bound_in_function(&r.reference_name, r)?))
+                    || !(self.python_expression_binds(&r.reference_name, r) || self.python_bound_in_function(&r.reference_name, r, n)?))
             }
             PythonCallShape::Chained(owner) => {
                 if n.kind == "method" {
