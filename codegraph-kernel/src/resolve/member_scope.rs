@@ -255,6 +255,18 @@ impl KernelResolver {
         if !self.has_no_receiver_on_line(r) {
             return Ok(None);
         }
+        let around = self.csharp_types_around(&owner, r)?;
+        if around != Some(true) && self.csharp_static_usings(&r.file_path)?.contains(&owner) {
+            return Ok(Some(true));
+        }
+        Ok(around)
+    }
+
+    /// Whether the C# type named `owner` is one written around `r` (outer
+    /// types included) or a base of theirs: the types whose members a bare
+    /// name, or one after `this.` / `base.`, reaches. None when no type
+    /// around the reference was recovered.
+    pub(super) fn csharp_types_around(&mut self, owner: &str, r: &ResolveRefIn) -> Res<Option<bool>> {
         let mut queue: VecDeque<String> = self
             .nodes_in_file(&r.file_path)?
             .iter()
@@ -273,9 +285,6 @@ impl KernelResolver {
                 return Ok(Some(true));
             }
             queue.extend(self.csharp_supertypes_of(&name)?.iter().cloned());
-        }
-        if self.csharp_static_usings(&r.file_path)?.contains(&owner) {
-            return Ok(Some(true));
         }
         Ok(enclosed.then_some(false))
     }
@@ -327,7 +336,7 @@ impl KernelResolver {
     /// the same project (the nearest `.csproj` directory above each file), and
     /// `<Using Include="A.B.Type" Static="true"/>` in the `.csproj` /
     /// `Directory.Build.props` files above it.
-    fn csharp_static_usings(&mut self, file: &str) -> Res<Rc<HashSet<String>>> {
+    pub(super) fn csharp_static_usings(&mut self, file: &str) -> Res<Rc<HashSet<String>>> {
         if let Some(hit) = self.csharp_static_usings_memo.get(file) {
             return Ok(hit.clone());
         }

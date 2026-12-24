@@ -1,4 +1,5 @@
-//! Which of a C# extension method's overloads a call binds to.
+//! C# calls whose target the receiver's type or the arguments pick: a call on
+//! what a bare call returns, and which of an extension method's overloads.
 
 use super::*;
 
@@ -130,6 +131,34 @@ impl KernelResolver {
             return Ok(Some(only.clone()));
         }
         Ok(fitting.iter().any(|n| n.id == picked.id).then_some(picked))
+    }
+
+    /// A call on what a bare call returns (`GetMailer().Send("c")`, `this.` or
+    /// `base.` before it or not): the bare call is one of a method of the types
+    /// around it or their bases, or of a `using static` type, and the receiver
+    /// is the type that method's declaration returns. None when no such method
+    /// is found, or the ones found don't declare one return type.
+    pub(super) fn csharp_call_result_call(&mut self, inner: &str, method: &str, r: &ResolveRefIn) -> Res<Option<KCand>> {
+        let Some(m) = re!(r"^((?:this|base)\s*\.\s*)?([A-Za-z_]\w*)(?:<[\s\S]*>)?$").captures(inner) else { return Ok(None) };
+        let on_self = m.get(1).is_some();
+        let mut returned: Option<String> = None;
+        for n in self.nodes_by_name(&m[2])?.iter().filter(|n| n.language == "csharp" && n.kind == "method") {
+            let Some(ret) = n.return_type.as_deref().filter(|t| !t.is_empty()) else { continue };
+            let Some((owner, _)) = n.qualified_name.rsplit_once("::") else { continue };
+            let owner = owner.rsplit([':', '.']).next().unwrap_or(owner);
+            let reached = self.csharp_types_around(owner, r)? == Some(true) || (!on_self && self.csharp_static_usings(&r.file_path)?.contains(owner));
+            if !reached {
+                continue;
+            }
+            if returned.as_deref().is_some_and(|known| known != ret) {
+                return Ok(None);
+            }
+            returned = Some(ret.to_string());
+        }
+        match returned {
+            Some(ret) => self.resolve_method_on_type(&ret, method, r, 0.85, "instance-method", None),
+            None => Ok(None),
+        }
     }
 
     /// `csharp_extension_overload` on a name match.

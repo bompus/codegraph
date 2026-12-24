@@ -1174,6 +1174,11 @@ fn go_bare_result(
                 let Some((raw, callee)) = self.go_bare_result(inner, r)? else { return Ok(None); };
                 return self.go_method_on_declared_type(&raw, &callee.file_path, method, r);
             }
+            // C#: `GetMailer().Send()` is a call on what the method of the types
+            // around it returns.
+            if r.language == "csharp" {
+                return self.csharp_call_result_call(inner, method, r);
+            }
             if !CONSTRUCTS_VIA_BARE_CALL.contains(r.language.as_str())
                 || !inner.as_bytes()[0].is_ascii_uppercase()
             {
@@ -1190,6 +1195,9 @@ fn go_bare_result(
             );
         }
         let last_dot = last_dot.unwrap();
+        if r.language == "csharp" && re!(r"^(?:this|base)\s*\.\s*[A-Za-z_]\w*(?:<[\s\S]*>)?$").is_match(inner) {
+            return self.csharp_call_result_call(inner, method, r);
+        }
         if r.language == "go" {
             return self.match_go_package_call_chain(&inner[..last_dot], &inner[last_dot + 1..], method, r);
         }
