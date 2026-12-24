@@ -222,6 +222,13 @@ export interface Node {
 
   /** When the node was last updated */
   updatedAt: number;
+
+  /**
+   * The members of the object literals this node holds, by name: the two
+   * strings search/object-member-names.ts describes. Set by extraction and
+   * stored beside the node; a node read from the index never has it.
+   */
+  objectMembers?: { names: string; lines: string };
 }
 
 /**
@@ -565,6 +572,13 @@ export interface SearchOptions {
    * every name in the index, tens of milliseconds a word on a large one.
    */
   indexedTextOnly?: boolean;
+
+  /**
+   * Also the members object literals list by name, each as a `field` node made
+   * from the list. No table holds such a node, so a caller that asks the graph
+   * about its results must not ask for these.
+   */
+  listedMembers?: boolean;
 
   /** Offset for pagination */
   offset?: number;

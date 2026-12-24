@@ -1686,6 +1686,7 @@ program
         // long-standing bare-array contract of `query --json` (#1639).
         limit: limit + 1,
         kinds: options.kind ? [options.kind as any] : undefined,
+        listedMembers: true,
       });
 
       // Mirror the MCP search down-rank so the CLI also surfaces the

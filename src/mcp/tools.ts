@@ -39,6 +39,7 @@ import {
 import type { PendingFile } from '../sync';
 import type { Node, Edge, SearchResult, Subgraph, NodeKind, GraphStats, Language } from '../types';
 import type { NodeSpan } from '../db/queries';
+import { isObjectDataMember } from '../resolution/object-members';
 import { oneNameAnswer, onlyNamed } from './explore-one-name';
 import { asksOnlyForNamed, cutKeepingNamed, namedSymbols, sizeToNamed, type NamedSymbol } from './explore-named';
 import { isDistinctiveIdentifier, isQueryNameToken, isTestFile, isTestPath, normalizeNameToken, splitAtCjkSwitches, STOP_WORDS } from '../search/query-utils';
@@ -490,6 +491,28 @@ export const EXPLORE_MODES: readonly ExploreMode[] = ['map', 'snippets', 'source
  * codegraph_node or mode: "source" only when it needs them.
  */
 export const DEFAULT_EXPLORE_MODE: ExploreMode = 'map';
+/** Names one explore looks up among the members of object literals: a question's, not a pasted log's. Each reads every list. */
+const EXPLORE_MEMBER_NAMES = 16;
+
+/** Looks a name up among those members for one explore, each name once. */
+type MemberLookup = (name: string) => Node[];
+function memberLookup(cg: CodeGraph): MemberLookup {
+  const known = new Map<string, Node[]>();
+  return (name) => {
+    if (!known.has(name) && known.size < EXPLORE_MEMBER_NAMES) known.set(name, cg.getMembersNamed(name));
+    return known.get(name) ?? [];
+  };
+}
+
+/**
+ * `nodes`, a name's, with the object-literal members listed under the name,
+ * unless a declaration has it: a function `timeout` is not lost among the
+ * settings of that name. (`withOwner`: the query says whose it is.)
+ */
+function withMembersNamed(nodes: Node[], membersNamed: MemberLookup, name: string, withOwner = false): Node[] {
+  return withOwner || nodes.every(isObjectDataMember) ? [...nodes, ...membersNamed(name)] : nodes;
+}
+
 const EXPLORE_MAP_MAX_CHARS = 4000;
 const MAP_FOLLOW_UP_NODE = 'For one symbol\'s body, call codegraph_node with its name and `includeCode: true` (a container returns its member outline).';
 const MAP_FOLLOW_UP_SOURCE = 'For the full source, call codegraph_explore with mode: "source".';
@@ -4238,6 +4261,7 @@ export class ToolHandler {
     const results = cg.searchNodes(query, {
       limit,
       kinds: kind ? [kind as NodeKind] : undefined,
+      listedMembers: true,
     });
 
     if (results.length === 0) {
@@ -5464,8 +5488,8 @@ export class ToolHandler {
    * kind of query or a file changed since it was indexed: the general map then
    * answers, with its handling of changed files.
    */
-  private oneNameMap(cg: CodeGraph, query: string, nodeServed: boolean): ToolResult | null {
-    const symbol = onlyNamed(query, (name) => cg.getNodesByName(name), goPackageReaderFor(cg));
+  private oneNameMap(cg: CodeGraph, membersNamed: MemberLookup, query: string, nodeServed: boolean): ToolResult | null {
+    const symbol = onlyNamed(query, (name, withOwner) => withMembersNamed(cg.getNodesByName(name), membersNamed, name, withOwner), goPackageReaderFor(cg));
     if (!symbol) return null;
     const isTest = this.testCodeReading(cg);
     const heading = `**Exploration: ${query.replace(/\s+/g, ' ').trim().slice(0, 160)}**\n\n`;
@@ -5515,6 +5539,7 @@ export class ToolHandler {
     ) ?? this.servedExploreMode();
     const allow = this.toolAllowlist();
     const nodeServed = allow ? allow.has('node') : defaultSurfaceFor(advertised).has('node');
+    const membersNamed = memberLookup(cg);
 
     // Resolve adaptive output budget from project size. Falls back to the
     // largest-tier defaults if stats aren't available, which preserves
@@ -5610,7 +5635,7 @@ export class ToolHandler {
       }
     }
     if (mode === 'map' && !changes && pinnedFiles.length === 0 && matchQuery === query && namedCopybooks.length === 0) {
-      const answer = this.oneNameMap(cg, query, nodeServed);
+      const answer = this.oneNameMap(cg, membersNamed, query, nodeServed);
       if (answer) return answer;
     }
     // A same-named file the span did not pin is named in the summary line, so
@@ -6105,7 +6130,14 @@ export class ToolHandler {
             .sort((a, b) => a.name.length - b.name.length)
             .slice(0, 3);
         }
-        if (raw.length === 0 && cands.length === 0 && isIdentifierShapedToken(t)) unresolvedNamedTokens.push(t);
+        // A name only an object literal's member has, written as a name (`mobile` is a
+        // word): asked for as surely as a function.
+        const members = raw.every(isObjectDataMember) && isIdentifierShapedToken(t) ? membersNamed(t) : [];
+        for (const member of members) {
+          subgraph.nodes.set(member.id, member);
+          for (const ids of [namedSeedIds, tierSeedIds, preciseValueSeedIds]) ids.add(member.id);
+        }
+        if (raw.length === 0 && cands.length === 0 && isIdentifierShapedToken(t) && members.length === 0) unresolvedNamedTokens.push(t);
         // Bare lowercase words only seed defs their query-siblings corroborate
         // (see the NL-stopword guard above). Filtering CANDS (not picks) applies
         // the guard uniformly to both branches below, including the >3-def
@@ -9949,7 +9981,7 @@ export class ToolHandler {
         if (rows.length > 0) tables.set(fp, rows);
       }
       finalText = injectCompactSymbolTables(finalText, tables);
-      const named = mode === 'map' ? namedSymbols(matchQuery, (name) => cg.getNodesByName(name), goPackageReaderFor(cg)) : [];
+      const named = mode === 'map' ? namedSymbols(matchQuery, (name, withOwner) => withMembersNamed(cg.getNodesByName(name), membersNamed, name, withOwner), goPackageReaderFor(cg)) : [];
       const compact = (text: string) => compactExploreText(text, mode, nodeServed, named);
       // (A file that changed since it was indexed has other lines at the indexed
       // places: the full map handles it.)
@@ -10394,7 +10426,7 @@ export class ToolHandler {
         outline = this.buildContainerOutline(cg, node);
       }
       if (!outline) {
-        code = await cg.getCode(node.id);
+        code = await cg.getCode(node);
       }
     }
     return this.formatNodeDetails(node, code, outline) + this.formatTrail(cg, node);
@@ -10922,7 +10954,7 @@ export class ToolHandler {
     // and the agent Read it. With the full set, the multi-overload render + the
     // file/line filter can both reach it.
     if (!isQualified) {
-      const exact = cg.getNodesByName(symbol);
+      const exact = withMembersNamed(cg.getNodesByName(symbol), (name) => cg.getMembersNamed(name), symbol);
       if (exact.length > 0) {
         const isGen = cg.generatedFilePredicate(exact.map((n) => n.filePath));
         return [...exact].sort((a, b) => (isGen(a.filePath) ? 1 : 0) - (isGen(b.filePath) ? 1 : 0));
@@ -10936,7 +10968,7 @@ export class ToolHandler {
     // `refresh.Discovery.refresh`): the search's matching hits, else the
     // exact-name index's — shared with explore's resolution. No match is no
     // match: a qualified lookup must not fall back to a fuzzy file hit (#173).
-    const exactMatches = qualifiedSymbolMatches(cg, symbol, goPackageReaderFor(cg));
+    const exactMatches = withMembersNamed(qualifiedSymbolMatches(cg, symbol, goPackageReaderFor(cg)), (name) => cg.getMembersNamed(name), symbol);
     if (exactMatches.length === 0) return [];
 
     // Down-rank generated files (.pb.go, .pulsar.go, _grpc.pb.go, and anything

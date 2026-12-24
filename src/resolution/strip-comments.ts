@@ -97,6 +97,77 @@ export function blankStringContents(text: string, regexLiterals?: number[]): str
   return parts.join('');
 }
 
+/**
+ * JavaScript or TypeScript with everything but code blanked, offsets and line
+ * breaks kept: comments, and the contents of strings, templates and regexes.
+ * Read in one pass, so a comment's opening inside a regex (`/\/*$/`) is the
+ * regex's, and a quote inside a comment opens nothing.
+ */
+export function blankNonCode(text: string): string {
+  const parts: string[] = [];
+  let copied = 0;
+  const blank = (start: number, end: number): void => {
+    if (end <= start) return;
+    parts.push(text.slice(copied, start), text.slice(start, end).replace(/[^\r\n]/g, ' '));
+    copied = end;
+  };
+  const n = text.length;
+  /** The place after the string or template whose quote is at `i`. */
+  const pastQuoted = (i: number): number => {
+    const quote = text[i++]!;
+    while (i < n && text[i] !== quote) {
+      if (text[i] === '\\') i += 2;
+      else if (quote !== '`' && text[i] === '\n') return i;
+      else if (quote === '`' && text[i] === '$' && text[i + 1] === '{') i = pastInterpolation(i + 2);
+      else i++;
+    }
+    return Math.min(n, i + 1);
+  };
+  /** The place after the `}` that closes a template's `${`. */
+  const pastInterpolation = (i: number): number => {
+    for (let depth = 1; i < n; ) {
+      const c = text[i];
+      if (c === '"' || c === "'" || c === '`') { i = pastQuoted(i); continue; }
+      if (c === '{') depth++;
+      i++;
+      if (c === '}' && --depth === 0) break;
+    }
+    return i;
+  };
+  // Where the code read so far ends, comments and space after it left out.
+  let code = 0;
+  for (let i = 0; i < n; ) {
+    const c = text[i]!;
+    let end = i + 1;
+    if (c === '/' && (text[i + 1] === '/' || text[i + 1] === '*')) {
+      const close = text[i + 1] === '/' ? text.indexOf('\n', i) : text.indexOf('*/', i + 2);
+      end = close < 0 ? n : text[i + 1] === '/' ? close : close + 2;
+      blank(i, end);
+      i = end;
+      continue;
+    }
+    if (c === '"' || c === "'" || c === '`') {
+      end = pastQuoted(i);
+      blank(i + 1, end - 1);
+    } else if (c === '/' && REGEX_START_BEFORE.test(text.slice(Math.max(0, code - 32), code))) {
+      let close = i + 1;
+      for (let inClass = false; close < n && text[close] !== '\n' && (inClass || text[close] !== '/'); close++) {
+        if (text[close] === '\\') close++;
+        else if (text[close] === '[') inClass = true;
+        else if (text[close] === ']') inClass = false;
+      }
+      if (text[close] === '/') {
+        end = close + 1;
+        blank(i + 1, close);
+      }
+    }
+    if (!/\s/.test(c)) code = end;
+    i = end;
+  }
+  parts.push(text.slice(copied));
+  return parts.join('');
+}
+
 export type CommentLang =
   | 'python'
   | 'javascript'

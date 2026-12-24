@@ -204,8 +204,8 @@ function boundNames(text: string, at: number): string[] {
 }
 
 /** Every place a file writes `express`, `Router` or one of the types, under the names it imports them as. */
-function routerWords(expressNames: ReadonlySet<string>, routerNames: ReadonlySet<string>): RegExp {
-  const words = new Set([...ROUTER_TYPES, ...expressNames, ...routerNames]);
+function routerWords(expressNames: ReadonlySet<string>, routerNames: ReadonlySet<string>, typeNames: ReadonlySet<string> = ROUTER_TYPES): RegExp {
+  const words = new Set([...typeNames, ...expressNames, ...routerNames]);
   return new RegExp(String.raw`(?<![\w$])(?:${[...words].map(escapeRegExp).join('|')})(?![\w$])`, 'g');
 }
 const ROUTER_WORDS = routerWords(new Set(['express']), new Set(['Router']));
@@ -237,6 +237,7 @@ function routeReceivers(safe: string, content: string): ReadonlySet<string> {
   const receivers = new Set(NAMED_RECEIVERS);
   const expressNames = new Set(['express']);
   const routerNames = new Set(['Router']);
+  const typeNames = new Set(ROUTER_TYPES);
 
   // The names the module is imported under, and what is made straight from a `require` of it.
   EXPRESS_MODULE.lastIndex = 0;
@@ -257,8 +258,10 @@ function routeReceivers(safe: string, content: string): ReadonlySet<string> {
       if (whole) made.add(whole[1]!);
       const named = isExpress ? /\{([^{}]*)\}/.exec(clause) : null;
       if (named) {
-        for (const alias of named[1]!.matchAll(/(?:^|,)\s*(?:type\s+)?(Router|default)\s+as\s+([A-Za-z_$][\w$]*)/g)) {
-          (alias[1] === 'Router' ? routerNames : expressNames).add(alias[2]!);
+        for (const alias of named[1]!.matchAll(/(?:^|,)\s*(?:type\s+)?(\w+)\s+as\s+([A-Za-z_$][\w$]*)/g)) {
+          if (alias[1] === 'Router') routerNames.add(alias[2]!);
+          if (alias[1] === 'default') expressNames.add(alias[2]!);
+          if (ROUTER_TYPES.has(alias[1]!)) typeNames.add(alias[2]!);
         }
       }
       continue;
@@ -291,7 +294,8 @@ function routeReceivers(safe: string, content: string): ReadonlySet<string> {
     }
   }
 
-  const words = expressNames.size === 1 && routerNames.size === 1 ? ROUTER_WORDS : routerWords(expressNames, routerNames);
+  const plain = expressNames.size === 1 && routerNames.size === 1 && typeNames.size === ROUTER_TYPES.size;
+  const words = plain ? ROUTER_WORDS : routerWords(expressNames, routerNames, typeNames);
   words.lastIndex = 0;
   for (let m: RegExpExecArray | null; (m = words.exec(safe)) !== null; ) {
     const word = m[0];
@@ -301,8 +305,8 @@ function routeReceivers(safe: string, content: string): ReadonlySet<string> {
     const after = safe[next];
     // Written as a type, `api: Router` or `web?: express.Application`: the
     // name before the colon is of that type.
-    let type = after !== '.' && ROUTER_TYPES.has(word) ? chainStart(safe, m.index) : -1;
-    if (type < 0 && after !== '.' && ROUTER_TYPES.has(word)) {
+    let type = after !== '.' && typeNames.has(word) ? chainStart(safe, m.index) : -1;
+    if (type < 0 && after !== '.' && typeNames.has(word)) {
       const from = Math.max(0, m.index - NEAR);
       const inline = INLINE_EXPRESS_IMPORT.exec(safe.slice(from, m.index));
       if (inline) type = from + inline.index;

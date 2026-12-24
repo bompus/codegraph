@@ -102,6 +102,16 @@ CREATE TABLE IF NOT EXISTS unresolved_refs (
     FOREIGN KEY (from_node_id) REFERENCES nodes(id) ON DELETE CASCADE
 );
 
+-- The members of a named object literal, by name: the two strings
+-- search/object-member-names.ts describes, about thirty bytes a member.
+CREATE TABLE IF NOT EXISTS object_members (
+    id INTEGER PRIMARY KEY,
+    owner TEXT NOT NULL UNIQUE,
+    lines TEXT NOT NULL,
+    names TEXT NOT NULL,
+    FOREIGN KEY (owner) REFERENCES nodes(id) ON DELETE CASCADE
+);
+
 -- =============================================================================
 -- Indexes for Query Performance
 -- =============================================================================

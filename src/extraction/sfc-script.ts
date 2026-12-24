@@ -530,6 +530,8 @@ export function foldScriptResult(result: ExtractionResult, fold: ScriptFold, sin
     node.startLine += fold.lineOffset;
     node.endLine += fold.lineOffset;
     node.language = fold.language;
+    // A list of members gives its first line, and the rest as steps from it.
+    if (node.objectMembers) node.objectMembers.lines = node.objectMembers.lines.replace(/^\d+/, (line) => String(Number(line) + fold.lineOffset));
     sink.nodes.push(node);
     if (!parented.has(node.id)) sink.edges.push({ source: fold.componentNodeId, target: node.id, kind: 'contains' });
   }

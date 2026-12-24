@@ -228,6 +228,8 @@ struct Walker<'t> {
     owns_objects: bool,
     /// Every byte offset where a comment could begin, read when first asked (data_members.rs).
     comment_marks: std::cell::OnceCell<Vec<usize>>,
+    /// The members of values no declaration holds, kept on the file's row at the end.
+    file_members: data_members::MemberList,
     /// The functions and classes each scope declares, by (scope row, name):
     /// what a `Ctor.prototype.m = function () {…}` or `Ctor.m = function () {…}`
     /// written in that scope hangs its method on (#2966).
@@ -262,6 +264,8 @@ pub fn extract(file_path: &str, source: &str, language: &str) -> Result<EmitOut,
     // End-of-file passes, in the TS extract() order.
     w.flush_fn_ref_candidates();
     w.flush_value_refs(tree.root_node());
+    let file_members = std::mem::take(&mut w.file_members);
+    w.keep_member_list(0, file_members);
     w.stack.pop();
 
     Ok(crate::buffers::finish(w.arena, w.tables, tree.root_node().has_error(), file_path, t0))
@@ -291,6 +295,7 @@ impl<'t> Walker<'t> {
             object_path_owners: HashMap::new(),
             owns_objects: !util::is_generated_file(file_path) && !util::is_minified_content(file_path, source),
             comment_marks: std::cell::OnceCell::new(),
+            file_members: data_members::MemberList::default(),
             md_ref_keys: HashSet::new(),
             later_exports: HashMap::new(),
             import_decls: HashMap::new(),
@@ -457,8 +462,14 @@ impl<'t> Walker<'t> {
 
         // `window.App = {…}` / `App.utils = {…}`: the object's functions are
         // the path's members (#2300). Its whole subtree is handled there.
-        if kind == "assignment_expression" && self.extract_assigned_object_owner(node, true) {
-            return;
+        if kind == "assignment_expression" {
+            if self.extract_assigned_object_owner(node, true) {
+                return;
+            }
+            // `module.exports = {…}`, a module's settings.
+            if self.object_owner_path(node.child_by_field_name("left")).is_some() {
+                self.extract_module_value_members(node.child_by_field_name("right"));
+            }
         }
 
         if is_function_type(kind) {
@@ -482,6 +493,7 @@ impl<'t> Walker<'t> {
                 // candidates; the scan covers the rest of the field.
                 let mut walked: Option<HashSet<usize>> = None;
                 if let (Some((row, name)), Some(value)) = (prop, node.child_by_field_name("value")) {
+                    self.extract_object_data_members(Some(value), row, "property", &name, 0);
                     self.stack.push(Scope { row, kind: "property", name });
                     self.visit_for_calls_and_structure(value);
                     self.stack.pop();
@@ -521,6 +533,8 @@ impl<'t> Walker<'t> {
             // `export default { … }`: a Vuex module, or any other object with
             // function members.
             skip_children = true;
+        } else if kind == "export_statement" {
+            self.extract_module_value_members(node.child_by_field_name("value"));
         } else if kind == "call_expression" {
             self.extract_call(node);
         } else if kind == "new_expression" {

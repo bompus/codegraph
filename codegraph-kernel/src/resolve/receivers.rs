@@ -7,6 +7,52 @@ use super::*;
 struct PascalReceiverScope {
     own_from: usize,
     nested: Vec<(usize, usize)>,
+    routines: Rc<PascalRoutineLines>,
+    name: Rc<PascalName>,
+}
+
+/// Where a Pascal file's routines are, by line, read once.
+#[derive(Default)]
+pub(super) struct PascalRoutineLines {
+    /// Of a routine's implementation, `procedure TFoo.Bar;` at column 0 (#2550).
+    headers: Vec<usize>,
+    /// First and last line of each implementation, and of each routine nested in another.
+    bodies: Vec<(usize, usize)>,
+    nested: Vec<(usize, usize)>,
+    /// Lines of routine heads, without their parameters.
+    bare_heads: HashMap<usize, String>,
+    /// How each name a line may declare, lowercased, is spelled: Pascal ignores case.
+    spellings: HashMap<String, Vec<String>>,
+}
+
+/// Where a Pascal file has a name, read once.
+pub(super) struct PascalName {
+    spellings: Vec<String>,
+    lines: Rc<[u32]>,
+    /// The implementations that declare it for themselves.
+    declared_in: Vec<(usize, usize)>,
+}
+
+/// The names a line may declare, `A, B: TFoo`, and where each starts: a word
+/// before a comma or a colon, not one after a dot nor one assigned to.
+fn pascal_declared_words(line: &str) -> impl Iterator<Item = (usize, &str)> {
+    let code = line.as_bytes();
+    let is_word = |c: &u8| c.is_ascii_alphanumeric() || *c == b'_';
+    let mut at = 0;
+    std::iter::from_fn(move || {
+        while at < code.len() {
+            let start = at;
+            at += code[at..].iter().take_while(|c| is_word(c)).count().max(1);
+            if !is_word(&code[start]) || code[start].is_ascii_digit() || (start > 0 && code[start - 1] == b'.') {
+                continue;
+            }
+            let next = at + code[at..].iter().take_while(|c| c.is_ascii_whitespace()).count();
+            if code.get(next) == Some(&b',') || (code.get(next) == Some(&b':') && code.get(next + 1) != Some(&b'=')) {
+                return Some((start, &line[start..at]));
+            }
+        }
+        None
+    })
 }
 
 impl PascalReceiverScope {
@@ -308,7 +354,7 @@ impl KernelResolver {
         // counts only from the calling routine's own header, and a routine
         // nested in another keeps its locals to itself (#2550).
         let pascal_scope = if site.language == "pascal" {
-            Some(self.pascal_receiver_scope(&site.file_path, lines, call_idx, start_idx)?)
+            Some(self.pascal_receiver_scope(&site.file_path, lines, &scan_receiver, call_idx, start_idx)?)
         } else {
             None
         };
@@ -318,17 +364,17 @@ impl KernelResolver {
         // Every pattern needs the receiver literal in the line, so only the
         // lines containing it are scanned (highest first, as before).
         let scanned = probe!(site, "il:scan", {
-            let candidates = lines.lines_containing(&scan_receiver);
+            let candidates = pascal_scope.as_ref().map_or_else(|| lines.lines_containing(&scan_receiver), |scope| scope.name.lines.clone());
             let upto = candidates.partition_point(|&l| l as usize <= call_idx);
             let mut hit = None;
             if let Some(scope) = &pascal_scope {
                 // A Pascal routine's own lines, where its name lists count,
                 // are scanned first; the lines above it under the plain
-                // patterns.
+                // patterns, as the call spells the name before other cases.
                 let own_lo = start_idx.max(scope.own_from);
-                for (lo, hi) in
-                    [(own_lo, call_idx), (start_idx, own_lo.saturating_sub(1))]
-                {
+                let above = (start_idx, own_lo.saturating_sub(1));
+                let (exact, others): (Vec<&String>, Vec<&String>) = scope.name.spellings.iter().partition(|name| **name == scan_receiver);
+                for ((lo, hi), names) in [((own_lo, call_idx), scope.name.spellings.iter().collect()), (above, exact), (above, others)] {
                     if lo > hi {
                         continue;
                     }
@@ -341,20 +387,18 @@ impl KernelResolver {
                         if scope.inside_nested(i as usize) {
                             continue;
                         }
-                        let line = &lines[i as usize];
-                        let mut found = self.infer_match_line(
-                            line,
-                            &scan_receiver,
-                            pats,
-                            preserve,
-                            &site.language,
-                        )?;
-                        if found.is_none() && (i as usize) >= own_lo {
-                            found = self.pascal_listed_receiver_type(
-                                line,
-                                &scan_receiver,
-                                preserve,
-                            )?;
+                        // (Another routine's parameters are not this one's.)
+                        let bare = scope.routines.bare_heads.get(&(i as usize)).filter(|_| (i as usize) < own_lo);
+                        let line = bare.unwrap_or(&lines[i as usize]);
+                        let mut found = None;
+                        for name in &names {
+                            found = self.infer_match_line(line, name, pats, preserve, &site.language)?;
+                            if found.is_none() && (i as usize) >= own_lo {
+                                found = self.pascal_listed_receiver_type(line, name, preserve)?;
+                            }
+                            if found.is_some() {
+                                break;
+                            }
                         }
                         if let Some(ty) = found {
                             // Delphi dereferences a pointer for a member
@@ -437,43 +481,99 @@ impl KernelResolver {
     }
 
     /// The lines a Pascal routine's own declarations cover: where its header
-    /// starts (`procedure TFoo.Bar;` at column 0, #2550), and the spans of
-    /// routines nested in another that do not hold the call, whose locals
-    /// are not this routine's.
+    /// starts, and the spans of routines that do not hold the call: those
+    /// nested in another, and those that declare the receiver for themselves.
     fn pascal_receiver_scope(
         &mut self,
         file_path: &str,
         lines: &std::rc::Rc<super::SourceFile>,
+        receiver: &str,
         call_idx: usize,
         start_idx: usize,
     ) -> Res<PascalReceiverScope> {
-        let header = re!(
-            r"(?i)^(?:class\s+)?(?:procedure|function|constructor|destructor|operator)\s+[A-Za-z_]"
-        );
-        let mut own_from = 0usize;
-        for (i, line) in lines.iter().enumerate() {
-            if i > call_idx {
-                break;
-            }
-            if header.is_match(line) {
-                own_from = i;
-            }
+        let routines = self.pascal_routine_lines(file_path, lines)?;
+        let before = routines.headers.partition_point(|&header| header <= call_idx);
+        let own_from = if before == 0 { 0 } else { routines.headers[before - 1] };
+        let beside = |spans: &[(usize, usize)], line: usize| spans.iter().filter(|(start, end)| line < *start || line > *end).copied().collect::<Vec<_>>();
+        let mut nested = beside(&routines.nested, start_idx);
+        // (One that doesn't declare the name can still say what a field holds: `FLog := TFoo.Create`.)
+        let name = self.pascal_name_lines(file_path, lines, receiver, &routines)?;
+        nested.extend(beside(&name.declared_in, call_idx));
+        Ok(PascalReceiverScope { own_from, nested, routines, name })
+    }
+
+    fn pascal_name_lines(&mut self, file_path: &str, lines: &super::SourceFile, name: &str, routines: &PascalRoutineLines) -> Res<Rc<PascalName>> {
+        let key = (file_path.to_string(), name.to_lowercase());
+        if let Some(hit) = self.pascal_names.get(&key) {
+            return Ok(hit.clone());
         }
-        let mut nested = Vec::new();
-        for n in self.nodes_in_file(file_path)?.iter() {
-            if n.kind != "function"
-                || n.language != "pascal"
-                || !n.qualified_name.contains("::")
-            {
-                continue;
-            }
+        let mut spellings = routines.spellings.get(&key.1).cloned().unwrap_or_default();
+        if !spellings.iter().any(|spelled| spelled == name) {
+            spellings.insert(0, name.to_string());
+        }
+        let mut found: Vec<u32> = spellings.iter().flat_map(|name| lines.lines_containing(name).to_vec()).collect();
+        found.sort_unstable();
+        found.dedup();
+        let declared_in = routines.bodies.iter().copied().filter(|&(start, end)| {
+            let from = found.partition_point(|&line| (line as usize) < start);
+            found[from..].iter().take_while(|&&line| line as usize <= end).any(|&line| {
+                // (`function Name: TFoo;` is no local of that function's.)
+                let line = &lines[line as usize];
+                pascal_declared_words(line).any(|(at, word)| {
+                    word.eq_ignore_ascii_case(name)
+                        && re!(r"^(?:\s*,\s*&?[A-Za-z_]\w*)*\s*:(?:[^=]|$)").is_match(&line[at + word.len()..])
+                        && !re!(r"(?i)\bfunction\s+(?:\w+\.)*$").is_match(&line[..at])
+                })
+            })
+        }).collect();
+        let found = Rc::new(PascalName { spellings, lines: found.into(), declared_in });
+        self.pascal_names.insert(key, found.clone());
+        Ok(found)
+    }
+
+    fn pascal_routine_lines(&mut self, file_path: &str, lines: &super::SourceFile) -> Res<Rc<PascalRoutineLines>> {
+        if let Some(hit) = self.pascal_routines.get(file_path) {
+            return Ok(hit.clone());
+        }
+        let header = re!(r"(?i)^(?:class\s+)?(?:procedure|function|constructor|destructor|operator)\s+[A-Za-z_]");
+        let mut found = PascalRoutineLines { headers: (0..lines.len()).filter(|&i| header.is_match(&lines[i])).collect(), ..Default::default() };
+        for n in self.nodes_in_file(file_path)?.iter().filter(|n| n.language == "pascal" && matches!(n.kind.as_str(), "function" | "method")) {
             let start = (n.start_line - 1).max(0) as usize;
-            let end = (n.end_line.max(n.start_line) - 1).max(0) as usize;
-            if start > start_idx || end < start_idx {
-                nested.push((start, end));
+            let span = (start, (n.end_line.max(n.start_line) - 1) as usize);
+            if n.kind == "function" && n.qualified_name.contains("::") {
+                found.nested.push(span);
+            } else if found.headers.binary_search(&start).is_ok() {
+                found.bodies.push(span);
             }
         }
-        Ok(PascalReceiverScope { own_from, nested })
+        let mut lower = String::new();
+        for (_, word) in lines.iter().flat_map(|line| pascal_declared_words(line)) {
+            lower.clear();
+            lower.push_str(word);
+            lower.make_ascii_lowercase();
+            match found.spellings.get_mut(&lower) {
+                Some(spelled) if spelled.iter().any(|s| s == word) => {}
+                Some(spelled) => spelled.push(word.to_string()),
+                None => { found.spellings.insert(lower.clone(), vec![word.to_string()]); }
+            }
+        }
+        // The parameters of each head, over as many lines as they are written on.
+        let head = re!(r"(?i)^\s*(?:class\s+)?(?:procedure|function|constructor|destructor|operator)\s+[\w.<>,\s]+\(");
+        for (at, line) in lines.iter().enumerate() {
+            let Some(open) = head.find(line).map(|m| m.end()) else { continue };
+            let text = lines[at..(at + 60).min(lines.len())].join("\n");
+            let Some(close) = super::pascal_scope::closing(&text, open - 1) else { continue };
+            let mut start = 0;
+            for (i, line) in text[..close].split('\n').enumerate() {
+                let rest = if start + lines[at + i].len() >= close { &text[close..start + lines[at + i].len()] } else { "" };
+                found.bare_heads.insert(at + i, format!("{}{rest}", if i == 0 { &line[..open] } else { "" }));
+                start += line.len() + 1;
+            }
+        }
+        found.bodies.sort_unstable();
+        let found = Rc::new(found);
+        self.pascal_routines.insert(file_path.to_string(), found.clone());
+        Ok(found)
     }
 
     /// A receiver declared in a Pascal name list (`Doc, Doc2:

@@ -18,7 +18,7 @@ import {
   UnresolvedReference,
 } from '../types';
 import { detectLanguage, isLanguageSupported, isFileLevelOnlyLanguage } from './grammars';
-import { objectLiteralOf, walkDataMembers } from './object-data-members';
+import { MemberList, objectLiteralOf, unwrappedValue, walkDataMembers } from './object-data-members';
 import { parseSourceTreeSync } from './parse-tree';
 import { parseTimeoutResult, timedOutBudgetMs } from './parse-timeout';
 import { KernelUnavailableError } from './kernel/loader';
@@ -976,6 +976,7 @@ export class TreeSitterExtractor {
   // The function of a `module.exports = {…}` member being extracted: the
   // module exports it, as it does an `exports.x = function` (#2966, #1675).
   private exportedMemberFn: number | null = null;
+  private readonly fileMembers = new MemberList();
   // Memoized ownsObjectLiterals verdict (per-extractor = per-file).
   private ownsObjects: boolean | null = null;
   // Source already went through the extractor's preParse at the kernel route
@@ -1724,7 +1725,10 @@ export class TreeSitterExtractor {
 
     // `window.App = {…}` / `App.utils = {…}`: the object's functions are the
     // path's members (#2300). Its whole subtree is handled there.
-    if (nodeType === 'assignment_expression' && this.extractAssignedObjectOwner(node, true)) return;
+    if (nodeType === 'assignment_expression') {
+      if (this.extractAssignedObjectOwner(node, true)) return;
+      if (this.objectOwnerPath(getChildByField(node, 'left'))) this.extractModuleValueMembers(getChildByField(node, 'right'));
+    }
 
     // Check for function declarations
     // For Python/Ruby, function_definition inside a class should be treated as method
@@ -1789,6 +1793,7 @@ export class TreeSitterExtractor {
         // (resolveBody only resolves function bodies), so this is additive.
         const valueNode = getChildByField(node, 'value');
         if (propNode && valueNode) {
+          this.extractObjectDataMembers(valueNode, propNode, 0);
           this.nodeStack.push(propNode.id);
           this.visitFunctionBody(valueNode, '');
           this.nodeStack.pop();
@@ -2045,6 +2050,9 @@ export class TreeSitterExtractor {
       this.extractDefaultExportObject(node)
     ) {
       skipChildren = true;
+    }
+    else if (nodeType === 'export_statement') {
+      this.extractModuleValueMembers(getChildByField(node, 'value'));
     }
     else if (nodeType === 'macro_invocation') {
       this.extractRustMacroArgRefs(node);
@@ -3638,22 +3646,42 @@ export class TreeSitterExtractor {
       (this.language === 'arkts' && !isGeneratedFile(this.filePath) && !isMinifiedContent(this.filePath, this.source));
   }
 
-  /** The documented data members of the literal a module-scope owner is initialized with (object-data-members.ts). */
-  private extractObjectDataMembers(value: SyntaxNode | null, ownerId: string): void {
-    const literal = objectLiteralOf(value);
-    if (!literal || !this.hasDataMembers()) return;
-    this.nodeStack.push(ownerId);
-    walkDataMembers({
-      source: this.source,
-      isFunctionMember: (member) => this.ownedMemberFunction(member) !== null,
-      enterField: (name, member, extra) => {
-        const field = this.createNode('field', name, member, extra, false);
-        if (field) this.nodeStack.push(field.id);
-        return field !== null;
-      },
-      leave: () => { this.nodeStack.pop(); },
-    }, literal);
-    this.nodeStack.pop();
+  /**
+   * The data members of the literal an owner is initialized with, or of those
+   * handed directly to the call it is (object-data-members.ts); listed by name
+   * when the value is longer than the `shown` characters its signature shows.
+   * The file keeps one list for all the values no declaration holds.
+   */
+  private extractObjectDataMembers(value: SyntaxNode | null, owner: Node, shown = 100): void {
+    if (!value || !this.hasDataMembers()) return;
+    const call = unwrappedValue(value);
+    const args = call && getChildByField(call, 'arguments');
+    const literals = (args ? args.namedChildren : [value]).map(objectLiteralOf).filter((literal) => literal !== null);
+    if (literals.length === 0) return;
+    const ofFile = owner.kind === 'file';
+    const list = value.endIndex - value.startIndex > shown ? (ofFile ? this.fileMembers : new MemberList()) : null;
+    if (!ofFile) this.nodeStack.push(owner.id);
+    for (const literal of literals) {
+      walkDataMembers({
+        source: this.source,
+        isFunctionMember: (member) => this.ownedMemberFunction(member) !== null,
+        enterField: (name, member, extra) => {
+          const field = this.createNode('field', name, member, extra, false);
+          if (field) this.nodeStack.push(field.id);
+          return field !== null;
+        },
+        leave: () => { this.nodeStack.pop(); },
+        list,
+      }, literal);
+    }
+    if (!ofFile) this.nodeStack.pop();
+    if (list?.names) owner.objectMembers = { names: list.names, lines: list.lines };
+  }
+
+  /** The members of a value no declaration holds (`export default {…}`, `module.exports = {…}`), which the file lists; not a component's. */
+  private extractModuleValueMembers(value: SyntaxNode | null): void {
+    const file = this.nodes[0];
+    if (file?.kind === 'file' && !SFC_SCRIPT_HOST_FILE.test(this.filePath)) this.extractObjectDataMembers(value, file, 0);
   }
 
   /**
@@ -3737,6 +3765,7 @@ export class TreeSitterExtractor {
     }, false);
     if (!owner) return false;
     this.extractVariableTypeAnnotation(declarator, owner.id);
+    this.extractObjectDataMembers(obj, owner);
     this.extractOwnedObjectMembers(obj, owner.id, false, false);
     return true;
   }
@@ -3780,6 +3809,7 @@ export class TreeSitterExtractor {
     this.nodeStack = saved;
     if (!owner) return false;
     if (qualifiedName !== undefined) this.objectPathOwners.set(owner.id, qualifiedName);
+    this.extractObjectDataMembers(obj, owner);
     this.extractOwnedObjectMembers(obj, owner.id, false, global, qualifiedName === 'module.exports');
     return true;
   }
@@ -3818,6 +3848,7 @@ export class TreeSitterExtractor {
       isExported: true,
     });
     if (!owner) return this.looksLikeVueStoreFile();
+    this.extractObjectDataMembers(obj, owner);
     this.extractOwnedObjectMembers(obj, owner.id, true, false);
     return true;
   }
@@ -4397,7 +4428,7 @@ export class TreeSitterExtractor {
             // Extract type annotation references (e.g., const x: ITextModel = ...)
             if (varNode) {
               this.extractVariableTypeAnnotation(child, varNode.id);
-              this.extractObjectDataMembers(valueNode, varNode.id);
+              this.extractObjectDataMembers(valueNode, varNode);
             }
 
             const ownedObject = this.ownedObjectValue(valueNode);
