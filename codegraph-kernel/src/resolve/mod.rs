@@ -760,6 +760,8 @@ pub struct KernelResolver {
     export_index: HashMap<String, Rc<FileExportIndexK>>,
     import_path_memo: HashMap<String, Option<String>>,
     exported_symbol_memo: HashMap<String, Option<Arc<KNode>>>,
+    /// namespace_export_module, by file, name and language.
+    namespace_export_memo: HashMap<String, Option<String>>,
     sealed_memo: HashMap<String, bool>,
     esm_exports_memo: HashMap<String, (bool, HashSet<String>)>,
     /// `file\0name` -> the JS file uses the name only as a receiver (#2907).
@@ -1151,6 +1153,7 @@ impl KernelResolver {
             export_index: HashMap::new(),
             import_path_memo: HashMap::new(),
             exported_symbol_memo: HashMap::new(),
+            namespace_export_memo: HashMap::new(),
             sealed_memo: HashMap::new(),
             esm_exports_memo: HashMap::new(),
             js_host_receiver_only: HashMap::new(),

@@ -162,6 +162,41 @@ describe("the fork's own cases", () => {
     expect(callsFrom('use')).toEqual([fn, fn, fn]);
   });
 
+  it('lets a real export win among star lines when one of them leads to a member through a named line', async () => {
+    const files = (barrel: string) => ({
+      'deaf.ts': 'export const DEAF = { mark() { return 1; } };\nexport const { mark } = DEAF;\n',
+      'mid.ts': "export { mark } from './deaf.js'\n",
+      'real.ts': 'export function mark() { return 2; }\n',
+      'first.ts': "export * from './mid.js'\nexport * from './real.js'\n",
+      'last.ts': "export * from './real.js'\nexport * from './mid.js'\n",
+      'only.ts': "export * from './mid.js'\n",
+      'use.ts': `import { mark } from './${barrel}.js'\nexport function use() { return mark(); }\n`,
+    });
+    for (const [barrel, target] of [['first', 'function mark (real.ts:1)'], ['last', 'function mark (real.ts:1)'], ['only', 'function DEAF::mark (deaf.ts:1)']]) {
+      await index(files(barrel!));
+      expect(callsFrom('use'), barrel).toEqual([target]);
+      cg!.close();
+      fs.rmSync(tempDir!, { recursive: true, force: true });
+    }
+  });
+
+  it('finds a namespace behind any number of star lines, and not where a parameter or a local has its name', async () => {
+    const leaves = Array.from({ length: 40 }, (_, i) => `leaf${i}`);
+    await index({
+      ...Object.fromEntries(leaves.map((leaf, i) => [`${leaf}.ts`, `export function own${i}() { return ${i}; }\n`])),
+      'impl.ts': 'export function fn() { return 1; }\n',
+      'schemas.ts': "export * as sub from './impl.js'\n",
+      'index.ts': "import * as z from './schemas.js'\nexport { z }\n",
+      'wide.ts': `${leaves.map((leaf) => `export * from './${leaf}.js'\n`).join('')}export * from './schemas.js'\n`,
+      'use.ts':
+        "import * as ST from './wide.js'\nimport { z } from './index.js'\n" +
+        'export function wide() { ST.sub.fn(); }\nexport function outer() { z.sub.fn(); }\n' +
+        'export function param(z: any) {\n  z.sub.fn();\n}\nexport function local() {\n  const z = load();\n  z.sub.fn();\n}\n',
+    });
+    for (const caller of ['wide', 'outer']) expect(callsFrom(caller), caller).toEqual(['function fn (impl.ts:1)']);
+    for (const caller of ['param', 'local']) expect(callsFrom(caller), caller).toEqual([]);
+  });
+
   it('goes through a namespace inside a namespace, however either is exported', async () => {
     await index({
       'impl.ts': 'export function fn() { return 1; }\n',

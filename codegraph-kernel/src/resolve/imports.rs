@@ -1398,7 +1398,7 @@ impl KernelResolver {
             // A name the module exports as a namespace is that module, as
             // `import * as` of it is: its member is what the module exports.
             if target.is_none() && !imp.is_namespace && is_esm_import_language(&r.language) {
-                if let Some(module) = self.namespace_export_module(&resolved_path, &want.exported_name, &r.language, &mut HashSet::new())? {
+                if let Some(module) = self.namespace_export_module(&resolved_path, &want.exported_name, &r.language)? {
                     let node = if is_member {
                         let member = &r.reference_name[imp.local_name.len() + 1..];
                         let want = ExportWant {
