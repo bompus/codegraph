@@ -12,6 +12,7 @@ Phase 4 notes record the kind-table drift.
 | lua | tree-sitter-grammars/tree-sitter-lua | v0.4.1 | see lua-luau checklist |
 | scala | tree-sitter/tree-sitter-scala | v0.26.2 | #1823; sha256 in build.rs |
 | dart | UserNobody14/tree-sitter-dart | 0038280 | Dart 3.13 primary constructors; hashes in docs/grammars/tree-sitter-dart.md |
+| ruby | tree-sitter/tree-sitter-ruby | v0.23.1 (71bd32fb), `scanner.c` at ad907a69 | that commit is in no release; the difference is docs/grammars/tree-sitter-ruby.patch; ABI 14 |
 | arkts, arkts-common | npm tree-sitter-arkts 0.2.0 (harmony-contrib) | package `src/` + `common/` (the shared typescript-style scanner header; include path rewritten to `../arkts-common/`) | the vendored wasm is byte-identical to the package's artifact (sha db0812971109457d…) |
 | terraform | npm @tree-sitter-grammars/tree-sitter-hcl 1.2.0 | package `src/` | ABI 15 |
 | vbnet | govindbanura/tree-sitter-vbnet | 538b7087 + docs/grammars/tree-sitter-vbnet.patch | regenerated with tree-sitter-cli 0.25.10 (ABI 14); see docs/grammars/tree-sitter-vbnet.md |
