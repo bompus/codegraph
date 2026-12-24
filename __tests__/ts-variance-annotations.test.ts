@@ -40,10 +40,9 @@ describe('blankVarianceAnnotations', () => {
       ['interface S<out A,\r\n  in E> {}\r\n', 'interface S<    A,\r\n     E> {}\r\n'],
       // Indented in a namespace, and after `{`, `;`, `}` or a block comment on the same line.
       ['namespace N {\n  interface V<out A> {}\n}', 'namespace N {\n  interface V<    A> {}\n}'],
-      ['namespace N { interface V<out A> {} }', 'namespace N { interface V<    A> {} }'],
+      ['namespace N { /* v */ interface V<out A> {} }', 'namespace N { /* v */ interface V<    A> {} }'],
       ['const a = 1; type T<in A> = A;', 'const a = 1; type T<   A> = A;'],
-      ['/* a sink */ type T<in A> = A;', '/* a sink */ type T<   A> = A;'],
-      // A parameter named `out`: the last word is the name, the one before it the modifier.
+      // A parameter named `out`: the last word is the name.
       ['interface S<in out> {}', 'interface S<   out> {}'],
       // Only the declaration's own list: a default's type arguments and members are left.
       [
@@ -111,6 +110,7 @@ const DECLARATIONS: Array<[string, string]> = [
   ['a class with no name', 'export default class<in out T> extends Base<T> {}\n'],
   ['decorated classes', '@Component({ a: b() }) export class Box<in out T> {}\n@Foo class P<out T> {}\n'],
   ['a generator', 'function*gen<in out T>(x: T) {}\n'],
+  ['class expressions', 'register(class W<in out T> extends Base<T> {});\nconst C = class<out T> {};\nconst mk = () => { return class<in T> {}; };\n'],
   ['documented parameters', 'interface S<\n  /** what A * is */\n  out A,\n  /**\n   * what E is\n   */\n  in E\n> {}\n'],
   [
     'an interface with defaults that extends',
@@ -198,7 +198,7 @@ describe('a declaration with variance annotations parses in both walkers', () =>
   });
 
   it('keeps the declaration and what follows it', () => {
-    const [, source] = DECLARATIONS[9]!;
+    const source = DECLARATIONS.find(([name]) => name.startsWith('a list of one'))![1];
     const result = generic('src/types.ts', source, 'typescript');
     expect(result.nodes.filter((n) => n.kind !== 'file').map((n) => `${n.kind} ${n.name}@${n.startLine}`)).toEqual([
       'interface Chan@1',

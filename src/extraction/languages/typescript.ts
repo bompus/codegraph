@@ -118,11 +118,11 @@ const TRIVIA = /\s*(?:(?:\/\*(?:[^*]|\*(?!\/)){0,400}\*\/|\/\/[^\n]{0,400}\n)\s*
  * The head of a declaration whose type parameters may carry variance
  * annotations (a class, an interface or a type alias, and a function, where
  * TypeScript reports them but the code is still code), where a statement
- * starts (a line's first word, or after `;`, `{`, `}`, a decorator or the end
- * of a block comment), up to the `<` that opens the type parameters. A class
- * or a function may have no name.
+ * or an expression starts (a line's first word, or after punctuation, `return`,
+ * a decorator or a block comment), up to the `<` that opens the type
+ * parameters. A class or a function may have no name.
  */
-const VARIANCE_HEAD = /(?:^|[;{})]|\*\/)[ \t]*(?:@[\w$.]+[ \t]+)*(?:(?:export|default|declare|abstract|async)\s+){0,5}(?:(?:interface|class|type|function)\s+[A-Za-z_$][\w$]*|class|function\s*(?:\*\s*[\w$]*)?)\s*</gm;
+const VARIANCE_HEAD = /(?:^|[;{}()=,>:[]|\breturn\b|\*\/)[ \t]*(?:@[\w$.]+[ \t]+)*(?:(?:export|default|declare|abstract|async)\s+){0,5}(?:(?:interface|class|type|function)\s+[A-Za-z_$][\w$]*|class|function\s*(?:\*\s*[\w$]*)?)\s*</gm;
 /** A word of a type parameter: a modifier or its name. */
 const TYPE_PARAMETER_WORD = /[A-Za-z_$][\w$]*/y;
 /** Most characters read for one type parameter list; a real one is far shorter. */
