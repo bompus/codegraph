@@ -131,6 +131,10 @@ impl KernelResolver {
         }
         Ok(out)
     }
+    /// Whether `n` is a named constructor, read from its declaration:
+    /// `Foo.value(…)`, or the Dart 3.13 forms that leave the class out,
+    /// `new value(…)`, `factory value(…)` and a primary constructor's
+    /// `class Foo.value(…)`, which starts at the `.value`.
     fn dart_constructor(&mut self, n: &KNode) -> bool {
         let Some((owner, _)) = n.qualified_name.rsplit_once("::") else {
             return false;
@@ -149,6 +153,16 @@ impl KernelResolver {
                 .cloned()
                 .collect::<Vec<_>>()
                 .join(" ");
+            let line = source.get((n.start_line - 1).max(0) as usize).map(String::as_str).unwrap_or("");
+            let head = &line[super::names::js_unit_to_byte(line, n.start_column.max(0) as usize).min(line.len())..];
+            let name = regex::escape(&n.name);
+            if Self::cached_regex(&format!(
+                r"^(?:(?:const|external)\s+)*(?:new|factory)\s+{name}(?:[^\w$]|$)|^\.\s*{name}\s*\("
+            ))
+            .is_ok_and(|re| re.is_match(head))
+            {
+                return true;
+            }
             return Self::cached_regex(&format!(
                 r"\b{}\s*\.",
                 regex::escape(owner.rsplit("::").next().unwrap_or(owner))
