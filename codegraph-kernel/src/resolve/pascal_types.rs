@@ -79,16 +79,34 @@ impl KernelResolver {
         r: &ResolveRefIn,
         outer: impl FnOnce(&mut Self, &str) -> Res<Option<Arc<KNode>>>,
     ) -> Res<Option<Arc<KNode>>> {
-        let mut text = text.trim();
-        while text.starts_with('(') && closing(text, 0) == Some(text.len() - 1) {
-            text = text[1..text.len() - 1].trim();
+        // `((X as TFoo).Bar).Baz` is `X as TFoo`, then members of it, innermost first.
+        let (mut text, mut members) = (text.trim(), Vec::new());
+        let cast = loop {
+            if let Some(cast) = re!(r"(?i)^.*\S\s+as\s+&?([A-Za-z_][\w.]*)$").captures(text) {
+                break Some(cast[1].to_string());
+            }
+            if !text.starts_with('(') {
+                break None;
+            }
+            let Some(end) = closing(text, 0) else { return Ok(None) };
+            let rest = text[end + 1..].trim_start_matches(|c: char| c == '^' || c.is_whitespace());
+            if !rest.is_empty() {
+                let Some(links) = rest.strip_prefix('.').and_then(links_of) else { return Ok(None) };
+                members.push(links);
+            }
+            text = text[1..end].trim();
+        };
+        let mut ty = if let Some(cast) = cast {
+            self.pascal_class_written(&cast, &r.file_path)?
+        } else {
+            let Some(links) = links_of(text) else { return Ok(None) };
+            let outer = outer(self, &links[0].name.to_lowercase())?;
+            self.pascal_type_of_links(&links, outer, cls, r)?
+        };
+        for links in members.iter().rev() {
+            ty = self.pascal_type_of_members((ty, false), links)?;
         }
-        if let Some(cast) = re!(r"(?i)^.*\S\s+as\s+&?([A-Za-z_][\w.]*)$").captures(text) {
-            return self.pascal_class_written(&cast[1], &r.file_path);
-        }
-        let Some(links) = links_of(text) else { return Ok(None) };
-        let outer = outer(self, &links[0].name.to_lowercase())?;
-        self.pascal_type_of_links(&links, outer, cls, r)
+        Ok(ty)
     }
 
     /// What an expression's links reach, member by member. `outer` is the member
@@ -97,7 +115,7 @@ impl KernelResolver {
         let (head, mut rest) = (&links[0], &links[1..]);
         let lower = head.name.to_lowercase();
         let file = r.file_path.as_str();
-        let (mut ty, mut class_ref) = if lower == "self" {
+        let reached = if lower == "self" {
             (cls.filter(|_| !head.indexed).map(|c| Arc::new(c.clone())), false)
         } else if lower == "result" || (!head.called && self.pascal_declared_in_routine(&lower, r)?) {
             return Ok(None);
@@ -118,7 +136,12 @@ impl KernelResolver {
         } else {
             (None, false)
         };
-        for link in rest {
+        self.pascal_type_of_members(reached, rest)
+    }
+
+    /// The class of what links name, each a member of the one before.
+    fn pascal_type_of_members(&mut self, (mut ty, mut class_ref): Reached, links: &[Link]) -> Res<Option<Arc<KNode>>> {
+        for link in links {
             let Some(holder) = ty else { return Ok(None) };
             let name = link.name.to_lowercase();
             let member = self.pascal_member_in_hierarchy(&holder, &name)?;
@@ -128,13 +151,18 @@ impl KernelResolver {
                 Some(member) => self.pascal_routine_keyword(member)?.as_deref() == Some("constructor"),
                 None => name == "create",
             };
-            if class_ref && constructs {
-                ty = Some(holder);
-            } else {
-                let Some(member) = member else { return Ok(None) };
-                ty = self.pascal_value_type(&member, link.indexed)?;
-            }
-            class_ref = false;
+            (ty, class_ref) = match member {
+                _ if class_ref && constructs => (Some(holder), false),
+                Some(member) => (self.pascal_value_type(&member, link.indexed)?, false),
+                // `TOuter.TInner`: a class nested in it.
+                None if class_ref => {
+                    let nested = format!("{}::{name}", holder.qualified_name);
+                    let named = self.pascal_named(&name)?.into_iter();
+                    let class = pascal_declaration_of(named.filter(|n| n.file_path == holder.file_path && CLASS_KINDS.contains(&n.kind.as_str()) && n.qualified_name.eq_ignore_ascii_case(&nested)).collect());
+                    class.map_or(Ok((None, false)), |class| self.pascal_reached(&class, link))?
+                }
+                None => return Ok(None),
+            };
         }
         Ok(ty)
     }
@@ -191,20 +219,25 @@ impl KernelResolver {
     /// unit's, whose name may leave out a namespace (`Vcl.Forms`), and
     /// `TOuter.TInner` the class nested in that one. None for another unit's.
     fn pascal_class_written(&mut self, name: &str, from_file: &str) -> Res<Option<Arc<KNode>>> {
-        let Some((unit, class)) = name.rsplit_once('.') else { return self.pascal_class_named(name, from_file) };
-        let unit = unit.to_lowercase();
-        let mut file = self.pascal_unit_file_named(&unit, from_file)?;
-        if let (None, Some((_, last))) = (&file, unit.rsplit_once('.')) {
-            file = self.pascal_unit_file_named(last, from_file)?;
+        let parts: Vec<&str> = name.split('.').collect();
+        if parts.len() == 1 {
+            return self.pascal_class_named(name, from_file);
         }
-        let Some(unit) = file else {
-            let nested = name.replace('.', "::");
-            let named: Vec<_> = self.pascal_named(&class.to_lowercase())?.into_iter().filter(|n| n.qualified_name.eq_ignore_ascii_case(&nested)).collect();
-            return Ok(pascal_declaration_of(self.pascal_visible_named(&named, CLASS_KINDS, from_file)?));
-        };
-        let files = self.pascal_own_unit_files(&unit)?;
-        let there = self.pascal_named(&class.to_lowercase())?.into_iter();
-        Ok(pascal_declaration_of(there.filter(|n| files.contains(&n.file_path) && CLASS_KINDS.contains(&n.kind.as_str())).collect()))
+        let named = self.pascal_named(&parts[parts.len() - 1].to_lowercase())?;
+        let called = |qn: String| named.iter().filter(move |n| n.qualified_name.eq_ignore_ascii_case(&qn)).cloned().collect::<Vec<_>>();
+        for i in (1..parts.len()).rev() {
+            let mut unit = self.pascal_unit_file_named(&parts[..i].join(".").to_lowercase(), from_file)?;
+            if unit.is_none() && i > 1 {
+                unit = self.pascal_unit_file_named(&parts[i - 1].to_lowercase(), from_file)?;
+            }
+            let Some(unit) = unit else { continue };
+            let files = self.pascal_own_unit_files(&unit)?;
+            let there = called(parts[i..].join("::")).into_iter().filter(|n| files.contains(&n.file_path) && CLASS_KINDS.contains(&n.kind.as_str()));
+            if let Some(class) = pascal_declaration_of(there.collect()) {
+                return Ok(Some(class));
+            }
+        }
+        Ok(pascal_declaration_of(self.pascal_visible_named(&called(parts.join("::")), CLASS_KINDS, from_file)?))
     }
 
 }

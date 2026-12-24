@@ -25,6 +25,12 @@ const CALLS: Array<[string, string | null]> = [
   ['(Obj as Vcl.Controls.TNames)', null],
   ['(Obj as System.Writers.TWriter)', 'TWriter'],
   ['(Obj as TBox.TInner)', 'TBox::TInner'],
+  ['(Obj as Writers.TBox.TInner)', 'TBox::TInner'],
+  ['TBox.TInner(Obj).Writers[0]', 'TWriter'],
+  ['(Obj as Vcl.Controls.TBox.TInner)', null],
+  // A cast, then members of what it gives.
+  ['(Obj as TBox).Writers[0]', 'TWriter'],
+  ['((Obj as TWriterList).Items[0])', 'TWriter'],
 ];
 const body = (header: string, lines = '') => `procedure ${header};\nbegin\n${lines}end;\n`;
 const FILES: Record<string, string> = {
@@ -42,6 +48,7 @@ type
   TBox = class
   type
     TInner = class
+      Writers: array of TWriter;
       procedure Add(const S: string);
     end;
   var
