@@ -111,7 +111,7 @@ impl<'t> Rewrite<'t> {
                 self.variant_paths(&tokens(token));
             } else if let (true, [owner, _, member, rest @ ..]) = (i > 0 && token.kind() == "::", &list[i.max(1) - 1..]) {
                 let name = self.text(*owner);
-                if owner.kind() == "identifier" && name != "Self" && util::capitalized_re().is_match(name)
+                if owner.kind() == "identifier" && util::capitalized_re().is_match(name)
                     && self.text(*member).starts_with(|c: char| c.is_ascii_uppercase())
                     && rest.first().is_none_or(|t| t.kind() != "::")
                 {
@@ -159,7 +159,9 @@ pub fn refs(w: &Walker, tree: &Tree) -> Vec<MacroRef> {
         macros.get(i).filter(|(_, args)| args.start < end)
     };
     for (name, start) in rewrite.variants {
-        if let Some(&(macro_start, _)) = within(start, start + 1) {
+        let at = tree.root_node().descendant_for_byte_range(start, start);
+        let name = if name == "Self" { at.and_then(|n| w.receiver_type_of(n)) } else { Some(name) };
+        if let (Some(&(macro_start, _)), Some(name)) = (within(start, start + 1), name) {
             out.push(MacroRef { macro_start, start, name, kind: crate::buffers::EDGE_REFERENCES });
         }
     }
