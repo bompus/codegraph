@@ -13,6 +13,7 @@ import { applyAliases, aliasAndBaseUrlCandidates, type AliasMap } from './path-a
 import { resolveWorkspaceImport, workspaceImportTargets, type WorkspaceImportTargets } from './workspace-packages';
 import { readDirEntries } from '../directory';
 import { readRegularFileSync } from '../file-limits';
+import { escapesRoot } from '../utils';
 
 /**
  * Extension resolution order by language
@@ -386,11 +387,11 @@ function resolveRelativeImport(
     if (relativePath === '' && !ext.startsWith('/')) continue;
     // A folder's `package.json` `main` comes before its index files, as Node
     // loads a folder.
-    if (ext.startsWith('/') && !mainTried) {
+    if (ext.startsWith('/') && !mainTried && !escapesRoot(relativePath)) {
       mainTried = true;
       const main = packageJsonMain(context.readFile(relativePath === '' ? 'package.json' : `${relativePath}/package.json`) ?? '');
       const entry = main && path.posix.normalize(path.posix.join(relativePath, main));
-      const hit = entry && entry !== '.' && !entry.startsWith('..') ? indexedTarget(entry, language, context) : null;
+      const hit = entry && entry !== '.' && !escapesRoot(entry) ? indexedTarget(entry, language, context) : null;
       if (hit) return hit;
     }
     const candidatePath = relativePath === '' ? ext.slice(1) : relativePath + ext;
