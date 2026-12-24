@@ -47,8 +47,8 @@ describe('replay comparison', () => {
 
 describe('named definitions', () => {
   it('takes a query\'s code names, not its words, paths or file names', () => {
-    expect(codeNames('who calls getNodeById in src/db/queryBuilder.ts or tool_defs.json? exact timeout match_by_name FTS_LIMIT CodeGraph Node getNodeById'))
-      .toEqual(['getNodeById', 'match_by_name', 'FTS_LIMIT', 'CodeGraph']);
+    expect(codeNames('who calls getNodeById in src/db/queryBuilder.ts or tool_defs.json? exact timeout match_by_name FTS_LIMIT CodeGraph col16 Node v2 getNodeById'))
+      .toEqual(['getNodeById', 'match_by_name', 'FTS_LIMIT', 'CodeGraph', 'col16']);
   });
 
   it('finds them in the index, and in an answer only beside their line and file', async () => {
@@ -79,6 +79,18 @@ describe('named definitions', () => {
       expect(mock).toEqual([{ name: 'makeMock', file: '__tests__/a.test.ts', line: 2 }]);
       expect(() => namedDefinitions(join(dir, 'missing.db'), ['getNode'])).toThrow(/no index at/);
       expect(existsSync(join(dir, 'missing.db'))).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('takes a plain member the query names with its owner, and only that owner\'s', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'named-definitions-'));
+    try {
+      writeFileSync(join(dir, 'a.ts'), 'export class Store { open() {} }\nexport class Door { open() {} }\n');
+      (await CodeGraph.init(dir, { index: true })).close();
+      expect(namedDefinitions(join(dir, '.codegraph', 'codegraph.db'), ['Store.open', 'open', 'Window.open']))
+        .toEqual([[{ name: 'open', file: 'a.ts', line: 1 }], [], []]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
