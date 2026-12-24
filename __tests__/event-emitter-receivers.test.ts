@@ -114,6 +114,51 @@ describe('EventEmitter synthesis pairs an emit with its own object (#2973)', () 
     ]);
   });
 
+  it('takes the handler the registration can see, never a namesake inside another function', async () => {
+    const edges = await emitterEdges({
+      'src/bus.js': "const { EventEmitter } = require('events');\nconst bus = new EventEmitter();\nmodule.exports = { bus };\n",
+      // The file's own `listener`, registered twice, beside one a helper declares for itself.
+      'src/own.js': [
+        "const { bus } = require('./bus');",
+        'function listener() { return 1; }',
+        'function helper() {',
+        '  function listener() { return 2; }',
+        '  return listener();',
+        '}',
+        'function wire() {',
+        "  bus.on('first', listener);",
+        "  bus.on('second', listener);",
+        '}',
+        "function fire() { bus.emit('first'); }",
+        "function fireAgain() { bus.emit('second'); }",
+        'module.exports = { wire, helper, fire, fireAgain };',
+      ].join('\n'),
+      // An imported `onSave`, registered twice; the file's only function of the name is a helper's own.
+      'src/saves.js': 'function onSave() { return 1; }\nmodule.exports = { onSave };\n',
+      'src/imported.js': [
+        "const { bus } = require('./bus');",
+        "const { onSave } = require('./saves');",
+        'function wireSaves() {',
+        "  bus.on('third', onSave);",
+        "  bus.on('fourth', onSave);",
+        '}',
+        'function other() {',
+        '  function onSave() { return 2; }',
+        '  return onSave();',
+        '}',
+        "function save() { bus.emit('third'); }",
+        "function saveAgain() { bus.emit('fourth'); }",
+        'module.exports = { wireSaves, other, save, saveAgain };',
+      ].join('\n'),
+    });
+    expect(edges.map((e) => `${hop(e)} ${e.event}`).sort()).toEqual([
+      'fire@src/own.js -> listener@src/own.js first',
+      'fireAgain@src/own.js -> listener@src/own.js second',
+      'save@src/imported.js -> onSave@src/saves.js third',
+      'saveAgain@src/imported.js -> onSave@src/saves.js fourth',
+    ]);
+  });
+
   it('pairs across files through an emitter a module exports and others import', async () => {
     const edges = await emitterEdges({
       'src/bus.js': "const { EventEmitter } = require('events');\nconst bus = new EventEmitter();\nmodule.exports = { bus };\n",

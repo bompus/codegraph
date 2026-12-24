@@ -127,13 +127,17 @@ interface Env {
   exportNames: Map<string, string[]>;
   /** `class id#field` → the class of what the class stores in that field. */
   fields: Map<string, Node | null>;
+  /** file, name and line → the class the name is there (see `classNamed`). */
+  classes: Map<string, Node | null>;
+  /** file, name and tail → a module binding's identities (see `moduleKeys`). */
+  modules: Map<string, readonly string[] | null>;
   /** node id → its `instantiates` and type `references` edges. */
   typeEdges: Map<string, Edge[]>;
 }
 
 export async function eventEmitterEdges(queries: QueryBuilder, ctx: ResolutionContext, onYield: MaybeYield): Promise<Edge[]> {
   const env: Env = {
-    ctx, queries, fnRefs: new Map(), owners: new Map(), ancestors: new Map(), exportNames: new Map(), fields: new Map(), typeEdges: new Map(),
+    ctx, queries, fnRefs: new Map(), owners: new Map(), ancestors: new Map(), exportNames: new Map(), fields: new Map(), classes: new Map(), modules: new Map(), typeEdges: new Map(),
   };
   const emitsByEvent = new Map<string, EmitSite[]>();
   const onsByEvent = new Map<string, OnSite[]>();
@@ -237,6 +241,12 @@ export async function eventEmitterEdges(queries: QueryBuilder, ctx: ResolutionCo
     }
   }
   return edges;
+}
+
+/** The answer `map` has for `key`, found the first time it is asked for. */
+function kept<T>(map: Map<string, T>, key: string, find: () => T): T {
+  if (!map.has(key)) map.set(key, find());
+  return map.get(key)!;
 }
 
 function push<T>(map: Map<string, T[]>, key: string, value: T): void {
@@ -515,20 +525,25 @@ function ownMethod(env: Env, facts: FileFacts, name: string, chain: readonly Nod
 }
 
 /**
- * A bare name: the file's function of that name in the registration's scope.
- * Several of one name (a `listener` per test callback) pick the one declared
- * where the registration is, nearest before it. Undefined when the file
- * defines none.
+ * A bare name: the file's function of that name the registration can see, one
+ * at the file's top level or in a function around it. Of several, the innermost
+ * scope's, and there (a `listener` per test callback, which has no node) the
+ * nearest before the registration. Undefined when it sees none: another
+ * function's own namesake is not it.
  */
-function ownFunction(facts: FileFacts, name: string, line: number, chain: readonly Node[]): Node | null | undefined {
-  const local = nodesNamedIn(facts.nodes, name).filter((n) => n.kind === 'function' && n.name === name);
-  if (local.length <= 1) return local[0];
-  const scope = chain[0]?.id ?? null;
-  const inScope = local
-    .filter((n) => (fnChain(facts, n.startLine).find((f) => f.id !== n.id)?.id ?? null) === scope)
-    .sort((a, b) => a.startLine - b.startLine);
-  const before = inScope.filter((n) => n.startLine <= line);
-  return before.length > 0 ? before[before.length - 1]! : (inScope[0] ?? null);
+function ownFunction(facts: FileFacts, name: string, line: number, chain: readonly Node[]): Node | undefined {
+  let best: { fn: Node; depth: number } | undefined;
+  for (const fn of nodesNamedIn(facts.nodes, name)) {
+    if (fn.kind !== 'function' || fn.name !== name) continue;
+    const outer = fnChain(facts, fn.startLine).find((f) => f.id !== fn.id);
+    const depth = outer ? chain.findIndex((f) => f.id === outer.id) : chain.length;
+    if (depth < 0) continue;
+    const nearer = (a: Node, b: Node): boolean => (a.startLine <= line) !== (b.startLine <= line)
+      ? a.startLine <= line
+      : a.startLine <= line ? a.startLine >= b.startLine : a.startLine < b.startLine;
+    if (!best || depth < best.depth || (depth === best.depth && nearer(fn, best.fn))) best = { fn, depth };
+  }
+  return best?.fn;
 }
 
 /** A bare name the file imports: the function the module exports under it. */
@@ -867,6 +882,10 @@ function objectKeys(cls: Node, tail: string): string[] {
 
 /** A module-level binding of the file: what it is imported from, or the file's own (and what it exports it as). */
 function moduleKeys(env: Env, facts: FileFacts, name: string, tail: string): readonly string[] | null {
+  return kept(env.modules, `${facts.file}\n${name}\n${tail}`, () => findModuleKeys(env, facts, name, tail));
+}
+
+function findModuleKeys(env: Env, facts: FileFacts, name: string, tail: string): readonly string[] | null {
   const suffix = tail ? `.${tail}` : '';
   const imported = importedModule(env, facts, name);
   if (imported) {
@@ -931,6 +950,10 @@ function exportNamesOf(env: Env, facts: FileFacts, name: string): string[] {
  * (`const { WebSocket } = require('..')`), the project's only class of that name.
  */
 function classNamed(env: Env, facts: FileFacts, name: string, line: number): Node | null {
+  return kept(env.classes, `${facts.file}\n${name}\n${line}`, () => findClassNamed(env, facts, name, line));
+}
+
+function findClassNamed(env: Env, facts: FileFacts, name: string, line: number): Node | null {
   const spanning = nodesAroundLineIn(facts.nodes, line).filter((n) => n.startLine <= line && (n.endLine ?? n.startLine) >= line).map((n) => n.id);
   const bound = classReferencedAt(env, facts.file, spanning, line, name);
   if (bound) return bound;

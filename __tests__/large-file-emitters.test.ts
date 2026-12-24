@@ -24,16 +24,17 @@ describe('a script minified to one line, full of event listeners (#3501)', () =>
     dir = undefined;
   });
 
-  it('is indexed in seconds, and links what it linked', async () => {
+  // The emitter a parameter, and one the module makes: its identity was read again for each site.
+  it.each([['a parameter', 't', ''], ['a module binding', 'bus', 'var bus=new EventEmitter();']])('is indexed in seconds, and links what it linked: %s', async (_what, on, made) => {
     const file = 'static/lib/bundle.min.js';
     // Just under the source size limit. Handlers as minified code passes them: an
     // inline function with no name, a short name used again and again, a method
     // of `this`, a name nothing declares; and one event emitted and listened to
     // from every function.
-    const parts = ['function u(t){return t}'];
+    const parts = [made, 'function u(t){return t}'];
     let count = 0;
     for (let length = 0; length < 900_000; count++) {
-      const part = `function f${count}(t,e){var n=this;t.on("click",function(t){return e(t)});t.on("move",u);t.on("up",this._end,this);t.on("log",console.log);t.on("change",u);n.emit("change",e)}`;
+      const part = `function f${count}(t,e){var n=this;t.on("click",function(t){return e(t)});t.on("move",u);t.on("up",this._end,this);t.on("log",console.log);${on}.on("change",u);${made ? on : 'n'}.emit("change",e)}`;
       parts.push(part);
       length += part.length;
     }
