@@ -14,6 +14,8 @@ type Span = (usize, usize);
 
 /// How many functions' returns and pass-through calls one value's type is followed through.
 const VALUE_DEPTH: usize = 12;
+/// A file with a longer line is minified or generated.
+const MAX_LINE: usize = 10_000;
 /// Types whose members are another type's: a lookup by their own name finds nothing.
 const UTILITY_TYPES: &[&str] =
     &["Pick", "Omit", "Partial", "Required", "Readonly", "NonNullable", "Extract", "Exclude", "Awaited", "ReturnType", "InstanceType", "Parameters"];
@@ -66,6 +68,8 @@ pub(super) struct FlowFile {
     assigns: HashMap<String, Vec<usize>>,
     guards: HashMap<String, Vec<Guard>>,
     functions: Vec<Span>,
+    /// Where each line starts.
+    lines: Vec<usize>,
 }
 
 fn is_function(kind: &str) -> bool {
@@ -154,7 +158,10 @@ fn bare(mut node: Node) -> Node {
 
 impl FlowFile {
     fn build(path: String, language: String, source: Rc<SourceFile>, tree: Rc<tree_sitter::Tree>) -> Self {
+        let mut at = 0;
+        let lines = source.iter().map(|line| { let start = at; at += line.len() + 1; start }).collect();
         let mut file = FlowFile {
+            lines,
             path, language, source, tree: tree.clone(),
             binds: HashMap::new(), assigns: HashMap::new(), guards: HashMap::new(), functions: Vec::new(),
         };
@@ -355,13 +362,18 @@ impl FlowFile {
 impl KernelResolver {
     fn flow_file(&mut self, path: &str, language: &str, r: &ResolveRefIn) -> Option<Rc<FlowFile>> {
         let source = self.read_file(path)?;
-        if let Some(file) = self.ts_flow_files.get(path) {
-            if Rc::ptr_eq(&file.source, &source) { return Some(file.clone()); }
+        if let Some((read, file)) = self.ts_flow_files.get(path) {
+            if Rc::ptr_eq(read, &source) { return file.clone(); }
+        }
+        // A bundle's names are nothing a person declares a receiver with.
+        if source.iter().any(|line| line.len() > MAX_LINE) {
+            self.ts_flow_files.put(path.to_string(), (source, None));
+            return None;
         }
         let at = ResolveRefIn { file_path: path.to_string(), language: language.to_string(), ..r.clone() };
-        let tree = self.parsed_tree(&source, &at)?;
-        let file = Rc::new(FlowFile::build(path.to_string(), language.to_string(), source, tree));
-        self.ts_flow_files.put(path.to_string(), file.clone());
+        let tree = probe!(r, "ts_flow_parse", self.parsed_tree(&source, &at))?;
+        let file = probe!(r, "ts_flow_build", Rc::new(FlowFile::build(path.to_string(), language.to_string(), source.clone(), tree)));
+        self.ts_flow_files.put(path.to_string(), (source, Some(file.clone())));
         Some(file)
     }
 
@@ -379,7 +391,7 @@ impl KernelResolver {
         let mut site = r.clone().naming(name, "calls");
         site.file_path = file.path.clone();
         site.language = file.language.clone();
-        site.line = file.source.text()[..at].matches('\n').count() as i64 + 1;
+        site.line = file.lines.partition_point(|start| *start <= at) as i64;
         let Some(hit) = self.resolve_via_import(&site)? else { return Ok(None) };
         if hit.node.kind != "function" || !is_ts_flow_language(&hit.node.language) {
             return Ok(None);
@@ -582,7 +594,7 @@ impl KernelResolver {
     /// to the readers that follow. The files read are kept for the outcome
     /// (`ts_type_from`), so a sync re-reads the call when one of them changes.
     pub(super) fn ts_flow_receiver_call(&mut self, r: &ResolveRefIn) -> Res<Option<Option<KCand>>> {
-        if r.reference_kind != "calls" || !is_ts_flow_language(&r.language) { return Ok(None); }
+        if r.reference_kind != "calls" || !is_ts_flow_language(&r.language) || r.generated == Some(true) { return Ok(None); }
         let Some((receiver, method)) = r.reference_name.split_once('.') else { return Ok(None) };
         let word = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '$');
         if !word(receiver) || !word(method) || matches!(receiver, "this" | "super") { return Ok(None); }
@@ -647,6 +659,13 @@ impl KernelResolver {
     /// block: an overload, whose signature for a call can't be told.
     pub(super) fn is_overloaded_function(&mut self, function: &KNode, r: &ResolveRefIn) -> bool {
         if !is_ts_flow_language(&function.language) { return false; }
+        if let Some(known) = self.ts_overloaded_memo.get(&function.id) { return *known; }
+        let overloaded = self.declared_twice(function, r);
+        self.ts_overloaded_memo.insert(function.id.clone(), overloaded);
+        overloaded
+    }
+
+    fn declared_twice(&mut self, function: &KNode, r: &ResolveRefIn) -> bool {
         let Some(file) = self.flow_file(&function.file_path, &function.language, r) else { return false };
         let at = file.line_start(function.start_line) + function.start_column.max(0) as usize;
         let Some(bind) = file.bind_at(&function.name, at) else { return false };
@@ -663,7 +682,7 @@ impl TsRead {
 
 impl FlowFile {
     fn line_start(&self, line: i64) -> usize {
-        self.source.iter().take((line - 1).max(0) as usize).map(|l| l.len() + 1).sum()
+        self.lines.get((line - 1).max(0) as usize).copied().unwrap_or(self.source.text().len())
     }
 }
 

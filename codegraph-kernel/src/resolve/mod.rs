@@ -902,9 +902,11 @@ pub struct KernelResolver {
     /// tsAliasedType, by (file, type name).
     ts_aliased_memo: HashMap<(String, String), Option<Arc<KNode>>>,
     /// Declarations, assignments and type guards of the TS/JS files read last.
-    ts_flow_files: Lru<Rc<ts_flow::FlowFile>>,
+    ts_flow_files: Lru<(Rc<SourceFile>, Option<Rc<ts_flow::FlowFile>>)>,
     /// What a binding with no type of its own holds, by file and offset.
     ts_flow_reads: HashMap<(String, usize), Option<ts_flow::TsRead>>,
+    /// Whether a TS/JS function is overloaded, by its id.
+    ts_overloaded_memo: HashMap<String, bool>,
     /// The other files the last reference's receiver type was read from.
     ts_type_from: Vec<String>,
     /// The members a JS file assigns to an object itself (`X.prototype.m = …`).
@@ -1232,6 +1234,7 @@ impl KernelResolver {
             ts_aliased_memo: HashMap::new(),
             ts_flow_files: Lru::new(32),
             ts_flow_reads: HashMap::new(),
+            ts_overloaded_memo: HashMap::new(),
             ts_type_from: Vec::new(),
             js_assigned_members: HashMap::new(),
             lexical_scope_memo: HashMap::new(),
