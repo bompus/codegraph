@@ -67,6 +67,32 @@ describe.each(['native', 'wasm'].filter((backend) => backend === 'wasm' || kerne
   const callers = (g: CodeGraph, qn: string, file?: string) => calls(g, node(g, qn, file).id, 'in');
   const callees = (g: CodeGraph, qn: string, file?: string) => calls(g, node(g, qn, file).id, 'out');
 
+  it('cuts a shown value before a character it would split, and marks it cut', async () => {
+    const g = await index({
+      // The cut falls inside the emoji of SPLIT and after the one of WHOLE.
+      'cut.ts': `export const SPLIT = "${'y'.repeat(98)}😀 and more";
+export const WHOLE = "${'z'.repeat(97)}😀 and more";
+export const EXACT = "${'w'.repeat(98)}";
+export const SHORT = "${'v'.repeat(97)}";
+`,
+      'cut.nix': `let split = "${'y'.repeat(98)}😀 and more"; in split\n`,
+      'cut.erl': `-module(cut).\n-define(SPLIT, "${'y'.repeat(183)}😀 and more").\n-record(rec, {name = "${'y'.repeat(277)}😀 and more"}).\n`,
+      'intro.md': `# Intro\n\n${'y'.repeat(116)}😀 and more\n`,
+      'cut.md': `# Cut\n\n${'y'.repeat(599)}😀 and more\n`,
+    });
+    expect(node(g, 'SPLIT').signature).toBe(`= "${'y'.repeat(98)}...`);
+    expect(node(g, 'WHOLE').signature).toBe(`= "${'z'.repeat(97)}😀...`);
+    expect(node(g, 'EXACT').signature).toBe(`= "${'w'.repeat(98)}"...`);
+    expect(node(g, 'SHORT').signature).toBe(`= "${'v'.repeat(97)}"`);
+    expect(node(g, 'split', 'cut.nix').signature).toBe(`= "${'y'.repeat(98)}...`);
+    expect(g.getNodesInFile('cut.erl').map((n) => n.signature).filter(Boolean)).toContain(`-define(SPLIT, "${'y'.repeat(183)}`);
+    // No kept text holds half of a character, or the mark the index stores for one.
+    const cut = ['cut.ts', 'cut.nix', 'cut.erl', 'cut.md', 'intro.md'].flatMap((file) => g.getNodesInFile(file)).map((n) => `${n.signature} ${n.docstring}`);
+    expect(cut.filter((text) => /[\ud800-\udfff\ufffd]/u.test(text))).toEqual([]);
+    expect(cut.join('\n')).toContain(`{name = "${'y'.repeat(277)} `);
+    expect(cut.join('\n')).toContain(`${'y'.repeat(599)}...`);
+  });
+
   it('gives every container shape from the issue its members, and the calls in a member to that member', async () => {
     const g = await index({
       'src/a_export.ts': 'export const objTsExp = { tsExpM() { return 1; }, tsExpProp: () => 1 };\n',
