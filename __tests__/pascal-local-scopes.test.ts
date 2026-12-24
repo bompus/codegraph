@@ -47,6 +47,15 @@ begin
 end;
 end.
 `,
+  'ZThing.pas': `unit ZThing;
+interface
+uses Types;
+type
+  TThing = array of TNames;
+  TWriterThing = TWriter;
+implementation
+end.
+`,
   'AAlias.pas': items('AAlias', 'TNames'),
   'BAlias.pas': items('BAlias', 'TWriter'),
   'Main.dpr': `program Main;
@@ -65,11 +74,22 @@ end.
 `,
   'Jobs.pas': `unit Jobs;
 interface
-uses Types, BAlias, Generics.Collections;
+uses Types, BAlias, ZThing, Generics.Collections;
 type
+  TThing = class
+    property Items[I: Integer]: TWriter read GetItem; default;
+  end;
   TJob = class
     FItems: TItems;
     FOther: AAlias.TItems;
+    FThing: TThing;
+    Item: array of TWriter;
+    First: array of TNames;
+    Split: array of TNames;
+    Param: array of TNames;
+    function Take(CB: function(Item: array of TNames): TWriter): TWriter;
+    procedure Types(Param: array of TWriter);
+    procedure Wrapped;
     function Pick(CB: function(I: Integer): TNames): TArray<TWriter>;
     procedure Add(Two: TTwo; Wrapped: TWrapped);
     procedure Loop(Param: array of TWriter; List: TList<TNames>);
@@ -88,6 +108,40 @@ begin
   FItems[0].Add('visible alias');
   FOther[0].Add('qualified alias');
   Pick(nil)[0].Add('called');
+end;
+function TJob.Take(CB: function(Item: array of TNames): TWriter): TWriter;
+begin
+  Item[0].Add('callback parameter');
+end;
+procedure TJob.Types(Param: array of TWriter);
+type
+  THelp = class
+    procedure DoIt;
+    Param: array of TNames;
+  end;
+  TRec = record
+    function Get: Integer;
+    Param: array of TNames;
+  end;
+begin
+  Param[0].Add('local types');
+end;
+procedure TJob.Wrapped;
+var
+  First,
+  Second: array of TWriter;
+  Split:
+    array of TWriter;
+begin
+  First[0].Add('split names');
+  Split[0].Add('type below');
+  FThing[0].Add('own class');
+  Each(procedure(
+      Param: array of TWriter)
+    begin
+      Param[0].Add('method below');
+    end);
+  Param[0].Add('past it');
 end;
 procedure TJob.Loop(Param: array of TWriter; List: TList<TNames>);
   procedure Inner;
@@ -158,6 +212,13 @@ describe('the declaration that types a Pascal receiver', () => {
     ['nested', 'TWriter'],
     ['after a crooked body', 'TNames'],
     ['program', 'TWriter'],
+    ['callback parameter', 'TWriter'],
+    ['local types', 'TWriter'],
+    ['split names', 'TWriter'],
+    ['type below', 'TWriter'],
+    ['own class', 'TWriter'],
+    ['method below', 'TWriter'],
+    ['past it', 'TNames'],
   ])('%s: %s', (marker, owner) => {
     const file = marker === 'program' ? 'Main.dpr' : 'Jobs.pas';
     const line = FILES[file]!.split('\n').findIndex((l) => l.includes(`.Add('${marker}')`)) + 1;

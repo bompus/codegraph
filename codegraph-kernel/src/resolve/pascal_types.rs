@@ -236,28 +236,27 @@ impl KernelResolver {
         let text = text.trim().trim_start_matches('^').trim_start();
         // (A generic instance, `TList<TFoo>`, is no class the project declares by that name.)
         let name = re!(r"^&?([A-Za-z_][\w.]*)(\s*<)?").captures(text).filter(|m| m.get(2).is_none()).map(|m| m[1].to_string());
-        if !indexed {
-            return name.map_or(Ok(None), |name| self.pascal_class_written(&name, from_file));
-        }
-        let element = re!(r"(?i)^(?:packed\s+)?array\s*(?:\[[^\]]*\]\s*)?of\s+&?([A-Za-z_][\w.]*)")
+        let element = if !indexed { None } else { re!(r"(?i)^(?:packed\s+)?array\s*(?:\[[^\]]*\]\s*)?of\s+&?([A-Za-z_][\w.]*)")
             .captures(text)
-            .or_else(|| re!(r"^[A-Za-z_][\w.]*\s*<\s*(?:[^<>]*,\s*)?&?([A-Za-z_][\w.]*)\s*>").captures(text));
+            .or_else(|| re!(r"^[A-Za-z_][\w.]*\s*<\s*(?:[^<>]*,\s*)?&?([A-Za-z_][\w.]*)\s*>").captures(text)) };
         if let Some(element) = element {
             return self.pascal_class_written(&element[1], from_file);
         }
         let Some(name) = name.filter(|_| depth <= 3) else { return Ok(None) };
-        let aliases = self.pascal_types_written(&name, &["type_alias"], from_file)?;
-        for alias in &aliases {
+        // The first declaration in scope decides, a class or an alias.
+        let types = self.pascal_types_written(&name, &["class", "struct", "interface", "type_alias"], from_file)?;
+        if types.iter().any(|ty| ty.kind != "type_alias") {
+            let class = pascal_declaration_of(types.into_iter().filter(|ty| ty.kind != "type_alias").collect());
+            return self.pascal_element_or(class, indexed);
+        }
+        for alias in &types {
             let aliased = self.pascal_aliased_type_text(alias)?;
-            if let Some(ty) = self.pascal_type_of_text(&aliased, &alias.file_path, true, depth + 1)? {
+            let aliased = re!(r"(?i)^class\s+of\s+").replace(&aliased, "");
+            if let Some(ty) = self.pascal_type_of_text(&aliased, &alias.file_path, indexed, depth + 1)? {
                 return Ok(Some(ty));
             }
         }
-        if !aliases.is_empty() {
-            return Ok(None);
-        }
-        let class = self.pascal_class_written(&name, from_file)?;
-        self.pascal_element_or(class, true)
+        Ok(None)
     }
 
     /// The class a written name means in `from_file`.
