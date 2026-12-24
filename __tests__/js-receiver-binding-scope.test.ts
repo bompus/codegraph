@@ -228,6 +228,20 @@ describe('a receiver is read by its binding in scope at the call', () => {
     expect(methodCalls(graph, 'src/scopes.ts')).toEqual(['argument -> Bad::paint', 'commented -> Other::paint', 'hoisted -> Other::paint', 'inner -> Other::paint', 'open -> Other::paint']);
   }, 120_000);
 
+  it('reads what each factory on one line returns from its own text', async () => {
+    const graph = await index({
+      'package.json': JSON.stringify({ name: 'app', dependencies: {} }),
+      'src/f.js':
+        'class X { paint() { return 1; } }\nclass Y { paint() { return 2; } }\nconst x = new X();\nconst y = new Y();\n' +
+        'export function getX() { return x; } export function getY() { return y; }\n' +
+        'export function longX() {\n  return x; } export function longY() { return y;\n}\n',
+      'src/a.js':
+        "import { getX, getY, longX, longY } from './f';\nfunction a() { const ob = getX(); ob.paint(); }\nfunction b() { const ob = getY(); ob.paint(); }\n" +
+        'function c() { const ob = longX(); ob.paint(); }\nfunction d() { const ob = longY(); ob.paint(); }\n',
+    });
+    expect(methodCalls(graph, 'src/a.js')).toEqual(['a -> X::paint', 'b -> Y::paint', 'c -> X::paint', 'd -> Y::paint']);
+  }, 120_000);
+
   it("keeps a later declarator's var in scope through its function for a bare call (#3293, #3352)", async () => {
     const graph = await index({
       'globals.d.ts':

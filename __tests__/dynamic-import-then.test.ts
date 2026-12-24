@@ -157,6 +157,16 @@ describe('a name taken from a dynamic import in then()', () => {
     expect(linksFrom(graph, 'missing.ts')).toEqual([]);
   }, 120_000);
 
+  it('takes no name inside a nested pattern, nor the rest, for an export of the module', async () => {
+    const graph = await index({
+      'lib/a.ts': 'export function encode() { return 1; }\nexport function rest() { return 2; }\nexport function known() { return 3; }\nexport const inner = {};\n',
+      'await.ts': "export async function run() {\n  const { inner: { encode }, known, ...rest } = await import('./lib/a');\n  known();\n  return encode(rest());\n}\n",
+      'top.mjs': "const { inner: { encode }, known, ...rest } = await import('./lib/a');\nexport function run() { known(); return encode(rest()); }\n",
+      'require.js': "function run() {\n  const { inner: { encode }, known, ...rest } = require('./lib/a');\n  known();\n  return encode(rest());\n}\nmodule.exports = run;\n",
+    });
+    for (const file of ['await.ts', 'top.mjs', 'require.js']) expect(linksFrom(graph, file), file).toEqual(['run -calls-> lib/a.ts:known']);
+  }, 120_000);
+
   it('is nothing without the export, whatever else has the name', async () => {
     const graph = await index({
       'lib/a.ts': 'export function known() { return 1; }\n',
