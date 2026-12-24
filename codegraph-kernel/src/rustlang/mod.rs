@@ -257,11 +257,9 @@ impl<'t> Walker<'t> {
     /// rustExtractor.getVisibility: direct `visibility_modifier` child whose
     /// text contains `pub` → public, else private; none → private.
     fn visibility_of(&self, node: Node) -> u8 {
-        for i in 0..node.child_count() {
-            if let Some(c) = node.child(i) {
-                if c.kind() == "visibility_modifier" {
-                    return if self.text(c).contains("pub") { 1 } else { 2 };
-                }
+        for c in crate::walker::kids(node) {
+            if c.kind() == "visibility_modifier" {
+                return if self.text(c).contains("pub") { 1 } else { 2 };
             }
         }
         2 // private — Rust defaults to private
@@ -538,8 +536,7 @@ impl<'t> Walker<'t> {
         self.extract_inheritance(node, row);
 
         self.stack.push(Scope { row, kind: "enum", name });
-        for i in 0..body.named_child_count() {
-            let Some(c) = body.named_child(i) else { continue };
+        for c in crate::walker::named_kids(body) {
             if c.kind() == "enum_variant" {
                 if let Some(name_node) = c.child_by_field_name("name") {
                     let vname = self.text(name_node).to_string();
@@ -581,8 +578,7 @@ impl<'t> Walker<'t> {
         let owner = self.impl_item_owner(node);
         let value = node.child_by_field_name("value");
         let mut declared: Option<(u32, String)> = None;
-        for i in 0..node.named_child_count() {
-            let Some(child) = node.named_child(i) else { continue };
+        for child in crate::walker::named_kids(node) {
             // `const MAX: u32 = OTHER` reads OTHER; it declares nothing.
             if child.kind() != "identifier" || value.is_some_and(|v| v.id() == child.id()) {
                 continue;
@@ -829,8 +825,7 @@ impl<'t> Walker<'t> {
                 }
             };
         }
-        for i in 0..token_tree.child_count() {
-            let Some(t) = token_tree.child(i) else { continue };
+        for t in crate::walker::kids(token_tree) {
             if t.kind() == "identifier" {
                 if parts.is_empty() {
                     line = t.start_position().row as u32 + 1;
@@ -853,12 +848,10 @@ impl<'t> Walker<'t> {
     fn extract_inheritance(&mut self, node: Node<'t>, class_row: u32) {
         stack_guard!();
         let extends_kind = crate::buffers::EDGE_EXTENDS;
-        for i in 0..node.named_child_count() {
-            let Some(child) = node.named_child(i) else { continue };
+        for child in crate::walker::named_kids(node) {
             match child.kind() {
                 "trait_bounds" => {
-                    for j in 0..child.named_child_count() {
-                        let Some(bound) = child.named_child(j) else { continue };
+                    for bound in crate::walker::named_kids(child) {
                         let type_node: Option<Node> = match bound.kind() {
                             "type_identifier" => Some(bound),
                             "generic_type" => named_kids(bound)

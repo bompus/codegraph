@@ -44,8 +44,7 @@ impl<'t> Walker<'t> {
 
         self.stack.push(Scope { row: alias_row, kind: "type_alias", name: alias_name.to_string() });
         for obj_type in object_types {
-            for i in 0..obj_type.named_child_count() {
-                let Some(child) = obj_type.named_child(i) else { continue };
+            for child in crate::walker::named_kids(obj_type) {
                 if !matches!(child.kind(), "property_signature" | "method_signature") {
                     continue;
                 }
@@ -95,14 +94,12 @@ impl<'t> Walker<'t> {
 
         self.stack.push(Scope { row: alias_row, kind: "type_alias", name: alias_name.to_string() });
         for tuple in tuples {
-            for i in 0..tuple.named_child_count() {
-                let Some(entry) = tuple.named_child(i) else { continue };
+            for entry in crate::walker::named_kids(tuple) {
                 if entry.kind() != "generic_type" {
                     continue;
                 }
                 let Some(type_args) = entry.child_by_field_name("type_arguments") else { continue };
-                for j in 0..type_args.named_child_count() {
-                    let Some(arg) = type_args.named_child(j) else { continue };
+                for arg in crate::walker::named_kids(type_args) {
                     if arg.kind() != "literal_type" {
                         continue;
                     }

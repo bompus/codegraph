@@ -76,8 +76,7 @@ impl<'t> Walker<'t> {
         let Some(row) = self.create_node("enum", &name, node, extra) else { return };
         self.extract_inheritance(node, row);
         self.stack.push(Scope { row, kind: "enum", name });
-        for i in 0..body.named_child_count() {
-            let Some(child) = body.named_child(i) else { continue };
+        for child in crate::walker::named_kids(body) {
             if child.kind() == "enumerator" {
                 self.extract_enum_members(child);
             } else {
@@ -110,8 +109,7 @@ impl<'t> Walker<'t> {
         // WITH a body decides the node kind (anon inner specifier takes the
         // typedef's name).
         let mut resolved: Option<&'static str> = None;
-        for i in 0..node.named_child_count() {
-            let Some(child) = node.named_child(i) else { continue };
+        for child in crate::walker::named_kids(node) {
             if child.kind() == "enum_specifier" && child.child_by_field_name("body").is_some() {
                 resolved = Some("enum");
                 break;
@@ -168,8 +166,7 @@ impl<'t> Walker<'t> {
             if let Some(inner) = self.find_child_by_kind(node, "enum_specifier") {
                 self.extract_inheritance(inner, row);
                 if let Some(body) = inner.child_by_field_name("body") {
-                    for i in 0..body.named_child_count() {
-                        let Some(child) = body.named_child(i) else { continue };
+                    for child in crate::walker::named_kids(body) {
                         if child.kind() == "enumerator" {
                             self.extract_enum_members(child);
                         } else {

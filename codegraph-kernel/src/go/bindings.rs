@@ -21,13 +21,11 @@ impl<'t> Walker<'t> {
         let scope = (self.line_of(node), node.end_position().row as u32 + 1);
         for field in ["receiver", "parameters", "result"] {
             let Some(list) = node.child_by_field_name(field) else { continue };
-            for i in 0..list.named_child_count() {
-                let Some(p) = list.named_child(i) else { continue };
+            for p in crate::walker::named_kids(list) {
                 if !matches!(p.kind(), "parameter_declaration" | "variadic_parameter_declaration") {
                     continue;
                 }
-                for j in 0..p.named_child_count() {
-                    let Some(c) = p.named_child(j) else { continue };
+                for c in crate::walker::named_kids(p) {
                     if c.kind() == "identifier" {
                         let name = self.text(c).to_string();
                         let line = self.line_of(c);

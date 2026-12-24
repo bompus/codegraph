@@ -82,8 +82,7 @@ fn blank_kotlin_fun_interface(source: &str) -> std::borrow::Cow<'_, str> {
 fn property_initializers<'t>(node: Node<'t>) -> Vec<Node<'t>> {
     let mut out: Vec<Node<'t>> = Vec::new();
     let mut after_eq = false;
-    for i in 0..node.child_count() {
-        let Some(c) = node.child(i) else { continue };
+    for c in crate::walker::kids(node) {
         if !c.is_named() {
             if c.kind() == "=" {
                 after_eq = true;
@@ -218,8 +217,7 @@ pub fn extract(file_path: &str, source: &str) -> Result<EmitOut, String> {
     // the whole walk.
     let root = tree.root_node();
     let mut pkg_pushed = false;
-    for i in 0..root.named_child_count() {
-        let Some(child) = root.named_child(i) else { continue };
+    for child in crate::walker::named_kids(root) {
         if child.kind() != "package_header" {
             continue;
         }
@@ -288,8 +286,7 @@ impl<'t> Walker<'t> {
     /// (fun-interface parent body — unreachable post-defer, kept for
     /// contract), else first function_body | class_body | enum_class_body.
     fn resolve_body(&self, node: Node<'t>) -> Option<Node<'t>> {
-        for i in 0..node.named_child_count() {
-            let Some(child) = node.named_child(i) else { continue };
+        for child in crate::walker::named_kids(node) {
             if child.kind() == "ERROR" {
                 if let Some(first) = child.child(0) {
                     if first.kind() == "{" {
@@ -430,8 +427,7 @@ impl<'t> Walker<'t> {
     /// internal in that order; default PUBLIC. Text-includes semantics —
     /// annotation text inside modifiers can flip it (bug-for-bug).
     fn visibility_of(&self, node: Node) -> u8 {
-        for i in 0..node.child_count() {
-            let Some(child) = node.child(i) else { continue };
+        for child in crate::walker::kids(node) {
             if child.kind() == "modifiers" {
                 let text = self.text(child);
                 if text.contains("public") {
@@ -466,8 +462,7 @@ impl<'t> Walker<'t> {
     fn signature_of(&self, node: Node) -> Option<String> {
         let mut params: Option<Node> = None;
         let mut return_type: Option<Node> = None;
-        for i in 0..node.named_child_count() {
-            let Some(child) = node.named_child(i) else { continue };
+        for child in crate::walker::named_kids(node) {
             if child.kind() == "function_value_parameters" {
                 params = Some(child);
                 continue;
@@ -497,8 +492,7 @@ impl<'t> Walker<'t> {
     /// None; Unit/Nothing → None; `: T` generic params leak (preserve).
     fn return_type_of(&self, node: Node) -> Option<String> {
         let mut seen_params = false;
-        for i in 0..node.named_child_count() {
-            let Some(child) = node.named_child(i) else { continue };
+        for child in crate::walker::named_kids(node) {
             if child.kind() == "function_value_parameters" {
                 seen_params = true;
                 continue;
@@ -573,16 +567,14 @@ impl<'t> Walker<'t> {
         } else if kind == "class_declaration" {
             // classifyClassNode: `interface`/`enum` keyword children.
             let mut classified = "class";
-            for i in 0..node.child_count() {
-                if let Some(c) = node.child(i) {
-                    if c.kind() == "interface" {
-                        classified = "interface";
-                        break;
-                    }
-                    if c.kind() == "enum" {
-                        classified = "enum";
-                        break;
-                    }
+            for c in crate::walker::kids(node) {
+                if c.kind() == "interface" {
+                    classified = "interface";
+                    break;
+                }
+                if c.kind() == "enum" {
+                    classified = "enum";
+                    break;
                 }
             }
             match classified {
@@ -665,16 +657,14 @@ impl<'t> Walker<'t> {
         }
         if kind == "class_declaration" {
             let mut classified = "class";
-            for i in 0..node.child_count() {
-                if let Some(c) = node.child(i) {
-                    if c.kind() == "interface" {
-                        classified = "interface";
-                        break;
-                    }
-                    if c.kind() == "enum" {
-                        classified = "enum";
-                        break;
-                    }
+            for c in crate::walker::kids(node) {
+                if c.kind() == "interface" {
+                    classified = "interface";
+                    break;
+                }
+                if c.kind() == "enum" {
+                    classified = "enum";
+                    break;
                 }
             }
             match classified {
@@ -820,8 +810,7 @@ impl<'t> Walker<'t> {
         self.extract_inheritance(node, row);
         self.stack.push(Scope { row, kind: "enum", name });
         self.visit_header_code(node);
-        for i in 0..body.named_child_count() {
-            let Some(child) = body.named_child(i) else { continue };
+        for child in crate::walker::named_kids(body) {
             if child.kind() == "enum_entry" {
                 let member = self.extract_enum_members(child);
                 self.visit_enum_entry_body(child, member);

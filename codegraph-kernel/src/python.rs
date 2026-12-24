@@ -444,11 +444,9 @@ impl<'t> Walker<'t> {
         // A parameterized base, `class Leaf(Base[str])`, is a `subscript`
         // whose value names the class.
         let extends_kind = crate::buffers::EDGE_EXTENDS;
-        for i in 0..node.named_child_count() {
-            let Some(child) = node.named_child(i) else { continue };
+        for child in crate::walker::named_kids(node) {
             if child.kind() == "argument_list" {
-                for j in 0..child.named_child_count() {
-                    let Some(base) = child.named_child(j) else { continue };
+                for base in crate::walker::named_kids(child) {
                     let arg = if base.kind() == "subscript" {
                         let Some(value) = base.child_by_field_name("value") else { continue };
                         value
@@ -537,8 +535,7 @@ impl<'t> Walker<'t> {
             self.push_ref_at(parent, &module_name, imports_kind, node);
 
             // emitPyFromImportRefs: one `imports` ref per imported name.
-            for i in 0..node.named_child_count() {
-                let Some(child) = node.named_child(i) else { continue };
+            for child in crate::walker::named_kids(node) {
                 if child.start_byte() == module_node.start_byte()
                     && child.end_byte() == module_node.end_byte()
                 {
@@ -575,8 +572,7 @@ impl<'t> Walker<'t> {
         // import_statement: `import a.b, x as y` — one import node + module ref
         // per dotted name (the python multi-import branch).
         let parent = self.top_row();
-        for i in 0..node.named_child_count() {
-            let Some(child) = node.named_child(i) else { continue };
+        for child in crate::walker::named_kids(node) {
             if child.kind() == "dotted_name" {
                 let name = self.text(child).to_string();
                 self.create_node(
@@ -639,8 +635,7 @@ impl<'t> Walker<'t> {
     fn emit_param_bindings(&mut self, node: Node<'t>) {
         let Some(params) = node.child_by_field_name("parameters") else { return };
         let scope = (self.line_of(node), node.end_position().row as u32 + 1);
-        for i in 0..params.named_child_count() {
-            let Some(p) = params.named_child(i) else { continue };
+        for p in crate::walker::named_kids(params) {
             let name_node = match p.kind() {
                 "identifier" => Some(p),
                 "default_parameter" | "typed_default_parameter" => p.child_by_field_name("name"),
@@ -707,8 +702,7 @@ impl<'t> Walker<'t> {
         if node.kind() == "import_from_statement" {
             let Some(module_node) = node.child_by_field_name("module_name") else { return };
             let module_name = self.text(module_node).to_string();
-            for i in 0..node.named_child_count() {
-                let Some(child) = node.named_child(i) else { continue };
+            for child in crate::walker::named_kids(node) {
                 if child.start_byte() == module_node.start_byte() && child.end_byte() == module_node.end_byte() {
                     continue;
                 }
@@ -728,8 +722,7 @@ impl<'t> Walker<'t> {
             }
             return;
         }
-        for i in 0..node.named_child_count() {
-            let Some(child) = node.named_child(i) else { continue };
+        for child in crate::walker::named_kids(node) {
             let (dotted, alias) = match child.kind() {
                 "dotted_name" => (Some(child), None),
                 "aliased_import" => (
@@ -895,8 +888,7 @@ impl<'t> Walker<'t> {
             return;
         }
         let mut target: Option<Node> = None;
-        for i in 0..n.named_child_count() {
-            let Some(child) = n.named_child(i) else { continue };
+        for child in crate::walker::named_kids(n) {
             if child.kind() == "call_expression" {
                 target = child.child_by_field_name("function").or_else(|| child.named_child(0));
                 if target.is_some() {

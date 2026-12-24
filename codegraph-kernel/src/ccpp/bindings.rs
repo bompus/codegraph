@@ -24,8 +24,7 @@ impl<'t> Walker<'t> {
             return out;
         }
         let Some(params) = decl.child_by_field_name("parameters") else { return out };
-        for i in 0..params.named_child_count() {
-            let Some(p) = params.named_child(i) else { continue };
+        for p in crate::walker::named_kids(params) {
             if !matches!(p.kind(), "parameter_declaration" | "optional_parameter_declaration" | "variadic_parameter_declaration") {
                 continue;
             }
@@ -41,8 +40,7 @@ impl<'t> Walker<'t> {
     /// Names a `declaration` binds: every declarator's identifier.
     pub(super) fn local_names(&self, node: Node<'t>) -> Vec<Node<'t>> {
         let mut out = Vec::new();
-        for i in 0..node.named_child_count() {
-            let Some(c) = node.named_child(i) else { continue };
+        for c in crate::walker::named_kids(node) {
             if matches!(c.kind(), "identifier" | "init_declarator" | "pointer_declarator" | "array_declarator" | "reference_declarator") {
                 if let Some(id) = declarator_identifier(c) {
                     out.push(id);

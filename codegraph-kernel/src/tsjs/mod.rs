@@ -884,11 +884,9 @@ impl<'t> Walker<'t> {
     }
 
     fn has_keyword_child(&self, node: Node, kw: &str) -> bool {
-        for i in 0..node.child_count() {
-            if let Some(c) = node.child(i) {
-                if c.kind() == kw {
-                    return true;
-                }
+        for c in crate::walker::kids(node) {
+            if c.kind() == kw {
+                return true;
             }
         }
         false
@@ -923,8 +921,7 @@ fn classify_ts_class_member(node: Node) -> Member {
     if !matches!(node.kind(), "public_field_definition" | "field_definition") {
         return Member::Method;
     }
-    for i in 0..node.named_child_count() {
-        let Some(child) = node.named_child(i) else { continue };
+    for child in crate::walker::named_kids(node) {
         if matches!(child.kind(), "arrow_function" | "function_expression") {
             return Member::Method;
         }
@@ -1033,11 +1030,9 @@ fn is_ambient_function_signature(node: Node, file_path: &str) -> bool {
 /// hasExportDeclaration: a statement that exports by name or by assignment
 /// (`export {…}`, `export =`, `export default x`), not by declaring.
 fn has_export_declaration(block: Node) -> bool {
-    for i in 0..block.named_child_count() {
-        if let Some(statement) = block.named_child(i) {
-            if statement.kind() == "export_statement" && statement.child_by_field_name("declaration").is_none() {
-                return true;
-            }
+    for statement in crate::walker::named_kids(block) {
+        if statement.kind() == "export_statement" && statement.child_by_field_name("declaration").is_none() {
+            return true;
         }
     }
     false

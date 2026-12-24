@@ -273,8 +273,7 @@ impl<'t> Walker<'t> {
                         let implements = crate::buffers::EDGE_IMPLEMENTS;
                         let line = self.line_of(node);
                         let col = self.col_of(node);
-                        for i in 0..args.named_child_count() {
-                            let Some(arg) = args.named_child(i) else { continue };
+                        for arg in crate::walker::named_kids(args) {
                             // `Mod` is constant, `Foo::Bar` is scope_resolution;
                             // `extend self` / dynamic args are skipped. Unlike
                             // every other extraction ref, the hook sets
@@ -524,8 +523,7 @@ impl<'t> Walker<'t> {
         // text (scope_resolution / even `Struct.new(:a)` expressions verbatim),
         // positioned at the type child.
         let extends_kind = crate::buffers::EDGE_EXTENDS;
-        for i in 0..node.named_child_count() {
-            let Some(child) = node.named_child(i) else { continue };
+        for child in crate::walker::named_kids(node) {
             if child.kind() == "superclass" {
                 if let Some(target) = child.named_child(0) {
                     let tname = self.text(target).to_string();

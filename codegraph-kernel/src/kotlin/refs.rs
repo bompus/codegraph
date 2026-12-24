@@ -75,8 +75,7 @@ impl<'t> Walker<'t> {
             "callable_reference" => {
                 let mut receiver: Option<Node> = None;
                 let mut member: Option<Node> = None;
-                for i in 0..v.named_child_count() {
-                    let Some(child) = v.named_child(i) else { continue };
+                for child in crate::walker::named_kids(v) {
                     if child.kind() == "type_identifier" {
                         receiver = Some(child);
                     }
@@ -102,8 +101,7 @@ impl<'t> Walker<'t> {
                 if !self.text(v).starts_with("this::") {
                     return;
                 }
-                for i in 0..v.named_child_count() {
-                    let Some(child) = v.named_child(i) else { continue };
+                for child in crate::walker::named_kids(v) {
                     if child.kind() == "navigation_suffix" && self.text(child).starts_with("::") {
                         if child.named_child_count() > 0 {
                             if let Some(id) = child.named_child(child.named_child_count() - 1) {
@@ -181,8 +179,7 @@ impl<'t> Walker<'t> {
                             *decl_counts.entry(nm).or_insert(0) += 1;
                         }
                     } else {
-                        for i in 0..left.named_child_count() {
-                            let Some(c) = left.named_child(i) else { continue };
+                        for c in crate::walker::named_kids(left) {
                             if matches!(c.kind(), "identifier" | "simple_identifier") {
                                 let nm = self.text(c);
                                 if targets.contains_key(nm) {

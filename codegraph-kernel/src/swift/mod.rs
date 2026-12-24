@@ -142,8 +142,7 @@ fn first_simple_identifier<'t>(node: Option<Node<'t>>) -> Option<Node<'t>> {
 fn last_simple_identifier<'t>(node: Node<'t>) -> Option<Node<'t>> {
     stack_guard!();
     let mut found: Option<Node<'t>> = None;
-    for i in 0..node.named_child_count() {
-        let Some(child) = node.named_child(i) else { continue };
+    for child in crate::walker::named_kids(node) {
         if child.kind() == "simple_identifier" {
             found = Some(child);
         }
@@ -273,8 +272,7 @@ impl<'t> Walker<'t> {
     /// default INTERNAL. `open` → internal, `fileprivate` → private (via the
     /// 'private' substring), `public private(set)` → public (first match).
     fn visibility_of(&self, node: Node) -> u8 {
-        for i in 0..node.child_count() {
-            let Some(child) = node.child(i) else { continue };
+        for child in crate::walker::kids(node) {
             if child.kind() == "modifiers" {
                 let text = self.text(child);
                 if text.contains("public") {
@@ -318,8 +316,7 @@ impl<'t> Walker<'t> {
     /// generics stripped non-nesting; Void → None.
     fn return_type_of(&self, node: Node) -> Option<String> {
         let mut seen_name = false;
-        for i in 0..node.named_child_count() {
-            let Some(child) = node.named_child(i) else { continue };
+        for child in crate::walker::named_kids(node) {
             if child.kind() == "simple_identifier" && !seen_name {
                 seen_name = true;
                 continue;
@@ -643,8 +640,7 @@ impl<'t> Walker<'t> {
         // String — extends refs have NO builtin filter). NO decorates.
         self.extract_inheritance(node, row);
         self.stack.push(Scope { row, kind: "enum", name });
-        for i in 0..body.named_child_count() {
-            let Some(child) = body.named_child(i) else { continue };
+        for child in crate::walker::named_kids(body) {
             if child.kind() == "enum_entry" {
                 self.extract_enum_members(child);
             } else {

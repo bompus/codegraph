@@ -512,11 +512,9 @@ impl<'t> Walker<'t> {
     fn is_async_of(&self, node: Node<'t>) -> bool {
         if let Some(next) = node.next_named_sibling() {
             if next.kind() == "function_body" {
-                for i in 0..next.child_count() {
-                    if let Some(c) = next.child(i) {
-                        if c.kind() == "async" {
-                            return true;
-                        }
+                for c in crate::walker::kids(next) {
+                    if c.kind() == "async" {
+                        return true;
                     }
                 }
             }
@@ -527,11 +525,9 @@ impl<'t> Walker<'t> {
     /// isStatic (dart.ts:234-243).
     fn is_static_of(&self, node: Node<'t>) -> bool {
         if node.kind() == "method_signature" {
-            for i in 0..node.child_count() {
-                if let Some(c) = node.child(i) {
-                    if c.kind() == "static" {
-                        return true;
-                    }
+            for c in crate::walker::kids(node) {
+                if c.kind() == "static" {
+                    return true;
                 }
             }
         }

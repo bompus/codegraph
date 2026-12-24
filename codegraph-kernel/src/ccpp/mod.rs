@@ -712,11 +712,9 @@ impl<'t> Walker<'t> {
             match defined_type {
                 Some(t) => {
                     self.maybe_capture_fn_refs(node);
-                    for i in 0..node.named_child_count() {
-                        if let Some(c) = node.named_child(i) {
-                            if c.id() != t.id() {
-                                self.scan_fn_ref_subtree(c, 1);
-                            }
+                    for c in crate::walker::named_kids(node) {
+                        if c.id() != t.id() {
+                            self.scan_fn_ref_subtree(c, 1);
                         }
                     }
                 }
@@ -940,8 +938,7 @@ impl<'t> Walker<'t> {
         // C++ local fn-pointer bindings: declarations and branch reassignments.
         if self.variant == Variant::Cpp {
             if kind == "declaration" {
-                for i in 0..node.named_child_count() {
-                    let Some(child) = node.named_child(i) else { continue };
+                for child in crate::walker::named_kids(node) {
                     if child.kind() != "init_declarator" {
                         continue;
                     }

@@ -179,8 +179,7 @@ macro_rules! decorators_impl {
     () => {
         /// extractDecoratorsFor — Java annotations live inside `modifiers`.
         fn extract_decorators_for(&mut self, decl: Node<'t>, decorated_row: u32) {
-            for i in 0..decl.named_child_count() {
-                let Some(child) = decl.named_child(i) else { continue };
+            for child in crate::walker::named_kids(decl) {
                 self.consider_decorator(child, decorated_row);
                 if child.kind() == "modifiers" {
                     for m in $crate::walker::named_kids(child) {
@@ -221,8 +220,7 @@ macro_rules! decorators_impl {
                 return;
             }
             let mut target: Option<Node> = None;
-            for i in 0..n.named_child_count() {
-                let Some(child) = n.named_child(i) else { continue };
+            for child in crate::walker::named_kids(n) {
                 if child.kind() == "call_expression" {
                     target = child.child_by_field_name("function").or_else(|| child.named_child(0));
                     if target.is_some() {

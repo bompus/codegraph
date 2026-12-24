@@ -8,18 +8,15 @@ impl<'t> Walker<'t> {
     /// TYPE (never text), in order. Runs inside create_node for every node.
     pub(super) fn extract_modifiers(&self, node: Node) -> Option<Vec<String>> {
         let mut mods: Vec<String> = Vec::new();
-        for i in 0..node.child_count() {
-            let Some(child) = node.child(i) else { continue };
+        for child in crate::walker::kids(node) {
             if child.kind() != "modifiers" {
                 continue;
             }
-            for j in 0..child.child_count() {
-                let Some(pm) = child.child(j) else { continue };
+            for pm in crate::walker::kids(child) {
                 if pm.kind() != "platform_modifier" {
                     continue;
                 }
-                for k in 0..pm.child_count() {
-                    let Some(kw) = pm.child(k) else { continue };
+                for kw in crate::walker::kids(pm) {
                     if matches!(kw.kind(), "expect" | "actual") {
                         mods.push(kw.kind().to_string());
                     }
@@ -90,8 +87,7 @@ impl<'t> Walker<'t> {
         };
         let mut has_fun = false;
         let mut has_interface = false;
-        for i in 0..node.child_count() {
-            let Some(child) = node.child(i) else { continue };
+        for child in crate::walker::kids(node) {
             if child.kind() == "fun" && !child.is_named() {
                 has_fun = true;
             }
@@ -99,11 +95,9 @@ impl<'t> Walker<'t> {
                 has_interface = true;
             }
             if child.kind() == "ERROR" {
-                for j in 0..child.child_count() {
-                    if let Some(gc) = child.child(j) {
-                        if gc.kind() == "user_type" && user_type_is_interface(gc) {
-                            has_interface = true;
-                        }
+                for gc in crate::walker::kids(child) {
+                    if gc.kind() == "user_type" && user_type_is_interface(gc) {
+                        has_interface = true;
                     }
                 }
             }
@@ -152,23 +146,19 @@ impl<'t> Walker<'t> {
                         if child.kind() != "ERROR" {
                             continue;
                         }
-                        for j in 0..child.child_count() {
-                            if let Some(gc) = child.child(j) {
-                                if gc.kind() == "simple_identifier" {
-                                    name = Some(self.text(gc).to_string());
-                                    break 'outer;
-                                }
+                        for gc in crate::walker::kids(child) {
+                            if gc.kind() == "simple_identifier" {
+                                name = Some(self.text(gc).to_string());
+                                break 'outer;
                             }
                         }
                     }
                 }
                 if name.is_none() {
-                    for i in 0..node.child_count() {
-                        if let Some(child) = node.child(i) {
-                            if child.kind() == "simple_identifier" {
-                                name = Some(self.text(child).to_string());
-                                break;
-                            }
+                    for child in crate::walker::kids(node) {
+                        if child.kind() == "simple_identifier" {
+                            name = Some(self.text(child).to_string());
+                            break;
                         }
                     }
                 }
@@ -185,8 +175,7 @@ impl<'t> Walker<'t> {
                             // The body is the sibling: the interface spans it.
                             let end_line = next.end_position().row as u32 + 1;
                             self.tables.set_node_end(row, end_line, self.end_col_of(next));
-                            for i in 0..next.named_child_count() {
-                                let Some(child) = next.named_child(i) else { continue };
+                            for child in crate::walker::named_kids(next) {
                                 if child.kind() != "statements" {
                                     continue;
                                 }

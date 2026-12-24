@@ -161,13 +161,11 @@ impl<'t> Walker<'t> {
     /// `(repo)` argument-list / `BaseDto(Name)` / `: byte` shapes preserved).
     pub(super) fn extract_inheritance(&mut self, node: Node<'t>, class_row: u32) {
         let extends_kind = crate::buffers::EDGE_EXTENDS;
-        for i in 0..node.named_child_count() {
-            let Some(child) = node.named_child(i) else { continue };
+        for child in crate::walker::named_kids(node) {
             if child.kind() != "base_list" {
                 continue;
             }
-            for j in 0..child.named_child_count() {
-                let Some(base) = child.named_child(j) else { continue };
+            for base in crate::walker::named_kids(child) {
                 let name = if base.kind() == "generic_name" {
                     // `ClientBase<T>` → head identifier; position = generic_name.
                     let ident = named_kids(base)
