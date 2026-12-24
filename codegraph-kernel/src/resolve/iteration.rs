@@ -37,7 +37,15 @@ pub(super) fn descendant_for_position<'t>(root: TsNode<'t>, text: &str, at: (usi
     let mut node = root;
     'down: loop {
         let mut cursor = node.walk();
-        for c in node.children(&mut cursor) {
+        // From the first child that reaches the row: a file can have as many
+        // functions as it has references to look up.
+        let above = at.0.checked_sub(1).map_or(tree_sitter::Point::new(0, 0), |row| tree_sitter::Point::new(row, u32::MAX as usize));
+        let mut more = cursor.goto_first_child_for_point(above).is_some();
+        while more {
+            let c = cursor.node();
+            if c.start_position().row > at.0 {
+                break;
+            }
             let start = point16(text, c.start_byte(), c.start_position());
             let end = point16(text, c.end_byte(), c.end_position());
             if before(start, at) && !before(end, at) {
@@ -45,6 +53,7 @@ pub(super) fn descendant_for_position<'t>(root: TsNode<'t>, text: &str, at: (usi
                 node = c;
                 continue 'down;
             }
+            more = cursor.goto_next_sibling();
         }
         return node;
     }

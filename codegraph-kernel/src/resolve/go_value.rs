@@ -539,7 +539,7 @@ impl KernelResolver {
         let found = match self.go_local_decl_memo.get(&key) {
             Some(hit) => hit.clone(),
             None => {
-                let hit = super::go_asserted::local_decl_at(file_text, name, anchor)
+                let hit = super::go_asserted::local_decl_at(file_text, name, anchor, self.go_blocks.entry(file.clone()).or_default())
                     .map(|(t, decl)| (t.start_byte(), t.end_byte(), decl));
                 self.go_local_decl_memo.insert(key, hit.clone());
                 hit
@@ -792,7 +792,7 @@ impl KernelResolver {
                     return Ok(function.named_child(0).map(|t| (file_text[t.byte_range()].trim().to_string(), file)));
                 }
                 if function.kind() == "identifier" {
-                    if let Some((target, decl)) = super::go_asserted::local_decl_at(file_text, &file_text[function.byte_range()], function) {
+                    if let Some((target, decl)) = super::go_asserted::local_decl_at(file_text, &file_text[function.byte_range()], function, self.go_blocks.entry(file.clone()).or_default()) {
                         return Ok(go_func_value_result(target, decl.declared_type, result_idx, file_text).map(|t| (t, file)));
                     }
                     let callee = &file_text[function.byte_range()];
