@@ -209,4 +209,66 @@ end.
     graph.close();
     fs.rmSync(dir, { recursive: true, force: true });
   });
+
+  /** The routines `caller` in a one-unit project calls, as `Class::Name(signature)`. */
+  async function callsIn(source: string, caller: string): Promise<string[]> {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-pascal-receiver-one-'));
+    fs.writeFileSync(path.join(dir, 'Unit1.pas'), source);
+    const graph = await CodeGraph.init(dir, { index: true });
+    try {
+      const from = graph.getNodesInFile('Unit1.pas').find((n) => n.qualifiedName === caller)!;
+      return graph.getOutgoingEdges(from.id).filter((e) => e.kind === 'calls').map((e) => graph.getNode(e.target)!).map((n) => `${n.qualifiedName}${n.signature ?? ''}`).sort();
+    } finally {
+      graph.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  it('nor the nearest of several others from the end of a long routine', async () => {
+    const routine = (cls: string, body = '') => `procedure ${cls}.Final;\nbegin\n${body}end;\n`;
+    const declared = ['TMd5', 'TSha', 'THasher'].map((c) => `  ${c} = class\n    procedure Final;\n  end;\n`).join('');
+    const source = `unit Unit1;\ninterface\ntype\n${declared}implementation\n${routine('TMd5')}${routine('THasher', '  Inc(Count);\n'.repeat(300) + '  Parts[0].Final();\n')}${routine('TSha')}end.\n`;
+    expect(await callsIn(source, 'THasher::Final')).toEqual([]);
+  });
+
+  it("counts the called name's arguments past its name in the receiver", async () => {
+    const source = `unit Unit1;
+interface
+type
+  TWorker = class
+    procedure Process; overload;
+    procedure Process(A: Integer); overload;
+    procedure Process(A, B: Integer); overload;
+  end;
+  TPool = class
+    function Workers(const Name: string): TWorker;
+    property Named[const Name: string]: TWorker read Workers;
+    procedure Run(Process: Integer);
+  end;
+implementation
+procedure TWorker.Process;
+begin
+end;
+procedure TWorker.Process(A: Integer);
+begin
+end;
+procedure TWorker.Process(A, B: Integer);
+begin
+end;
+function TPool.Workers(const Name: string): TWorker;
+begin
+end;
+procedure TPool.Run(Process: Integer);
+begin
+  Workers('Process').Process(1, 2);
+  Workers(Process).Process(1);
+  Named['Process'].Process(3, 4);
+  Named[Process].Process(3);
+end;
+end.
+`;
+    expect((await callsIn(source, 'TPool::Run')).filter((c) => c.includes('Process'))).toEqual([
+      'TWorker::Process(A, B: Integer)', 'TWorker::Process(A, B: Integer)', 'TWorker::Process(A: Integer)', 'TWorker::Process(A: Integer)',
+    ]);
+  });
 });

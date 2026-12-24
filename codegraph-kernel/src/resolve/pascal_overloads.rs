@@ -102,13 +102,33 @@ impl KernelResolver {
         let from = (r.line - 1).max(0) as usize;
         let start = super::names::js_unit_to_byte(source.get(from)?, r.column.max(0) as usize);
         let text = (from..(from + 40).min(source.len())).filter_map(|i| source.get(i).map(|l| l.as_str())).collect::<Vec<_>>().join("\n");
-        let line_end = text.find('\n').unwrap_or(text.len());
-        // Not a receiver named like it: `log.Log(…)` calls the second one.
-        let word = Self::cached_regex(&format!(r"(?i)\b{}\b", regex::escape(name))).ok()?;
-        let called = word
-            .find_iter(text.get(start..line_end)?)
-            .map(|m| start + m.end())
-            .find(|end| !re!(r"^\s*(?:\^\s*)?\.").is_match(&text[*end..line_end]))?;
+        // The name outside the receiver's own brackets and strings, and not a
+        // receiver itself: `log.Log(…)` calls the second one.
+        let code = text.as_bytes();
+        let (mut at, mut depth) = (start, 0usize);
+        let called = loop {
+            code.get(at)?;
+            let past = past_text(code, at)?;
+            if past > at {
+                at = past;
+                continue;
+            }
+            match code[at] {
+                b'(' | b'[' => depth += 1,
+                b')' | b']' => depth = depth.checked_sub(1)?,
+                b';' if depth == 0 => return None,
+                c if c.is_ascii_alphabetic() || c == b'_' => {
+                    let end = at + code[at..].iter().take_while(|c| c.is_ascii_alphanumeric() || **c == b'_').count();
+                    if depth == 0 && text[at..end].eq_ignore_ascii_case(name) && !re!(r"^\s*(?:\^\s*)?\.").is_match(&text[end..]) {
+                        break end;
+                    }
+                    at = end;
+                    continue;
+                }
+                _ => {}
+            }
+            at += text[at..].chars().next()?.len_utf8();
+        };
         // (Explicit type arguments may stand between: `Make<TFoo>(…)`.)
         let list = called + re!(r"^\s*(?:<[^<>]*(?:<[^<>]*>[^<>]*)*>\s*)?").find(&text[called..]).map_or(0, |m| m.end());
         match text[list..].chars().next() {

@@ -1195,8 +1195,11 @@ impl KernelResolver {
         // A Pascal call written through a receiver is not the routine making
         // it: `Attribute[i].Assign(…)` in `THighlighter.Assign`. Of several
         // others, nothing here says which.
-        if r.language == "pascal" && candidates.len() == 2 && candidates.iter().any(|n| n.id == r.from_node_id) && self.collapsed_non_recursion(r)? {
+        if r.language == "pascal" && candidates.len() > 1 && candidates.iter().any(|n| n.id == r.from_node_id) && self.collapsed_non_recursion(r)? {
             candidates.retain(|n| n.id != r.from_node_id);
+            if candidates.len() > 1 {
+                return Ok(None);
+            }
         }
 
         // C/C++ call-site form.
