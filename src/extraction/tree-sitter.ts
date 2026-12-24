@@ -475,7 +475,7 @@ const LITERAL_RECEIVER_TYPES = new Set([
   // chars / runes / regex / booleans / null-likes
   'char_literal', 'character_literal', 'rune_literal', 'regex', 'regex_literal',
   'true', 'false', 'boolean_literal', 'bool_literal', 'none', 'null', 'nil',
-  'null_literal', 'undefined',
+  'nil_literal', 'null_literal', 'undefined',
   // collection literals
   'list', 'list_literal', 'array', 'array_literal', 'array_creation_expression',
   'dictionary', 'dict_literal', 'object', 'tuple', 'set',
@@ -521,18 +521,36 @@ const HOST_GLOBAL_ROOTS: ReadonlySet<string> = new Set(['window', 'globalThis'])
 const THIS_FIELD_PROPERTY_TYPES = new Set(['property_identifier', 'private_property_identifier']);
 /** A Swift receiver that is a path of types, `API.PackageController.GetRoute` — two segments or more, each capitalized. */
 const SWIFT_TYPE_PATH_RECEIVER = /^(?!Self\.)[A-Z]\w*(?:\.[A-Z]\w*)+$/;
+/**
+ * Go builtins whose result the call writes the type of — `new(T)`, `make(T, …)`,
+ * `append(xs, …)` — and so no factory chain's head. Mirrored in the
+ * kernel's extract_call (go/mod.rs).
+ */
+const GO_TYPED_BUILTINS: ReadonlySet<string> = new Set(['new', 'make', 'append']);
+/** tree-sitter-go nodes of a named type, one that can have methods: `Route`, `pkg.Route`, `List[int]`. */
+const GO_NAMED_TYPE_NODES: ReadonlySet<string> = new Set(['type_identifier', 'qualified_type', 'generic_type']);
+
+/**
+ * The named type a Go `new(T)` / `make(T, …)` call writes, without its
+ * whitespace (`new(pkg.Route)` → `pkg.Route`); null for any other type
+ * (`new(*T)`, `make([]T, n)`). Mirrored in the kernel's extract_call (go/mod.rs).
+ */
+function goBuiltinNamedType(call: SyntaxNode, source: string): string | null {
+  const first = getChildByField(call, 'arguments')?.namedChild(0);
+  return first && GO_NAMED_TYPE_NODES.has(first.type) ? getNodeText(first, source).replace(/\s+/g, '') : null;
+}
 
 /**
  * Swift wrappers that leave a call's target the same. tree-sitter-swift binds
  * a prefix operator to the leftmost operand, so `!isReady()` parses as
  * `(!isReady)()` and `!store.contains(x)` as `(!store).contains(x)`; and
- * `try`/`await` before a chain bind to the part before its last call, so
- * `try! A().b()` parses as `(try! A()).b()`. An implicit member's leading `.`
+ * `try`/`await`/`unsafe` before a chain bind to the part before its last call,
+ * so `try! A().b()` parses as `(try! A()).b()`. An implicit member's leading `.`
  * (`.success(x)`) is part of the name, not a wrapper. Mirrored in the kernel's
  * swift/calls.rs.
  */
 function isSwiftCallWrapper(node: SyntaxNode, source: string): boolean {
-  if (node.type === 'try_expression' || node.type === 'await_expression') return true;
+  if (node.type === 'try_expression' || node.type === 'await_expression' || node.type === 'unsafe_expression') return true;
   return node.type === 'prefix_expression' && !getNodeText(node, source).startsWith('.');
 }
 
@@ -6381,6 +6399,25 @@ export class TreeSitterExtractor {
               // call (`Foo::new().a().b()`) keep the bare name. Mirrored in
               // the kernel's extract_call (rustlang.rs).
               calleeName = `${rustChain}.${methodName}`;
+            } else if (
+              this.language === 'go' &&
+              receiver &&
+              receiver.type === 'call_expression' &&
+              getChildByField(receiver, 'function')?.type === 'identifier' &&
+              GO_TYPED_BUILTINS.has(getNodeText(getChildByField(receiver, 'function')!, this.source))
+            ) {
+              // Go call on what a builtin hands back — `new(Route).Host("x")`,
+              // `make(Set).Add(k)`, `append(list, x).Len()`. These are no
+              // package factories: the `new().Host` the factory branch below
+              // encoded dropped the type, and the method went to whichever
+              // `Host` sat nearest. `new` and `make` keep the named type
+              // they write (`new(Route).Host`, `make(pkg.Set).Add`); any other
+              // builtin call keeps the bare name, whose receiver the resolver
+              // reads where the call is written, as it reads `(&Route{}).Host()`.
+              // Mirrored in the kernel's extract_call (go/mod.rs).
+              const builtin = getNodeText(getChildByField(receiver, 'function')!, this.source);
+              const written = builtin === 'append' ? null : goBuiltinNamedType(receiver, this.source);
+              calleeName = written ? `${builtin}(${written}).${methodName}` : methodName;
             } else if (
               (this.language === 'cpp' ||
                 this.language === 'c' ||

@@ -203,6 +203,7 @@ fn shapes(f: &mut Formatter, v: &Vis, x: Option<u8>) {
     // The comma of a subject's type arguments does not start the pattern; a `<` is no bracket.
     expect(calls('matches!(from_str::<Map<K, Vec<V>>>(text()), Ok(_));').sort()).toEqual(['from_str', 'text']);
     expect(calls('matches!(a() < b(), Some(_) if c());')).toEqual(['a', 'b', 'c']);
+    expect(calls('matches!(<Map<K, V> as Trait>::make(arg()), Some(_));').sort()).toEqual(calls('<Map<K, V> as Trait>::make(arg());').sort());
     for (const call of ['foo::<{ SIZE }>()', 'Foo::<{ SIZE }>::bar()']) {
       expect(calls(`assert_eq!(${call}, 1);`), call).toEqual(calls(`${call};`));
     }
