@@ -1,7 +1,8 @@
 /**
  * Where a C++ template is written as something, in the shapes the first tests
  * (cpp-template-instantiations.test.ts) leave out: a specialization behind an
- * export macro, a CUDA file, and two copies of one alias template.
+ * export macro, a CUDA file, two copies of one alias template, and a name with
+ * a leading `::`.
  */
 import { describe, it, expect, afterEach } from 'vitest';
 import * as fs from 'fs';
@@ -9,6 +10,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { CodeGraph } from '../src';
 import { hasSynthesisPattern } from '../src/resolution/callback-synthesizer';
+import type { Node } from '../src/types';
 
 const roots: string[] = [];
 const open: CodeGraph[] = [];
@@ -17,8 +19,14 @@ afterEach(() => {
   for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
 });
 
+const lines = (...l: string[]): string => [...l, ''].join('\n');
+
 /** What each `Run` reaches through its template's parameter, as `file: target`. */
-async function reached(files: Record<string, string>): Promise<string[]> {
+const reached = (files: Record<string, string>): Promise<string[]> => links(files, (n) => n.filePath);
+/** The same, as `Run's own name: target`. */
+const reachedBy = (files: Record<string, string>): Promise<string[]> => links(files, (n) => n.qualifiedName);
+
+async function links(files: Record<string, string>, by: (n: Node) => string): Promise<string[]> {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'codegraph-cpp-sites-'));
   roots.push(root);
   for (const [rel, content] of Object.entries(files)) {
@@ -28,7 +36,7 @@ async function reached(files: Record<string, string>): Promise<string[]> {
   const cg = await CodeGraph.init(root, { index: true });
   open.push(cg);
   return cg.getNodesByKind('method').filter((n) => n.name === 'Run').flatMap((n) =>
-    cg.getOutgoingEdges(n.id).filter((e) => e.metadata?.synthesizedBy === 'cpp-template-argument').map((e) => `${n.filePath}: ${cg.getNode(e.target)!.qualifiedName}`)).sort();
+    cg.getOutgoingEdges(n.id).filter((e) => e.metadata?.synthesizedBy === 'cpp-template-argument').map((e) => `${by(n)}: ${cg.getNode(e.target)!.qualifiedName}`)).sort();
 }
 
 const TYPES = 'struct One { static void Make() {} };\nstruct Two { static void Make() {} };\n';
@@ -66,5 +74,27 @@ describe('two copies of an alias template', () => {
       'a/vec.h': copy, 'a/use.cc': '#include "vec.h"\nstruct One { static void Make() {} };\nlib::Vec<One> x;\n',
       'b/vec.h': copy, 'b/use.cc': '#include "vec.h"\nstruct Two { static void Make() {} };\nlib::Vec<Two> y;\n',
     })).toEqual(['a/vec.h: One::Make', 'b/vec.h: Two::Make']);
+  });
+});
+
+describe('a name written from the global scope', () => {
+  const both = lines(TYPES.trimEnd(), 'template <typename T>', 'struct Box { void Run() { T::Make(); } };', 'namespace ns {', 'template <typename T>', 'struct Box { void Run() { T::Make(); } };');
+
+  it.each([
+    ['::Box<One> b;', ['Box']],
+    ['auto *b = new ::Box<One>();', ['Box']],
+    ['const ::Box<One> b;', ['Box']],
+    ['Box<One> b;', ['ns::Box']],
+    ['ns::Box<One> b;', ['ns::Box']],
+    ['ns ::Box<One> b;', ['ns::Box']],
+    ['::ns::Box<One> b;', ['ns::Box']],
+  ])('%s inside ns is written as %j', async (use, owners) => {
+    expect(await reachedBy({ 'all.cc': `${both}${use}\n}\n` })).toEqual(owners.map((o) => `${o}::Run: One::Make`));
+  });
+
+  it('is no class of the function it is written in', async () => {
+    const use = (item: string): string => lines('struct Item { static void Make() {} };', 'template <typename T>', 'struct Box { void Run() { T::Make(); } };', 'void Use() {', '  struct Item { static void Make() {} };', `  Box<${item}> b;`, '}');
+    expect(await reachedBy({ 'all.cc': use('::Item') })).toEqual(['Box::Run: Item::Make']);
+    expect(await reachedBy({ 'all.cc': use('Item') })).toEqual(['Box::Run: Use::Item::Make']);
   });
 });

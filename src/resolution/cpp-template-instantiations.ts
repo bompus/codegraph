@@ -37,7 +37,7 @@ import type { MaybeYield } from './cooperative-yield';
 import type { ResolutionContext, UnresolvedRef } from './types';
 import {
   addNamesBeforeAngle, argumentsBetween, closingAngle, cppCodeText, cppNamespaceBlocks, cppTemplateHeads, cppTypeNamesDeclared, cppTypeSegments,
-  qualifiersBefore, stripCppTemplateArguments, type CppNamespaceBlock, type CppTemplateParameter,
+  isGlobalCppName, qualifiersBefore, stripCppTemplateArguments, type CppNamespaceBlock, type CppTemplateParameter,
 } from './cpp-template-text';
 import { escapeRegExp } from '../utils';
 import { LRUCache } from './lru-cache';
@@ -353,7 +353,7 @@ class TemplateInstantiations {
   /** What C++ lookup finds for a name written at a place: null for a parameter there, or a name no project class has. */
   private named(written: string, place: Place, declared = false): Node | null {
     const head = cppTypeSegments(written)?.[0];
-    if (!head || (place.parameters.has(head) && !/^\s*::/.test(written))) return null;
+    if (!head || (place.parameters.has(head) && !isGlobalCppName(written))) return null;
     const found = this.lookups.classWritten(written, place, declared);
     return found?.exact ? found.node : null;
   }
@@ -446,7 +446,7 @@ class TemplateInstantiations {
     const segments = cppTypeSegments(text);
     if (!segments) return null;
     const fn = place.fromNodeId ? this.ctx.getNodeById?.(place.fromNodeId) : null;
-    if (segments.length === 1 && fn && FUNCTION_KINDS.has(fn.kind)) {
+    if (segments.length === 1 && !isGlobalCppName(text) && fn && FUNCTION_KINDS.has(fn.kind)) {
       const local = this.ctx.getNodesInFile(place.filePath).filter((n) => CLASS_KINDS.has(n.kind) && n.name === segments[0] &&
         n.startLine >= fn.startLine && endOf(n) <= endOf(fn) && n.startLine <= place.line);
       if (local.length > 0) return local[local.length - 1]!;
