@@ -56,9 +56,13 @@ impl KernelResolver {
         if !written.starts_with("::") {
             scopes = scopes_outwards(&place.scope);
             if let Some(around) = self.node_by_id(&place.from_node_id)? {
-                if self.cpp_template_parameter_names(&around)?.contains(&parts[0]) { return Ok(None); }
-                // (A typed or plain fixture test is a member of its fixture.)
-                if let Some(fixture) = self.cpp_gtest_fixture(&around, &r)? { scopes.insert(0, fixture); }
+                // (The names count values too; the tree sees heads far above, and those of the function around.)
+                if self.cpp_template_parameter_names(&around)?.contains(&parts[0]) || self.cpp_template_parameter(&around, &parts[0], &r)? { return Ok(None); }
+                // What the declaration itself declares comes first, then what a gtest test's fixture does.
+                let mut own = if around.kind == "file" { Vec::new() } else { scopes_outwards(&around.qualified_name) };
+                if let Some(fixture) = self.cpp_gtest_fixture(&around, &r)? { own.insert(1.min(own.len()), fixture); }
+                own.retain(|scope| !scopes.contains(scope));
+                scopes.splice(0..0, own);
             }
         }
         Ok(match self.cpp_lookup_from(written, &parts, scopes, declared, &r, &visible)? {

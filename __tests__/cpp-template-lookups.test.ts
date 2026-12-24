@@ -33,6 +33,21 @@ template <class T> class Box { void Go() {} };
 template <class U> struct Near { U u; };
 Near<Listener> near_one;
 void After() { }
+template <
+  typename A,
+  typename B,
+  typename C,
+  typename T>
+class WideBox { void Go() {} };
+template <class T> void Make() { struct Held { T t; }; }
+TEST_F(DBTest, Local) {
+  class Listener {};
+}
+`,
+  'local.cc': `#include "txn.h"
+void Shadow() {
+  struct Txn {};
+}
 `,
 };
 
@@ -100,6 +115,20 @@ describe('C++ lookups for the template pass', () => {
     // (The declaration before it is a template, whose head ends where its own `>` stands.)
     expect(inside('Near', 'near_one')).toBe('struct Near');
     expect(inside('U', 'Near')).toBeNull();
+  });
+
+  it('reads a template head of any length, and that of the function around a local class', () => {
+    expect(inside('T', 'WideBox')).toBeNull();
+    expect(inside('T', 'Held')).toBeNull();
+  });
+
+  it('names what a function declares before what a namespace or a fixture does', () => {
+    const at = (name: string, filePath: string, from: { id: string; startLine: number }, scope: string) =>
+      lookups.classWritten(name, { filePath, line: from.startLine + 1, column: 0, scope, fromNodeId: from.id }, false)?.node.startLine;
+    const shadow = cg!.getNodesInFile('local.cc').find((n) => n.name === 'Shadow')!;
+    expect(at('Txn', 'local.cc', shadow, 'a')).toBe(3);
+    const test = cg!.getNodesInFile('more.cc').filter((n) => n.name === 'TEST_F')[1]!;
+    expect(at('Listener', 'more.cc', test, '')).toBe(test.startLine + 1);
   });
 
   it('gives the method a call reaches, by its arguments, or an inherited one', () => {
