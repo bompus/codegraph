@@ -268,11 +268,17 @@ const LARGE_BLOCK: usize = 64;
 #[derive(Default)]
 pub(super) struct GoBlocks(HashMap<std::ops::Range<usize>, HashMap<String, Vec<std::ops::Range<usize>>>>);
 
+/// Whether a `select` case's receive declares its names (`:=`) or assigns to them (`=`).
+fn declares(receive: TsNode) -> bool {
+    (0..receive.child_count()).filter_map(|i| receive.child(i as _)).any(|n| n.kind() == ":=")
+}
+
 fn declaring_statements(block: TsNode, text: &str) -> HashMap<String, Vec<std::ops::Range<usize>>> {
     fn names<'a>(stmt: TsNode<'a>, out: &mut Vec<TsNode<'a>>) {
         let mut c = stmt.walk();
         match stmt.kind() {
             "short_var_declaration" | "range_clause" => out.extend(stmt.child_by_field_name("left").map(identifiers).unwrap_or_default()),
+            "receive_statement" if declares(stmt) => out.extend(stmt.child_by_field_name("left").map(identifiers).unwrap_or_default()),
             "var_spec" | "const_spec" => out.extend(stmt.children_by_field_name("name", &mut c)),
             "var_declaration" | "const_declaration" | "var_spec_list" => stmt.named_children(&mut c).for_each(|s| names(s, out)),
             _ => {}
@@ -331,6 +337,10 @@ pub(super) fn local_declaration_in<'a>(scope: TsNode<'a>, name: &str, site: usiz
                 let names = identifiers(stmt.child_by_field_name("left")?);
                 let (k, target) = names.iter().enumerate().find(|(_, n)| text_of(**n, text) == name).map(|(k, n)| (k, *n))?;
                 Some((target, value_type(stmt.child_by_field_name("right"), k, text)))
+            }
+            // `case m := <-ch:`: what the channel carries isn't spelled here.
+            "receive_statement" if declares(stmt) => {
+                identifiers(stmt.child_by_field_name("left")?).into_iter().find(|n| text_of(*n, text) == name).map(|target| (target, None))
             }
             "var_spec" | "const_spec" | "parameter_declaration" | "variadic_parameter_declaration" => {
                 let mut c = stmt.walk();

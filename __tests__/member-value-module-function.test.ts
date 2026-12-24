@@ -162,6 +162,13 @@ func throughLocal() any {
 	kit := opts.Load()
 	return run(kit.Render)
 }
+
+func throughReceived(ch chan opts.Kit) any {
+	select {
+	case kit := <-ch:
+		return run(kit.Render)
+	}
+}
 `,
 };
 
@@ -279,6 +286,7 @@ describe.each(['default', 'wasm'])('a member value and the one function of its n
 
     it("links nothing through a local that has the package's name", () => {
       expect(values(go, 'throughLocal')).toEqual([]);
+      expect(values(go, 'throughReceived')).toEqual([]);
     });
   });
 });
