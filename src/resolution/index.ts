@@ -1252,8 +1252,11 @@ export class ReferenceResolver {
   /**
    * The web roots PHP's `$_SERVER['DOCUMENT_ROOT']` includes go under now,
    * for a sync to compare with the index's (#3298; see phpWebRootSnapshot).
+   * Read again: `indexFiles` can have stored files since the last reading.
    */
   getPhpWebRootSnapshot(): string {
+    this.phpWebRoots = null;
+    this.fileExistsMemo.clear();
     return phpWebRootSnapshot(loadWebRoot(this.projectRoot), this.inferredPhpWebRoots());
   }
 

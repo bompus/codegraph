@@ -431,6 +431,16 @@ describe('a sync follows a module-config change (#2977)', () => {
     expect(stateOf(root, graph)).toEqual(stateOf(fullRoot, await index(fullRoot)));
   }, 120_000);
 
+  it('the third file counts too when indexFiles stored it before the sync', async () => {
+    const root = tempRoot();
+    write(root, { 'index.php': PHP_THREE_INCLUDES, 'lib/a.php': '<?php\nfunction a() {}\n', 'lib/b.php': '<?php\nfunction b() {}\n' });
+    const graph = await index(root);
+    write(root, { 'lib/c.php': '<?php\nfunction c() {}\n' });
+    await graph.indexFiles(['lib/c.php']);
+    await graph.sync();
+    expect(phpIncludeTargets(graph, 'index.php')).toEqual(['lib/a.php', 'lib/b.php', 'lib/c.php']);
+  }, 120_000);
+
   it('an edit that leaves the inferred web root where it was re-opens nothing', async () => {
     const root = tempRoot();
     write(root, { 'index.php': PHP_THREE_INCLUDES, 'lib/a.php': '<?php\nfunction a() {}\n', 'lib/b.php': '<?php\nfunction b() {}\n', 'lib/c.php': '<?php\nfunction c() {}\n' });
