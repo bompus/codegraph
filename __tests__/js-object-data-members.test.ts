@@ -71,10 +71,11 @@ describe('documented data members of a named literal', () => {
       'a.ts': `type T = object;\nexport ${literal('A')} as const;\nexport ${literal('B')} satisfies T;\nexport const C = ({\n  // line\n  three: 3,\n});\n`,
       'b.js': `${literal('D')};\nmodule.exports = D;\n`,
       'c.vue': `<script setup lang="ts">\n${literal('E')};\n</script>\n<template><p>{{ E.one }}</p></template>\n`,
+      'e.ets': `export ${literal('G')};\n`,
       'd.svelte': `<script>\n  ${literal('F')};\n</script>\n<p>{F.one}</p>\n`,
     });
     expect(names(g, 'a.ts')).toEqual(['A::one', 'B::one', 'C::three']);
-    for (const file of ['b.js', 'c.vue', 'd.svelte']) expect(members(g, file).map((n) => [n.name, n.docstring]), file).toEqual([['one', 'doc']]);
+    for (const file of ['b.js', 'c.vue', 'd.svelte', 'e.ets']) expect(members(g, file).map((n) => [n.name, n.docstring]), file).toEqual([['one', 'doc']]);
   });
 
   it('are keys that read as names: no function, computed key, array row or local, and no other comment', async () => {
