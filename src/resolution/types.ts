@@ -5,6 +5,7 @@
  */
 
 import { Binding, EdgeKind, Language, Node, ReferenceKind } from '../types';
+import type { CppPlace } from '../extraction/kernel/loader';
 
 /**
  * An unresolved reference from extraction
@@ -233,6 +234,15 @@ export interface ResolutionContext {
    * supplied by the coordinator's kernel for the const-alias synthesizer.
    */
   resolveNodeMember?(nodeId: string, member: string, ref: UnresolvedRef): ResolvedRef | null;
+  /** The kernel's C++ lookups, for the template pass (cpp-template-instantiations.ts). */
+  cppTemplates?: {
+    /** The class `written` names at a place; with `declared`, an alias of that name itself. `exact`: C++ lookup placed it. */
+    classWritten(written: string, place: CppPlace, declared?: boolean): { node: Node; exact: boolean } | null;
+    /** The method a class has or inherits that the call `ref` reaches. */
+    classMethod(cls: Node, name: string, ref: UnresolvedRef): Node | null;
+    /** The namespaces macros open in a file, by line. */
+    namespaceFrames(filePath: string): Array<{ start: number; end: number; path: string[] }>;
+  };
   /**
    * Whether an import specifier, written in `fromFile`, names a module outside
    * the repository: a package that is not a relative path, a tsconfig alias, a

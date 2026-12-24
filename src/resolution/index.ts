@@ -851,6 +851,21 @@ export class ReferenceResolver {
           language: ref.language,
         }));
       },
+      cppTemplates: {
+        classWritten: (written, place, declared = false) => {
+          const hit = (this.kernelResolver ?? this.liveKernel(1)).cppClassWritten(written, place, declared);
+          const node = hit && this.queries.getNodeById(hit.nodeId);
+          return hit && node ? { node, exact: hit.exact } : null;
+        },
+        classMethod: (cls, name, ref) => {
+          const id = (this.kernelResolver ?? this.liveKernel(1)).cppClassMethod(cls.id, name, {
+            fromNodeId: ref.fromNodeId, referenceName: ref.referenceName, referenceKind: ref.referenceKind,
+            line: ref.line, column: ref.column, filePath: ref.filePath, language: ref.language,
+          });
+          return id === null || id === undefined ? null : this.queries.getNodeById(id);
+        },
+        namespaceFrames: (filePath) => (this.kernelResolver ?? this.liveKernel(1)).cppNamespaceFrames(filePath),
+      },
       // A path alias makes an import the project's only when it maps the
       // import to a file the index holds. Matching its prefix is not enough:
       // a catch-all `"*": ["./typings/*"]` matches every package, and a path

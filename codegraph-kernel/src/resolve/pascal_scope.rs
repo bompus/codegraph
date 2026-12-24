@@ -45,6 +45,8 @@ use tables::{PASCAL_SYSTEM_NAMES, RTL_PROCEDURAL_TYPES};
 mod pascal_locals;
 #[path = "pascal_types.rs"]
 mod pascal_types;
+#[path = "pascal_with.rs"]
+mod pascal_with;
 pub(super) use pascal_types::closing;
 
 const PARENLESS: &str =
@@ -152,6 +154,9 @@ pub(super) struct PasMemo {
     supers: HashMap<String, Rc<Vec<String>>>,
     pointees: HashMap<String, Option<String>>,
     locals: Option<Rc<pascal_locals::PascalLocals>>,
+    with_outlines: HashMap<String, Rc<pascal_with::WithOutline>>,
+    /// By file, `with` statement and subject.
+    subject_types: HashMap<(String, usize, usize), Option<Arc<KNode>>>,
 }
 
 impl KernelResolver {
@@ -393,6 +398,8 @@ impl KernelResolver {
     /// `with` object's member (`with OCI do HandleAlloc(...)`) or a
     /// declaration the parse put in the wrong place: it stands for the one
     /// routine-holding field or variable the project declares by that name.
+    /// Before all of that, a bare name in a `with` body is its subject's
+    /// member, when the subject's type declares it (pascal_with.rs).
     pub(super) fn gate_pascal_call(
         &mut self,
         mut out: ResolveOutcome,
@@ -404,6 +411,20 @@ impl KernelResolver {
         let Some(target) = self.node_by_id(tid)? else {
             return Ok(out);
         };
+        if self.pascal_is_bare_call(r)? {
+            if let Some(member) = self.pascal_with_member(&r.reference_name.to_lowercase(), r)? {
+                // A subject's data runs only when it holds a routine.
+                if !pascal_is_routine(&member) && !(DATA_KINDS.contains(&member.kind.as_str()) && self.pascal_is_procedural_data(&member)?) {
+                    return Ok(ResolveOutcome::unresolved());
+                }
+                // Between a member's overloads the arguments decide, below.
+                let overload = member.qualified_name == target.qualified_name && member.kind == target.kind && member.file_path == target.file_path;
+                if !overload {
+                    out = retarget(out, &PasFound { node: member, resolved_by: "instance-method", confidence: 0.9 });
+                }
+                return self.fit_pascal_overload(out, r);
+            }
+        }
         if DATA_KINDS.contains(&target.kind.as_str()) {
             return self.gate_pascal_data_call(&target, out, r);
         }
@@ -869,7 +890,8 @@ impl KernelResolver {
         let mut headers = Vec::new();
         if let Some(source) = self.read_file(file_path) {
             let header = re!(
-                r"(?i)^(?:class\s+)?(?:procedure|function|constructor|destructor|operator)\s+([A-Za-z_][\w.<>, ]*?)\s*[(:;]"
+                // (Or a name alone, whose parameters or result follow on the next line.)
+                r"(?i)^(?:class\s+)?(?:procedure|function|constructor|destructor|operator)\s+(?:([A-Za-z_][\w.<>, ]*?)\s*[(:;]|([A-Za-z_][\w.]*(?:<[^>]*>[\w.]*)?)\s*(?:$|//|\{))"
             );
             for (i, text) in source.iter().enumerate() {
                 // Each starts its line with one of c, d, e, f, i, o, p
@@ -894,7 +916,8 @@ impl KernelResolver {
                 let Some(m) = header.captures(text) else {
                     continue;
                 };
-                let cleaned = re!(r"<[^>]*>").replace_all(&m[1], "");
+                let name = m.get(1).or(m.get(2)).map_or("", |name| name.as_str());
+                let cleaned = re!(r"<[^>]*>").replace_all(name, "");
                 let cleaned = re!(r"\s+").replace_all(&cleaned, "");
                 let parts: Vec<&str> = cleaned.split('.').collect();
                 let class_qn = if parts.len() > 1 {
