@@ -17,7 +17,9 @@
  *     `axios.create(…)` / `ky.extend(…)`) → the ONE route node `METHOD path` it
  *     denotes. Template holes match a `:param`; a hole in front of the path
  *     (`${API_URL}/users`) matches a route by its tail; a variable url, a path
- *     no route serves, or a path two routes serve alike produce nothing.
+ *     no route serves, a path only a route of wildcards and parameters could
+ *     serve (`/*splat`, `/:a/:b`), or a path two routes serve alike produce
+ *     nothing.
  *     Edge: enclosing function → route, `tier: 'client→server'`.
  *  2. **`queue-job`** — `queue.add('job', …)` where the queue is named (`new
  *     Queue('email')`, `@InjectQueue('email')`) → the `@Process('job')` method
@@ -422,9 +424,21 @@ function httpRoutes(ctx: ResolutionContext): HttpRoute[] {
 const PARAM_SEG = /^(?::|\{|\[|<|\*)|\?$/;
 const CATCH_ALL = /^(?:\*|\[\.\.\.|\{\*|:[\w$]+\*$|\{[\w$]+:\*\}|\*[\w$]*$)/;
 
-/** How well the client's segments match a route's; null when they do not. A literal match beats a parameter's. */
+/**
+ * How well the client's segments match a route's; null when they do not. A
+ * literal match beats a parameter's, and a parameter's a catch-all's.
+ *
+ * One of the route's literal segments has to be a segment the request spells
+ * too. A route made only of parameters and catch-alls (`/*splat`, `/[...slug]`,
+ * `/:bucket/:object`, Laravel's `/{any}`) has the shape of every request of its
+ * length — a fallback page, a proxy, a file server — so it is evidence of
+ * none, and it tied with the route that does spell the request's prefix. With
+ * a literal before the wildcard (`/api/*path`) a route still serves every request
+ * under it, and `/` is spelled by both sides.
+ */
 function scorePath(client: readonly string[], route: readonly string[]): number | null {
   let score = 0;
+  let spelled = route.length === 0;
   let i = 0;
   for (let r = 0; r < route.length; r++) {
     const seg = route[r]!;
@@ -439,11 +453,13 @@ function scorePath(client: readonly string[], route: readonly string[]): number 
     // A hole (`${id}`) fills a route's parameter; it never stands in for a
     // literal segment — `/api/products/${id}` is not `/api/products/top`.
     if (PARAM_SEG.test(seg)) score += 2;
-    else if (c === seg) score += 3;
-    else return null;
+    else if (c === seg) {
+      score += 3;
+      spelled = true;
+    } else return null;
     i++;
   }
-  return i === client.length ? score : null;
+  return i === client.length && spelled ? score : null;
 }
 
 function matchHttp(site: HttpSite, routes: readonly HttpRoute[]): HttpRoute | null {
