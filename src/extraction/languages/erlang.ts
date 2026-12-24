@@ -163,7 +163,7 @@ function handleFunDecl(node: SyntaxNode, ctx: ExtractorContext): boolean {
   const fn = ctx.createNode('function', name, node, {
     docstring: getPrecedingDocstring(spec ?? node, ctx.source),
     signature: spec
-      ? collapseWs(getNodeText(spec, ctx.source)).slice(0, 300)
+      ? sliceUnits(collapseWs(getNodeText(spec, ctx.source)), 300)
       : clauseHeader(first, ctx.source),
     isExported: exports === 'all' || exports.has(`${name}/${arity}`) || exports.has(name),
   });
@@ -189,7 +189,7 @@ function handleRecordDecl(node: SyntaxNode, ctx: ExtractorContext): boolean {
   if (!nameNode) return true;
   const rec = ctx.createNode('struct', atomText(nameNode, ctx.source), node, {
     docstring: getPrecedingDocstring(node, ctx.source),
-    signature: collapseWs(getNodeText(node, ctx.source)).slice(0, 300),
+    signature: sliceUnits(collapseWs(getNodeText(node, ctx.source)), 300),
   });
   if (rec) {
     ctx.pushScope(rec.id);

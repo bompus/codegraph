@@ -3955,7 +3955,7 @@ export class TreeSitterExtractor {
     isExported: boolean,
   ): void {
     const callee = getChildByField(valueNode, 'function') ?? valueNode.namedChild(0);
-    const calleeText = callee ? getNodeText(callee, this.source).slice(0, 60) : '';
+    const calleeText = callee ? sliceUnits(getNodeText(callee, this.source), 60) : '';
     const signature = `= ${calleeText}(…)`;
     for (let i = 0; i < pattern.namedChildCount; i++) {
       const binding = pattern.namedChild(i);
