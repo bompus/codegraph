@@ -2,7 +2,7 @@
 //! (src/resolution/cpp-template-instantiations.ts), which reads where templates
 //! are written and asks here what the names there mean.
 use super::cpp_aliases::type_segments;
-use super::cpp_construction::Lookup;
+use super::cpp_construction::{scopes_outwards, Lookup};
 use super::*;
 
 /// Where a type name is written.
@@ -37,6 +37,11 @@ impl KernelResolver {
     /// The class, or with `declared` the alias itself, `written` names at a place.
     fn cpp_class_written_at(&mut self, written: &str, place: &CppPlace, declared: bool) -> Res<Option<CppWrittenClass>> {
         let Some(parts) = type_segments(written) else { return Ok(None) };
+        // `const ::ns::Foo<T>&`: the name alone, a leading `::` and its arguments kept.
+        let written = re!(r"^(?:\s*(?:const|volatile|mutable|typename|class|struct|union|enum)\b)*\s*").replace(written, "");
+        let written = re!(r"(?:\s*(?:[*&]|\bconst\b|\bvolatile\b))*\s*$").replace(&written, "").into_owned();
+        let written = written.as_str();
+        let mut scopes = Vec::new();
         let r = ResolveRefIn {
             from_node_id: place.from_node_id.clone(),
             reference_name: written.to_string(),
@@ -48,9 +53,15 @@ impl KernelResolver {
             ..Default::default()
         };
         let visible = self.cpp_construction_visible_files(&place.file_path)?;
-        let scopes = (!place.scope.is_empty()).then(|| place.scope.clone());
-        let global = written.trim_start().starts_with("::");
-        Ok(match self.cpp_lookup_from(written, &parts, global, scopes, declared, &r, &visible)? {
+        if !written.starts_with("::") {
+            scopes = scopes_outwards(&place.scope);
+            if let Some(around) = self.node_by_id(&place.from_node_id)? {
+                if self.cpp_template_parameter_names(&around)?.contains(&parts[0]) { return Ok(None); }
+                // (A typed or plain fixture test is a member of its fixture.)
+                if let Some(fixture) = self.cpp_gtest_fixture(&around, &r)? { scopes.insert(0, fixture); }
+            }
+        }
+        Ok(match self.cpp_lookup_from(written, &parts, scopes, declared, &r, &visible)? {
             Lookup::Found(node, exact) => Some(CppWrittenClass { node_id: node.id.clone(), exact }),
             Lookup::NoClass | Lookup::Unknown => None,
         })

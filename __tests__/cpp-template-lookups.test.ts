@@ -22,6 +22,16 @@ DB_OPEN
 void Run() { }
 DB_CLOSE
 `,
+  'more.cc': `#include "txn.h"
+using namespace a;
+namespace real = a::inner;
+class T {};
+class Listener {};
+class DBTest { public: class Listener {}; };
+TEST_F(DBTest, Works) { }
+template <class T> class Box { void Go() {} };
+void After() { }
+`,
 };
 
 describe('C++ lookups for the template pass', () => {
@@ -57,12 +67,34 @@ describe('C++ lookups for the template pass', () => {
     ['Part', '', 'struct a::Base::Part (by name)'],
     ['std::string', 'a', null],
     ['int', 'a', null],
+    ['const ::Txn&', 'a', 'class Txn'],
+    ['typename a::Txn* const', '', 'class a::Txn'],
   ])('%s written in "%s"', (name, scope, expected) => {
     expect(written(name, scope)).toBe(expected);
   });
 
   it('gives an alias itself when that is what is asked for', () => {
     expect(written('Alias', 'a', true)).toBe('type_alias a::Alias');
+  });
+
+  /** What `name` names in more.cc, inside the declaration called `around`, or after them all. */
+  const inside = (name: string, around: string, declared = false) => {
+    const node = cg!.getNodesInFile('more.cc').find((n) => n.name === around)!;
+    const hit = lookups.classWritten(name, { filePath: 'more.cc', line: node.startLine, column: 0, scope: '', fromNodeId: node.id }, declared);
+    return hit && `${hit.node.kind} ${hit.node.qualifiedName}`;
+  };
+
+  it('reads through a using directive and a namespace alias, whatever is written before the name', () => {
+    expect(inside('Alias', 'After')).toBe('class a::Txn');
+    expect(inside('Alias', 'After', true)).toBe('type_alias a::Alias');
+    expect(inside('const real::Txn&', 'After')).toBe('class a::inner::Txn');
+  });
+
+  it("names a typed test's fixture member before a namesake, and nothing for a template's parameter", () => {
+    expect(inside('Listener', 'TEST_F')).toBe('class DBTest::Listener');
+    expect(inside('Listener', 'After')).toBe('class Listener');
+    expect(inside('T', 'Box')).toBeNull();
+    expect(inside('T', 'After')).toBe('class T');
   });
 
   it('gives the method a call reaches, by its arguments, or an inherited one', () => {

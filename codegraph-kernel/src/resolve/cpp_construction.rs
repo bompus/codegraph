@@ -78,6 +78,12 @@ fn type_written_at(text: &str) -> Option<String> {
     }
 }
 
+/// A scope and those around it, innermost first: `a::b`, `a`.
+pub(super) fn scopes_outwards(scope: &str) -> Vec<String> {
+    let names: Vec<_> = scope.split("::").filter(|name| !name.is_empty()).collect();
+    (1..=names.len()).rev().map(|i| names[..i].join("::")).collect()
+}
+
 /// One of several declarations of a class: the one in `file` itself, then in its header, then the
 /// nearest by path.
 pub(super) fn pick(classes: Vec<Arc<KNode>>, file: &str) -> Option<Arc<KNode>> {
@@ -204,25 +210,19 @@ impl KernelResolver {
     /// The class (or enum, or alias of a type outside the project) `written` names, looked up as
     /// C++ looks it up from `caller`'s body.
     fn cpp_construction_lookup(&mut self, written: &str, parts: &[String], global: bool, caller: &KNode, r: &ResolveRefIn, visible: &HashSet<String>) -> Res<Lookup> {
-        let fixture = if global || caller.kind == "file" { None } else { self.cpp_gtest_fixture(caller, r)? };
-        self.cpp_construction_scopes(written, parts, global, (caller.kind != "file").then(|| caller.qualified_name.clone()), fixture, false, r, visible)
-    }
-
-    /// `cpp_construction_lookup` from a scope rather than a caller; with `declared`, an alias is
-    /// the answer, not the class it names.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn cpp_lookup_from(&mut self, written: &str, parts: &[String], global: bool, scope: Option<String>, declared: bool, r: &ResolveRefIn, visible: &HashSet<String>) -> Res<Lookup> {
-        self.cpp_construction_scopes(written, parts, global, scope, None, declared, r, visible)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn cpp_construction_scopes(&mut self, written: &str, parts: &[String], global: bool, scope: Option<String>, fixture: Option<String>, declared: bool, r: &ResolveRefIn, visible: &HashSet<String>) -> Res<Lookup> {
-        let mut scopes: Vec<String> = Vec::new();
-        if let Some(scope) = scope.filter(|_| !global) {
-            let names: Vec<_> = scope.split("::").collect();
-            scopes = (1..=names.len()).rev().map(|i| names[..i].join("::")).collect();
-            if let Some(fixture) = fixture { scopes.insert(1.min(scopes.len()), fixture); }
+        let mut scopes = Vec::new();
+        if !global && caller.kind != "file" {
+            scopes = scopes_outwards(&caller.qualified_name);
+            if let Some(fixture) = self.cpp_gtest_fixture(caller, r)? { scopes.insert(1.min(scopes.len()), fixture); }
         }
+        self.cpp_lookup_from(written, parts, scopes, false, r, visible)
+    }
+
+    /// `cpp_construction_lookup` from `scopes`, innermost first (none for a name written from the
+    /// global one), rather than from a caller; with `declared`, an alias is the answer, not the
+    /// class it names.
+    pub(super) fn cpp_lookup_from(&mut self, written: &str, parts: &[String], mut scopes: Vec<String>, declared: bool, r: &ResolveRefIn, visible: &HashSet<String>) -> Res<Lookup> {
+        let global = written.trim_start().starts_with("::");
         scopes.push(String::new());
         for scope in &scopes {
             // Namespaces have no nodes: the first type is the shortest prefix of the path that
@@ -259,7 +259,7 @@ impl KernelResolver {
             return Ok(Lookup::Found(current, true));
         }
         if !global {
-            if let Some(found) = self.cpp_type_via_using(written, parts, r, visible)?.filter(|n| class_like(n)) { return Ok(Lookup::Found(found, true)); }
+            if let Some(found) = self.cpp_type_via_using(written, parts, declared, r, visible)?.filter(|n| class_like(n) || (declared && n.kind == "type_alias")) { return Ok(Lookup::Found(found, true)); }
         }
         // The only class of that name the file can see, by its qualified tail.
         let path = parts.join("::");
