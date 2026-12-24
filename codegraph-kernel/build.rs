@@ -101,6 +101,8 @@ fn main() {
         // git revisions the wasm files were built from instead.
         ("objc", vec!["parser.c"]),
         ("solidity", vec!["parser.c"]),
+        // Taken from its crate until 0.23.1 needed a scanner fix no release has.
+        ("ruby", vec!["parser.c", "scanner.c"]),
     ] {
         let dir = format!("grammars/{name}");
         let mut b = cc::Build::new();
@@ -109,6 +111,10 @@ fn main() {
         b.include("grammars/arkts-common");
         for f in files {
             b.file(format!("{dir}/{f}"));
+        }
+        if name == "ruby" {
+            b.std("c11"); // as its own build does
+            b.flag_if_supported("-Wno-unused-value");
         }
         b.flag_if_supported("-Wno-unused-parameter");
         b.flag_if_supported("-Wno-unused-but-set-variable");
