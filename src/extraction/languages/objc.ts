@@ -129,7 +129,7 @@ function visitBrokenImplementations(node: SyntaxNode, ctx: ExtractorContext): vo
   const children = node.children.filter((child): child is SyntaxNode => child !== null);
   /** Walk `member` in the class when it is surely one of its own: a method, an `#if` around some, a static function. */
   const visitIn = (owner: string | null, member: SyntaxNode): void => {
-    const own = owner !== null && (member.type === 'method_definition'
+    const own = owner !== null && member.startIndex < classEnd && (member.type === 'method_definition'
       || (member.type.startsWith('preproc_if') && /^[ \t]*[-+][ \t]*\(/m.test(getNodeText(member, ctx.source)))
       || (member.type === 'function_definition' && /^(?:template\s*<[^<>]*>\s*)?static\b/.test(getNodeText(member, ctx.source))));
     if (own) ctx.pushScope(owner);
@@ -137,6 +137,8 @@ function visitBrokenImplementations(node: SyntaxNode, ctx: ExtractorContext): vo
     if (own) ctx.popScope();
   };
   let classId: string | null = null;
+  // The class's `@end` in the text: recovery can swallow it and run on.
+  let classEnd = 0;
   for (let k = 0; k < children.length; k++) {
     const child = children[k]!;
     if (child.type === '@implementation') {
@@ -144,6 +146,8 @@ function visitBrokenImplementations(node: SyntaxNode, ctx: ExtractorContext): vo
       const name = children[k + 1];
       if (name?.type !== 'identifier') continue;
       k++;
+      const atEnd = ctx.source.slice(child.startIndex).search(/^[ \t]*@end\b/m);
+      classEnd = atEnd < 0 ? ctx.source.length : child.startIndex + atEnd;
       const className = getNodeText(name, ctx.source);
       // The class ends at its `@end`, or where the last definition before the next block does.
       let last = name;

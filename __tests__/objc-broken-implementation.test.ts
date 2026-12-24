@@ -66,6 +66,18 @@ describe('an @implementation the parser gives up on', () => {
     expect(found.filter((line) => /Count$|helper$/.test(line) && !line.includes('Holder::'))).toEqual([]);
   });
 
+  it('ends the class at its @end, also when recovery swallowed that', () => {
+    const source = `@implementation Holder {
+- (void)finalize:(Mask)mask
+{
+@end
+static BOOL near(CGFloat a, CGFloat b)
+{
+}
+`;
+    expect(symbols('Holder.mm', source)).toContain('function near 5-7');
+  });
+
   it('leaves a .m file as it was read', () => {
     expect(symbols('Holder.m', BROKEN)).toContain('function count 9-11');
   });
