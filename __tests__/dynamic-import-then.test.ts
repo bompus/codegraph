@@ -110,6 +110,12 @@ describe('a name taken from a dynamic import in then()', () => {
       'plain.ts': 'export function run() { return encode(); }\n',
       // A `var` in a module's own block is the module's.
       'hoisted.js': "try {\n  var a = require('./lib/a');\n} catch (e) {}\nfunction run() { return a.encode(); }\n",
+      // A field's class, required where the field is set and asked for elsewhere.
+      'mailer.js': 'class Mailer {\n  send() {}\n}\nmodule.exports = Mailer;\n',
+      'service.js':
+        "class Service {\n  constructor() {\n    const Emails = require('./mailer');\n    this.emails = new Emails();\n  }\n" +
+        '  notify() { this.emails.send(); }\n}\nmodule.exports = Service;\n',
+      'decoy.js': 'class Decoy {\n  send() {}\n}\nmodule.exports = Decoy;\n',
       // The module's import outside the function, the function's inside it.
       'lib/b.ts': 'export function encode() { return 3; }\n',
       'both.ts':
@@ -123,6 +129,7 @@ describe('a name taken from a dynamic import in then()', () => {
     expect(linksFrom(graph, 'unbound.ts')).toContain('load -calls-> lib/a.ts:encode');
     expect(run('unbound.ts')).toEqual(run('plain.ts'));
     expect(linksFrom(graph, 'hoisted.js')).toEqual(['run -calls-> lib/a.ts:encode']);
+    expect(linksFrom(graph, 'service.js')).toContain('notify -calls-> mailer.js:send');
     expect(linksFrom(graph, 'both.ts')).toEqual(['load -calls-> lib/a.ts:encode', 'run -calls-> lib/b.ts:encode']);
   }, 120_000);
 

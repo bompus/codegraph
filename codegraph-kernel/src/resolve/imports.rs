@@ -1307,19 +1307,26 @@ impl KernelResolver {
         // An import a function or block holds (`const { x } = await import('./a')`)
         // binds the name there alone: of the bindings around the ref the
         // innermost is its own, and outside them all only the module's count.
+        // (The class of a receiver, `Emails` for `this.emails.send()`, is asked
+        // for where it isn't written: its binding is wherever the field was set.)
         let head = r.reference_name.split('.').next().unwrap_or("");
         let mut scoped = None;
         if is_esm_import_language(&r.language) && imports.iter().any(|i| i.local_name == head) {
             let rows = self.bindings(&r.file_path)?;
             let own = || rows.iter().filter(|b| b.kind == "import" && b.name == head);
             if own().any(|b| b.is_scoped_import()) {
-                let Some(b) = own()
+                let around = own()
                     .filter(|b| !b.is_scoped_import() || b.scope_start <= r.line && r.line <= b.scope_end)
-                    .min_by_key(|b| (!b.is_scoped_import(), b.scope_end - b.scope_start))
-                else {
-                    return Ok(None);
-                };
-                scoped = Some((b.target_spec.clone().unwrap_or_default(), b.target_name.clone().unwrap_or_else(|| b.name.clone())));
+                    .min_by_key(|b| (!b.is_scoped_import(), b.scope_end - b.scope_start));
+                if let Some(b) = around {
+                    scoped = Some((b.target_spec.clone().unwrap_or_default(), b.target_name.clone().unwrap_or_else(|| b.name.clone())));
+                } else {
+                    let lines = self.read_file(&r.file_path);
+                    let line = lines.as_ref().and_then(|l| l.get((r.line - 1).max(0) as usize));
+                    if line.is_some_and(|l| super::cpp_implicit_this::contains_word(l, head)) {
+                        return Ok(None);
+                    }
+                }
             }
         }
         for imp in imports.iter() {
