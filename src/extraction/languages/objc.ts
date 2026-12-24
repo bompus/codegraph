@@ -120,12 +120,22 @@ function holdsBrokenImplementation(node: SyntaxNode, filePath: string): boolean 
 
 /**
  * Walk an ERROR node that holds one or more `@implementation`s (see
- * {@link holdsBrokenImplementation}): each method definition between an
- * `@implementation Name` and its `@end` is that class's, and everything else
- * recovery left there is walked as it was, in the scope the ERROR node is in.
+ * {@link holdsBrokenImplementation}): each method and static function between
+ * an `@implementation Name` and its `@end` is that class's, and everything else
+ * recovery left there, most of it pieces of a torn method body, is walked as
+ * it was, in the scope the ERROR node is in.
  */
 function visitBrokenImplementations(node: SyntaxNode, ctx: ExtractorContext): void {
   const children = node.children.filter((child): child is SyntaxNode => child !== null);
+  /** Walk `member` in the class when it is surely one of its own: a method, an `#if` around some, a static function. */
+  const visitIn = (owner: string | null, member: SyntaxNode): void => {
+    const own = owner !== null && (member.type === 'method_definition'
+      || (member.type.startsWith('preproc_if') && /^[ \t]*[-+][ \t]*\(/m.test(getNodeText(member, ctx.source)))
+      || (member.type === 'function_definition' && /^(?:template\s*<[^<>]*>\s*)?static\b/.test(getNodeText(member, ctx.source))));
+    if (own) ctx.pushScope(owner);
+    ctx.visitNode(member);
+    if (own) ctx.popScope();
+  };
   let classId: string | null = null;
   for (let k = 0; k < children.length; k++) {
     const child = children[k]!;
@@ -152,20 +162,10 @@ function visitBrokenImplementations(node: SyntaxNode, ctx: ExtractorContext): vo
     } else if (!child.isNamed) {
       continue;
     } else if (classId !== null && child.type === 'implementation_definition') {
-      // Only a method is given to the class: recovery can put the rest of the
-      // file, the next class with it, under one definition.
-      for (const implChild of child.namedChildren) {
-        if (!implChild) continue;
-        if (implChild.type !== 'method_definition') {
-          ctx.visitNode(implChild);
-          continue;
-        }
-        ctx.pushScope(classId);
-        ctx.visitNode(implChild);
-        ctx.popScope();
-      }
+      // Recovery can put the rest of the file, the next class with it, under one definition.
+      for (const implChild of child.namedChildren) if (implChild) visitIn(classId, implChild);
     } else if (classId === null || child.type !== 'instance_variables') {
-      ctx.visitNode(child);
+      visitIn(classId, child);
     }
   }
 }
