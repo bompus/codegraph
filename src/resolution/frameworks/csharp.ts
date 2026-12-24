@@ -8,6 +8,7 @@ import { Node } from '../../types';
 import { FrameworkResolver, UnresolvedRef, ResolvedRef, ResolutionContext } from '../types';
 import { blankStringContents, stripCommentsForRegex } from '../strip-comments';
 import { pickByNameAndKind } from './name-heuristic';
+import { type AspnetInherit, aspnetAttributeRoutes, aspnetDeclaredTemplates, aspnetRoutePath } from './aspnet-routes';
 
 export const aspnetResolver: FrameworkResolver = {
   name: 'aspnet',
@@ -144,53 +145,44 @@ export const aspnetResolver: FrameworkResolver = {
     const now = Date.now();
     const safe = stripCommentsForRegex(content, 'csharp');
 
-    // Class-level [Route("api/[controller]")] prefix — joined onto each action.
-    let classPrefix = '';
-    const cls = /\[Route\s*\(\s*"([^"]+)"[^)]*\)\]\s*(?:\[[^\]]*\]\s*)*(?:public\s+|sealed\s+|abstract\s+|partial\s+)*class\b/.exec(safe);
-    if (cls) classPrefix = cls[1]!;
-
-    // [HttpGet], [HttpGet("path")], [HttpPost("path", Name="x")] — BARE or with a
-    // path. (The old regex required a string, so bare attributes — with the route
-    // on the class [Route] — were missed; eShopOnWeb was 24 bare / 2 string.)
-    const attrRegex = /\[(HttpGet|HttpPost|HttpPut|HttpPatch|HttpDelete)(?:\s*\(\s*"([^"]+)"[^)]*\))?\s*\]/g;
-    let match: RegExpExecArray | null;
-    while ((match = attrRegex.exec(safe)) !== null) {
-      const verb = match[1]!;
-      const method = verb.replace(/^Http/, '').toUpperCase();
-      const routePath = joinCsPath(classPrefix, match[2] || '');
-      const line = safe.slice(0, match.index).split('\n').length;
-
-      const routeNode: Node = {
-        id: `route:${filePath}:${line}:${method}:${routePath}`,
+    // Attribute routing: each controller's own `[Route]` templates (or its
+    // base class's), each action's verb, `[AcceptVerbs]` and `[Route]`
+    // attributes, and the route tokens, as ASP.NET Core reads them (#2905).
+    const seen = new Set<string>();
+    for (const r of aspnetAttributeRoutes(safe)) {
+      const id = `route:${filePath}:${r.line}:${r.method}:${r.path}`;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      nodes.push({
+        id,
         kind: 'route',
-        name: `${method} ${routePath}`,
-        qualifiedName: `${filePath}::route:${routePath}`,
+        name: `${r.method} ${r.path}`,
+        // A controller that declares no template takes its base class's, which
+        // postExtract reads once every file is in: the qualified name keeps
+        // what the route is made of until then (inheritedControllerRoutes).
+        qualifiedName: r.inherit
+          ? `${filePath}::aspnet-base:${JSON.stringify({ ...r.inherit, method: r.method })}`
+          : `${filePath}::route:${r.path}`,
         filePath,
-        startLine: line,
-        endLine: line,
+        startLine: r.line,
+        endLine: r.line,
         startColumn: 0,
-        endColumn: match[0].length,
+        endColumn: r.length,
         language: 'csharp',
         updatedAt: now,
-      };
-      nodes.push(routeNode);
-
-      // Next method declaration (skip stacked attributes; C# puts the return type
-      // before the name). Bounded so we don't grab a far one.
-      const tail = safe.slice(match.index + match[0].length, match.index + match[0].length + 600);
-      const methodMatch = tail.match(/(?:public|private|protected|internal)\s+[\w<>,\s\[\]?.]+?\s+(\w+)\s*\(/);
-      if (methodMatch) {
-        references.push({
-          fromNodeId: routeNode.id,
-          referenceName: methodMatch[1]!,
-          referenceKind: 'references',
-          line,
-          column: 0,
-          filePath,
-          language: 'csharp',
-        });
-      }
+      });
+      references.push({
+        fromNodeId: id,
+        referenceName: r.handler,
+        referenceKind: 'references',
+        line: r.line,
+        column: 0,
+        filePath,
+        language: 'csharp',
+      });
     }
+
+    let match: RegExpExecArray | null;
 
     // Minimal APIs: app.MapGet("/path", handler)
     const minimalRegex = /\.Map(Get|Post|Put|Patch|Delete)\s*\(\s*"([^"]+)"\s*,\s*([^,)]+)/g;
@@ -323,11 +315,68 @@ export const aspnetResolver: FrameworkResolver = {
     return { nodes, references };
   },
 
-  /** Route names only the whole repository can give: FastEndpoints constant paths, endpoint-group prefixes. */
+  /** Route names only the whole repository can give: FastEndpoints constant paths, endpoint-group prefixes, inherited controller templates. */
   postExtract(context: ResolutionContext): Node[] {
-    return [...fastEndpointConstantRoutes(context), ...endpointGroupRoutes(context)];
+    return [...fastEndpointConstantRoutes(context), ...endpointGroupRoutes(context), ...inheritedControllerRoutes(context)];
   },
 };
+
+/** The mark of a route whose controller declares no `[Route]` of its own: what it is made of, as JSON. */
+const INHERITED_ROUTE = '::aspnet-base:';
+
+/**
+ * A controller with no `[Route]` of its own takes the templates of the
+ * nearest base class that declares any — jellyfin's controllers derive from
+ * `BaseJellyfinApiController`, whose `[Route("[controller]")]` names
+ * `/Audio/{itemId}/stream` — wherever that base is declared, and its area the
+ * same way. Only the first such template names the route; with none, the
+ * route is the action's alone. Idempotent: the qualified name keeps what the
+ * route is made of.
+ */
+function inheritedControllerRoutes(context: ResolutionContext): Node[] {
+  const updates: Node[] = [];
+  const bases = new Map<string, InheritedBase>();
+  for (const route of context.getNodesByKind('route')) {
+    if (route.language !== 'csharp') continue;
+    const at = route.qualifiedName.indexOf(INHERITED_ROUTE);
+    if (at < 0) continue;
+    let made: AspnetInherit & { method: string };
+    try {
+      made = JSON.parse(route.qualifiedName.slice(at + INHERITED_ROUTE.length)) as typeof made;
+    } catch {
+      continue;
+    }
+    const base = inheritedBase(made.base, context, bases, 0);
+    const name = `${made.method} ${aspnetRoutePath(base.template, made.template, made.controller, made.action, made.area ?? base.area)}`;
+    if (name !== route.name) updates.push({ ...route, name });
+  }
+  return updates;
+}
+
+interface InheritedBase {
+  template: string | null;
+  area: string | null;
+}
+
+/** The first `[Route]` template and the `[Area]` the C# class `name` passes to its subclasses: its own, or a base's (a few levels up). */
+function inheritedBase(name: string, context: ResolutionContext, memo: Map<string, InheritedBase>, depth: number): InheritedBase {
+  const hit = memo.get(name);
+  if (hit) return hit;
+  // A cycle, or a lookup already under way, finds nothing.
+  const found: InheritedBase = { template: null, area: null };
+  memo.set(name, found);
+  for (const decl of context.getNodesByName(name)) {
+    if (decl.language !== 'csharp' || decl.kind !== 'class') continue;
+    const content = context.readFile(decl.filePath);
+    const declared = content ? aspnetDeclaredTemplates(stripCommentsForRegex(content, 'csharp'), name) : null;
+    if (!declared) continue;
+    const above = declared.next && depth < 4 ? inheritedBase(declared.next, context, memo, depth + 1) : null;
+    found.template ??= declared.templates[0] ?? above?.template ?? null;
+    found.area ??= declared.area ?? above?.area ?? null;
+    if (found.template !== null) break;
+  }
+  return found;
+}
 
 /**
  * A FastEndpoints route named by a constant (`Post(CreateContributorRequest.Route)`)
