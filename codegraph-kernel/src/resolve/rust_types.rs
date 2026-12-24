@@ -436,7 +436,7 @@ impl KernelResolver {
                 Ok(None)
             }
             "tuple_pattern" | "slice_pattern" => {
-                let places = (0..pattern.child_count()).filter_map(|i| pattern.child(i)).filter(|n| n.is_named() || n.kind() == "_");
+                let places = (0..pattern.child_count()).filter_map(|i| pattern.child(i)).filter(|n| (n.is_named() || n.kind() == "_") && !n.kind().ends_with("_comment"));
                 for (i, c) in places.enumerate() {
                     let ty = value.as_ref().and_then(|v| {
                         let t = v.text.trim().trim_start_matches('&').trim();
@@ -457,7 +457,7 @@ impl KernelResolver {
                 let path = ty.map(|t| rust_text(t, text)).unwrap_or("");
                 let leaf = path.rsplit("::").next().unwrap_or(path);
                 let fields: Vec<_> = (0..pattern.child_count()).filter_map(|i| pattern.child(i))
-                    .filter(|n| (n.is_named() || n.kind() == "_") && Some(n.id()) != ty.map(|n| n.id()))
+                    .filter(|n| (n.is_named() || n.kind() == "_") && !n.kind().ends_with("_comment") && Some(n.id()) != ty.map(|n| n.id()))
                     .collect();
                 for (i, c) in fields.into_iter().enumerate() {
                     let field_name = c.child_by_field_name("name").map(|n| rust_text(n, text));

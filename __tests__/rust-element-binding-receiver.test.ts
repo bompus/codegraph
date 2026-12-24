@@ -164,6 +164,26 @@ pub fn nested(all: &Vec<Rpc>, controls: &Vec<Control>) {
     expect(callersOf('Rpc')).toEqual(['drained', 'filtered', 'from_method', 'pairs', 'pairs_in_a_loop', 'reversed']);
     expect(callersOf('Control')).toEqual(['nested']);
   });
+
+  it('reads past comments between arguments, parameters and tuple places', async () => {
+    await index(`
+pub fn before_the_first(result: Result<Rpc, Failure>) {
+    result.map_or_else(/* error */ |e| e.stop(), |v| { let _ = v; });
+}
+pub fn beside_the_parameter(all: &mut Vec<Rpc>) {
+    all.iter_mut().for_each(|/* each */ r| { let _ = r.stop(); });
+}
+pub fn in_a_tuple(all: &mut Vec<Rpc>) {
+    all.iter_mut().enumerate().for_each(|(/* place */ _, r)| { let _ = r.stop(); });
+}
+pub fn in_empty_arguments(mut next: Option<Control>) {
+    if let Some(r) = next.take(/* leaves None */) { let _ = r.stop(1); }
+}
+`);
+    expect(callersOf('Rpc')).toEqual(['beside_the_parameter', 'in_a_tuple']);
+    expect(callersOf('Failure')).toEqual(['before_the_first']);
+    expect(callersOf('Control')).toEqual(['in_empty_arguments']);
+  });
 });
 
 describe('a pattern over a borrowed or taken Option binds what the Option holds', () => {
