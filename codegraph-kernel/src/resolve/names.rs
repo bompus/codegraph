@@ -1379,9 +1379,23 @@ impl KernelResolver {
         };
 
         let segments: Vec<&str> = caller.qualified_name.split("::").collect();
-        let start = if MEMBER_OWNER_KINDS.contains(&caller.kind.as_str()) { segments.len() } else { segments.len() - 1 };
+        // A constructor function's own `this.m()` reads its methods too.
+        let start = if MEMBER_OWNER_KINDS.contains(&caller.kind.as_str())
+            || (receiver == ReceiverKind::Slf && caller.kind == "function"
+                && self.js_value_owns_members(&caller.qualified_name, &members(&caller.qualified_name), r)?)
+        { segments.len() } else { segments.len() - 1 };
         for i in (1..=start).rev() {
             let scope = segments[..i].join("::");
+            // `this.m()` in a member of a JS/TS owner that is no type
+            // declaration: the owner's own `m`, as a class's would be.
+            if receiver == ReceiverKind::Slf && i == start {
+                let found = members(&scope);
+                if self.js_value_owns_members(&scope, &found, r)? {
+                    if let Some(own) = found.into_iter().find(|c| c.file_path == r.file_path) {
+                        return Ok(Some(own));
+                    }
+                }
+            }
             let type_decls = self.types_named(&scope, &r.language)?;
             if type_decls.is_empty() {
                 // `this.`/`super.` name a class member; only a bare call sees locals.
@@ -1435,6 +1449,24 @@ impl KernelResolver {
             }
         }
         Ok(None)
+    }
+
+    /// JS/TS also hang members on what is no type declaration: a constructor
+    /// function given methods (`Ctor.prototype.m = function () {…}`,
+    /// `Ctor.m = …`), and an object literal's owner (`const api = { load() {…}
+    /// }`, `module.exports = {…}`). Such a `scope` is its members' `this` when
+    /// the caller's file holds both it and the member called.
+    fn js_value_owns_members(&mut self, scope: &str, found: &[Arc<KNode>], r: &ResolveRefIn) -> Res<bool> {
+        if !is_js_family(&r.language) {
+            return Ok(false);
+        }
+        let holds = |kind: &str| found.iter().any(|c| c.file_path == r.file_path && c.kind == kind);
+        let (method, function) = (holds("method"), holds("function"));
+        if !method && !function {
+            return Ok(false);
+        }
+        Ok(self.nodes_by_qualified_name(scope)?.iter().any(|n| n.file_path == r.file_path
+            && (matches!(n.kind.as_str(), "variable" | "constant") || (n.kind == "function" && method))))
     }
 
     /// The receiver a call site's line names: `render()`, `this.render()`,

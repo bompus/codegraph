@@ -2289,7 +2289,10 @@ impl KernelResolver {
         r: &ResolveRefIn,
         local_name: &str,
     ) -> Res<Option<Arc<KNode>>> {
-        if !is_static_member_container(&container.kind) {
+        // A JS constructor function's static methods (`Model.insertMany =
+        // function () {…}`) are reached the same way; what it nests is not.
+        let constructor_fn = container.kind == "function" && is_js_family(&container.language);
+        if !is_static_member_container(&container.kind) && !constructor_fn {
             return Ok(None);
         }
         let chain = js_slice(&r.reference_name, utf16_len(local_name) + 1);
@@ -2303,7 +2306,7 @@ impl KernelResolver {
         let candidates: Vec<Arc<KNode>> = self
             .nodes_by_qualified_name(&member_qn)?
             .iter()
-            .filter(|n| n.file_path == container.file_path)
+            .filter(|n| n.file_path == container.file_path && (!constructor_fn || (n.kind == "method" && n.is_static)))
             .cloned()
             .collect();
         if candidates.is_empty() {
