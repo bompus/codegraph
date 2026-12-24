@@ -1341,7 +1341,7 @@ Ok(self.dart_member_of(type_name, method, r, false)?
             .iter()
             .filter(|m| {
                 m.kind == "method"
-                    && same_language_family(&m.language, &r.language)
+                    && member_reaches(m, r)
                     && (m.qualified_name == want
                         || (!exact && m.qualified_name.ends_with(&format!("::{}", want))))
             })
@@ -1552,7 +1552,7 @@ Ok(self.dart_member_of(type_name, method, r, false)?
         let mut members: Vec<Arc<KNode>> = self
             .nodes_by_qualified_name(&format!("{}::{}", ty.qualified_name, method))?
             .iter()
-            .filter(|m| m.kind == "method" && same_language_family(&m.language, &r.language))
+            .filter(|m| m.kind == "method" && member_reaches(m, r))
             .cloned()
             .collect();
         // An extension member is qualified by its receiver type's written
@@ -1570,7 +1570,7 @@ Ok(self.dart_member_of(type_name, method, r, false)?
                 let extension: Vec<Arc<KNode>> = self
                     .nodes_by_qualified_name(&format!("{}::{}", ty.name, method))?
                     .iter()
-                    .filter(|m| m.kind == "method" && same_language_family(&m.language, &r.language))
+                    .filter(|m| m.kind == "method" && member_reaches(m, r))
                     .cloned()
                     .collect();
                 members.extend(extension);
