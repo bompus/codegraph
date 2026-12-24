@@ -1,0 +1,82 @@
+/**
+ * A Pascal call written on an expression, `FBoxes[0].Writers[1].Add(…)` or
+ * `(Obj as TWriter).Add(…)`, goes to the routine of the type that expression
+ * has, not to another class's routine of the name nearer the call.
+ */
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import CodeGraph from '../src/index';
+
+/** Each call's receiver, and the class whose `Add` it is, or null. */
+const CALLS: Array<[string, string | null]> = [
+  ['(Obj as TWriter)', 'TWriter'],
+  ['TWriter(Obj)', 'TWriter'],
+  ['FList.Items[0]', 'TWriter'],
+  ['FBoxes[1].Writers[0]', 'TWriter'],
+  ['FBoxes[1].Theirs[0]', 'TNames'],
+  ['FUnknown[0]', null],
+];
+const body = (header: string, lines = '') => `procedure ${header};\nbegin\n${lines}end;\n`;
+const FILES: Record<string, string> = {
+  'Writers.pas': `unit Writers;
+interface
+type
+  TWriter = class
+    procedure Add(const S: string);
+  end;
+  TWriterList = class
+    property Items[I: Integer]: TWriter read GetItem;
+  end;
+  TBox = class
+    Writers: array of TWriter;
+    Theirs: array of Jobs.TNames;
+  end;
+implementation
+${body('TWriter.Add(const S: string)')}end.
+`,
+  'Jobs.pas': `unit Jobs;
+interface
+uses Writers;
+type
+  TNames = class
+    procedure Add(const S: string);
+  end;
+  TJob = class
+    FList: TWriterList;
+    FBoxes: array of TBox;
+    FUnknown: TStringListArray;
+    procedure Add(Obj: TObject);
+  end;
+implementation
+${body('TNames.Add(const S: string)')}${body('TJob.Add(Obj: TObject)', CALLS.map(([receiver]) => `  ${receiver}.Add('x');\n`).join(''))}end.
+`,
+};
+
+describe('a Pascal call on an expression', () => {
+  let root = '';
+  let cg: CodeGraph | undefined;
+  beforeAll(async () => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-pascal-receiver-types-'));
+    for (const [rel, content] of Object.entries(FILES)) fs.writeFileSync(path.join(root, rel), content);
+    cg = await CodeGraph.init(root, { index: true });
+  }, 60_000);
+  afterAll(() => {
+    cg?.close();
+    if (root) fs.rmSync(root, { recursive: true, force: true });
+  });
+  /** What the calls of `Add` on the line of Jobs.pas that holds `text` reach. */
+  function reached(text: string): string[] {
+    const line = FILES['Jobs.pas']!.split('\n').findIndex((l) => l.includes(text)) + 1;
+    return cg!.getNodesInFile('Jobs.pas').flatMap((n) => cg!.getOutgoingEdges(n.id))
+      .filter((e) => e.kind === 'calls' && e.line === line)
+      .map((e) => cg!.getNode(e.target)!)
+      .filter((n) => n.name === 'Add')
+      .map((n) => n.qualifiedName);
+  }
+
+  it.each(CALLS)('%s.Add is %s', (receiver, owner) => {
+    expect(reached(`  ${receiver}.Add(`)).toEqual(owner ? [`${owner}::Add`] : []);
+  });
+});
