@@ -233,10 +233,12 @@ export function isBusyAnswer(result: ToolResult): boolean {
  * is a slow query. The second used to be reported as the first, "waited 45s
  * in the queue", by a pool with every worker but one idle.
  */
-function busyGuidance(waitedMs: number, ranMs?: number): ToolResult {
+function busyGuidance(waitedMs: number, ranMs?: number, crashedMs = 0): ToolResult {
   const secs = (ms: number): number => Math.max(1, Math.round(ms / 1000));
   const lead = ranMs === undefined
-    ? `CodeGraph is busy serving other concurrent requests right now (this call waited ${secs(waitedMs)}s in the queue). ` +
+    ? `CodeGraph is busy serving other concurrent requests right now (${crashedMs >= 1000
+      ? `a worker ran this call for ${secs(crashedMs)}s and stopped; it is waiting for another`
+      : `this call waited ${secs(waitedMs)}s in the queue`}). ` +
       `This is NOT an error and the index is fine — wait a few seconds and retry this exact call; it will return normally. `
     : `CodeGraph is still working on this call: it has run for ${secs(ranMs)}s without finishing` +
       (waitedMs >= 1000 ? `, after ${secs(waitedMs)}s waiting for a free worker` : '') + `. ` +
@@ -594,10 +596,11 @@ export class QueryPool {
     const { waited, ran } = timeSplit(job, now);
     if (job.startedAt === undefined) {
       this.log(
-        `${job.toolName} was answered "busy" after ${logSecs(waited)} in the queue: no worker was free ` +
+        `${job.toolName} was answered "busy" after ${logSecs(waited)} in the queue` +
+        (ran >= 1000 ? `, after a worker had run it for ${logSecs(ran)} and crashed` : '') + `: no worker was free ` +
         `(${this.inflight.size} of ${this.workers.size} running a call, ${this.queue.filter((queued) => !queued.settled).length} waiting).`,
       );
-      this.settle(job, busyGuidance(waited));
+      this.settle(job, busyGuidance(waited, undefined, ran));
       return;
     }
     this.log(
