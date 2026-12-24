@@ -214,6 +214,8 @@ export interface KernelResolverConfig {
   scopedAliases?: { dir: string; map: KernelAliasMapIn }[];
   workspaces?: KernelWorkspaceIn;
   goModules?: { modulePath: string; dir: string }[];
+  /** The folder PHP's `$_SERVER['DOCUMENT_ROOT']` names, project-relative ('' for the root). */
+  phpWebRoot?: string;
   cppIncludeDirs?: string[];
   nodeBuiltinSpecifiers: string[];
   frameworksActive: boolean;
