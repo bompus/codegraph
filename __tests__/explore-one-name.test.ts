@@ -34,9 +34,8 @@ const res = { send: function (body: string) { return body; } };
 res.send('x');
 `,
   'src/moved.ts': 'export function movedHelper() {\n  return 1;\n}\n',
-  // sixty files with three users each, more than one map holds
   'src/busy.ts': 'export function busyHelper(n: number) {\n  return n;\n}\n',
-  ...Object.fromEntries(Array.from({ length: 60 }, (_, i) => [
+  ...Object.fromEntries(Array.from({ length: 60 }, (_, i) => [ // three users in each of 60 files: more than a map holds
     `src/users/with-a-long-directory-name/user-number-${i}.ts`,
     `import { busyHelper } from '../../busy';\n${[1, 2, 3].map((k) => `export function userOfTheHelper${i}x${k}() { return busyHelper(${k}); }`).join('\n')}\n`,
   ])),
