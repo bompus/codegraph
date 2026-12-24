@@ -21,6 +21,7 @@ import { safeJsonParse } from '../utils';
 import { getStemVariants, isTestFile, kindBonus, nameMatchBonus, scorePathRelevance } from '../search/query-utils';
 import { parseQuery, boundedEditDistance } from '../search/query-parser';
 import { isGeneratedFile } from '../extraction/generated-detection';
+import { CROSS_PROCESS_EDGE_SQL } from '../resolution/cross-process-links';
 import { splitIdentifierSegments } from '../search/identifier-segments';
 import { isModuleKey, referenceNameTail, MEMBER_TAIL_SQL, MODULE_PARKED_SQL } from './reference-tail';
 import { ParameterFlowQueries } from './parameter-flow-queries';
@@ -457,9 +458,6 @@ export const DOMINANT_FILE_SQL = `
  * made per batch rather than for every file with an in-file edge.
  */
 const DOMINANT_FILE_BATCH = 20;
-
-/** Links that cross to another process though their metadata carries no `tier`, as a SQL list. */
-const UNMARKED_BOUNDARY_SYNTHESIZERS = "'queue-job', 'celery-dispatch', 'sidekiq-dispatch', 'laravel-job', 'http-external'";
 
 /**
  * Query builder for the knowledge graph database
@@ -3743,12 +3741,10 @@ export class QueryBuilder {
    * `contains` is excluded: a parent containing a symbol does not *depend* on
    * it. One indexed query (idx_nodes_file_path + idx_edges_target_kind).
    *
-   * `skipTiers` leaves out the edges that cross a process boundary: a client's
-   * HTTP call onto its server's route or a socket event onto its handler (their
-   * metadata carries `tier`), a queue job onto its consumer, a request to an
-   * outside URL. An event a process sends itself stays. Test selection wants
-   * that: a frontend's tests mock the backend they call, so a backend change
-   * doesn't affect them (#3320).
+   * `skipTiers` leaves out the edges between two programs
+   * ({@link CROSS_PROCESS_EDGE_SQL}). Test selection wants that: a frontend's
+   * tests mock the backend they call, so a backend change doesn't affect them
+   * (#3320).
    */
   getDependentFilePaths(filePath: string, opts: { skipTiers?: boolean } = {}): string[] {
     const sql = `SELECT DISTINCT src.file_path AS fp
@@ -3758,9 +3754,7 @@ export class QueryBuilder {
       WHERE tgt.file_path = ?
         AND e.kind != 'contains'
         AND src.file_path != ?${opts.skipTiers ? `
-        AND (e.metadata IS NULL OR (json_extract(e.metadata, '$.tier') IS NULL
-          AND IFNULL(json_extract(e.metadata, '$.synthesizedBy'), '') NOT IN (${UNMARKED_BOUNDARY_SYNTHESIZERS})
-          AND NOT (e.kind = 'references' AND IFNULL(json_extract(e.metadata, '$.synthesizedBy'), '') = 'tauri-event')))` : ''}`;
+        AND NOT ${CROSS_PROCESS_EDGE_SQL}` : ''}`;
     const rows = this.db.prepare(sql).all(filePath, filePath) as Array<{ fp: string }>;
     return rows.map((r) => r.fp);
   }
