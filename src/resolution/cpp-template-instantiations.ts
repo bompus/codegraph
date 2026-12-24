@@ -13,13 +13,15 @@
  *
  *  - The template that declares the parameter is the class template around the
  *    reference or, for a member defined outside its class, the one whose head
- *    matches `C<T>::`; or the function template the reference is in.
+ *    matches `C<T>::`; or the function template the reference is in. A gtest
+ *    `TYPED_TEST(Fixture, Name)` body's `TypeParam` is the fixture's first.
  *  - An alias of a member of a parameter counts as that member, `using KeyGen =
  *    typename T::KeyGen;`, and so does a variable declared with such a type:
  *    `shard.Clear()` on a `CacheShard& shard`.
  *  - Its instantiations are wherever `Name<…>` is written and `Name` is that
  *    class by C++ lookup: a base clause, a variable, member or `new`, an
- *    alias, `template class Name<Foo>;`. A function template's are the calls the
+ *    alias, `template class Name<Foo>;`, gtest's `::testing::Types` through
+ *    `TYPED_TEST_SUITE`. A function template's are the calls the
  *    graph holds, read for the `f<Foo>(…)` they write, or for the type of the
  *    argument that decides what `f(x)` deduces.
  *  - An argument that is itself a parameter of a template around the site is
@@ -87,6 +89,8 @@ const CLASS_HEAD = new RegExp(String.raw`\b(?:class|struct|union)\b\s*${CLASS_SP
 /** The template head a class keyword follows: `template <class T> EXPORT `. */
 const HEAD_BEFORE_CLASS = new RegExp(String.raw`\btemplate\s*<([^;{}]*)>\s*${CLASS_SPECIFIER}*$`);
 
+/** gtest's macros that give a typed fixture its list of types, with the fixture. */
+const TYPED_SUITE = /\b(?:TYPED_TEST_(?:SUITE|CASE)\s*\(|INSTANTIATE_TYPED_TEST_(?:SUITE|CASE)_P\s*\(\s*[A-Za-z_]\w*\s*,)\s*((?:::\s*)?[A-Za-z_]\w*(?:\s*::\s*[A-Za-z_]\w*)*)\s*,/g;
 /** How the index names a class it reads no name for, such as a specialization. */
 const ANONYMOUS = '<anonymous>';
 /** A class declaration that writes template arguments after its name, up to the `<`. */
@@ -223,6 +227,9 @@ class TemplateInstantiations {
   private includedBy: Map<string, string[]> | null = null;
   /** The C and C++ files that write each name before a `<`. */
   private readonly filesNaming = new Map<string, string[]>();
+  /** The files that use gtest's typed tests, and the suites they give types, by the fixture's last name. */
+  private readonly typedFiles: string[] = [];
+  private suites: Map<string, Array<{ file: string; offset: number; fixture: string }>> | null = null;
   private scanned = 0;
 
   constructor(
@@ -248,7 +255,12 @@ class TemplateInstantiations {
         // (A copy: V8 keeps a whole text alive for a part of it.)
         else this.filesNaming.set(`_${name}`.slice(1), [file]);
       }
-      if (text.includes('template')) declared.set(file, new Set([...cppTypeNamesDeclared(text)].map((n) => `_${n}`.slice(1))));
+      const typed = text.includes('TYPED_TEST');
+      if (typed) this.typedFiles.push(file);
+      if (!typed && !text.includes('template')) continue;
+      const types = new Set([...cppTypeNamesDeclared(text)].map((n) => `_${n}`.slice(1)));
+      if (typed) types.add('TypeParam');
+      declared.set(file, types);
     }
     return declared;
   }
@@ -329,6 +341,65 @@ class TemplateInstantiations {
     return out;
   }
 
+  /** The class a name in a macro's arguments names, from the place it is written. */
+  private fixtureClass(name: string, place: Place): Node | null {
+    const found = this.named(name.replace(/\s+/g, ''), place);
+    return found && CLASS_KINDS.has(found.kind) ? found : null;
+  }
+
+  /** The typed fixture a gtest `TYPED_TEST` body is a member of, with `TypeParam` as its first parameter. */
+  private typedTestTemplate(caller: Node): Template | null {
+    if (caller.kind !== 'function' || !/^TYPED_TEST(?:_P)?$/.test(caller.name)) return null;
+    const head = this.lines(caller.filePath).slice(caller.startLine - 1, caller.startLine + 1).join(' ');
+    const fixture = /\bTYPED_TEST(?:_P)?\s*\(\s*((?:::\s*)?[A-Za-z_]\w*(?:\s*::\s*[A-Za-z_]\w*)*)\s*,/.exec(head)?.[1];
+    const found = fixture && this.fixtureClass(fixture, {
+      filePath: caller.filePath, line: caller.startLine, column: 0, fromNodeId: caller.id, scope: scopeOf(caller.qualifiedName), templates: [], parameters: new Set(),
+    });
+    return found ? this.classTemplate(found, [{ name: 'TypeParam', pack: false, fallback: null }], null) : null;
+  }
+
+  /** The instantiations `TYPED_TEST_SUITE(Fixture, Types)` writes for a fixture: one per listed type. */
+  private typedLists(template: Template): Argument[][] {
+    if (!this.suites) {
+      this.suites = new Map();
+      for (const file of this.typedFiles) {
+        const source = this.source(file);
+        for (const m of source?.text.matchAll(TYPED_SUITE) ?? []) {
+          if (this.isDirective(file, source!.lineAt(m.index!))) continue;
+          const fixture = m[1]!.replace(/\s+/g, '');
+          const last = fixture.slice(fixture.lastIndexOf(':') + 1);
+          this.suites.set(last, [...(this.suites.get(last) ?? []), { file, offset: m.index! + m[0].length, fixture }]);
+        }
+      }
+    }
+    return (this.suites.get(template.node.name) ?? []).flatMap(({ file, offset, fixture }) => {
+      const found = this.fixtureClass(fixture, this.placeAt(file, offset));
+      return found?.qualifiedName === template.node.qualifiedName && this.sees(file, template.node) ? this.typeList(file, offset, 0).map((arg) => [arg]) : [];
+    });
+  }
+
+  /** The types a `::testing::Types<…>` written at `offset` of `file` lists, directly or through an alias of it. */
+  private typeList(file: string, offset: number, hops: number): Argument[] {
+    const source = this.source(file);
+    if (!source || hops > 3) return [];
+    const { text, lineAt } = source;
+    const from = text.slice(offset, offset + HEAD_WINDOW);
+    const end = /[,;)]/.exec(from)?.index ?? 0;
+    const list = /\bTypes\s*</.exec(from);
+    if (list && list.index < Math.max(end, 1)) {
+      const open = offset + list.index + list[0].length - 1;
+      const close = closingAngle(text, open);
+      const place = this.placeAt(file, open);
+      return close < 0 ? [] : argumentsBetween(text, open, close).map((a) => ({ text: a.text, place: { ...place, line: lineAt(a.offset) } }));
+    }
+    const alias = this.named(from.slice(0, end).replace(/\s+/g, ''), this.placeAt(file, offset), true);
+    const declaring = alias?.kind === 'type_alias' ? this.source(alias.filePath) : null;
+    if (!alias || !declaring) return [];
+    let start = 0;
+    for (let i = 1; i < alias.startLine; i++) start = declaring.text.indexOf('\n', start) + 1;
+    return this.typeList(alias.filePath, start + alias.startColumn, hops + 1);
+  }
+
   /** The templates around a declaration, innermost first, each with the parameters its body sees. */
   templatesAround(node: Node): readonly Template[] {
     const hit = this.templates.get(node.id);
@@ -353,6 +424,8 @@ class TemplateInstantiations {
         else out.push(...this.outOfLineTemplates(node, heads));
       }
     }
+    const typed = this.typedTestTemplate(node);
+    if (typed) out.push(typed);
     if (around) out.push(...this.templatesAround(around));
     return out;
   }
@@ -548,6 +621,7 @@ class TemplateInstantiations {
         else out.instantiations.push(args.map((a) => ({ text: a.text, place: { ...place, line: source.lineAt(a.offset) } })));
       }
     }
+    if (template.kind === 'class') out.instantiations.push(...this.typedLists(template));
     return out;
   }
 
