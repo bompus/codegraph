@@ -7,7 +7,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import CodeGraph from '../src/index';
-import { cutKeepingNamed, namedSymbols } from '../src/mcp/explore-named';
+import { asksOnlyForNamed, cutKeepingNamed, namedSymbols, sizeToNamed } from '../src/mcp/explore-named';
 import { ToolHandler } from '../src/mcp/tools';
 import type { Node } from '../src/types';
 
@@ -92,6 +92,75 @@ describe('the cut', () => {
   });
 });
 
+describe('an answer sized to the names', () => {
+  const symbols = (query: string) => namedSymbols(query, (name) => INDEX.filter((n) => n.name === name));
+  const only = (query: string) => asksOnlyForNamed(query, symbols(query));
+
+  it('is for a query of two or more names and nothing else', () => {
+    for (const query of ['getNodeById openStore', 'who calls getNodeById and openStore?', 'src/db.ts getNodeById FileStore.openStore']) expect(only(query), query).toBe(true);
+    // One name; a topic beside the names; a plain word that is a symbol; a name the index does not have.
+    for (const query of ['getNodeById', 'getNodeById openStore retries', 'getNodeById openStore timeout', 'getNodeById openStore missingName', 'getNodeById openStore 重试逻辑', 'getNodeById openStore кэш']) expect(only(query), query).toBe(false);
+  });
+
+  const TEXT = `**Exploration: q**
+
+Found 9 symbols across 4 files.
+
+**Blast radius — what depends on these**
+- \`getNodeById\` (src/db.ts:4) — 3 callers in \`src/a.ts\`
+- \`other\` (src/db.ts:9) — 1 caller
+**Relationships**
+**calls:**
+- loadAll → getNodeById
+- other → another
+- ... and 40 more
+**extends:**
+- Other → Base
+**Source Code**
+**\`src/db.ts\`** — other(calls), getNodeById(function)
+- \`other\` (function) :9
+- \`getNodeById\` (function) :4 — (id: string): Node
+- (+5 more symbols in this file)
+
+\`\`\`typescript
+4\texport function getNodeById(id: string) {
+5\t  return db.get(id);
+6\t}
+9\tfunction other() {}
+\`\`\`
+
+**\`src/x.ts\`** — unrelated(function)
+- \`unrelated\` (function) :1
+**Not shown above — explore these names for their source**
+- src/y.ts: far:3`;
+  const HEAD = ['**Exploration: q**', '', 'Found 9 symbols across 4 files.', '', '**Blast radius — what depends on these**', '- `getNodeById` (src/db.ts:4) — 3 callers in `src/a.ts`',
+    '**Relationships**', '**calls:**', '- loadAll → getNodeById', '**Source Code**', '**`src/db.ts`**', '- `getNodeById` (function) :4 — (id: string): Node'];
+  const TAIL = ['', '> Only what you named is shown. The search also found 7 other symbols and 2 other files; add a name or a topic to the query to see more.'];
+  const NONE = new Set<string>();
+  const byId = (endLine: number) => [{ name: 'getNodeById', definitions: [node('getNodeById', 'src/db.ts', 4, { endLine })] }];
+
+  it('keeps their callers, links and rows, and counts what it leaves out', () => {
+    expect(sizeToNamed(TEXT, byId(6), NONE, false).split('\n')).toEqual([...HEAD, ...TAIL]);
+  });
+
+  it('shows a short body the answer holds whole', () => {
+    expect(sizeToNamed(TEXT, byId(6), NONE, true).split('\n')).toEqual([...HEAD, '4\texport function getNodeById(id: string) {', '5\t  return db.get(id);', '6\t}', ...TAIL]);
+    // Line 7 is not in the answer; the other is too long.
+    for (const end of [7, 14]) expect(sizeToNamed(TEXT, byId(end), NONE, true).split('\n')).toEqual([...HEAD, ...TAIL]);
+  });
+
+  it('keeps what a file the query names holds, when none of the names are in it', () => {
+    expect(sizeToNamed(TEXT, byId(6), new Set(['src/x.ts']), false)).toContain('**`src/x.ts`**\n- `unrelated` (function) :1\n');
+  });
+
+  it('keeps a line the query gave, and a guessed link to a name', () => {
+    const text = TEXT.replace('- (+5 more', '- line :10\n- (+5 more').replace('- other → another', '- other → getNodeById [name match, unverified]');
+    const sized = sizeToNamed(text, byId(6), NONE, false);
+    expect(sized).toContain('**`src/db.ts`**\n- `other` (function) :9\n- `getNodeById` (function) :4 — (id: string): Node\n- line :10\n- (+5 more symbols in this file)\n');
+    expect(sized).toContain('- other → getNodeById [name match, unverified]');
+  });
+});
+
 describe('codegraph_explore', () => {
   let dir: string;
   let cg: CodeGraph;
@@ -101,6 +170,7 @@ describe('codegraph_explore', () => {
     const busy = Array.from({ length: 60 }, (_, i) => `export function auditTrailStep${i}(entry: string, options: Record<string, unknown>): string { return entry + ${i}; }`);
     fs.writeFileSync(path.join(dir, 'audit.ts'), `${busy.join('\n')}\nexport function flushAuditTrail(): void { ${Array.from({ length: 60 }, (_, i) => `auditTrailStep${i}('', {});`).join(' ')} }\n`);
     fs.writeFileSync(path.join(dir, 'wait.ts'), 'export function timeout(): void {}\n');
+    fs.writeFileSync(path.join(dir, 'moved.ts'), 'export function movedFirst(): number {\n  return 1;\n}\nexport function movedSecond(): number {\n  return 2;\n}\n');
     cg = await CodeGraph.init(dir, { index: true });
   });
   afterAll(() => { cg.close(); fs.rmSync(dir, { recursive: true, force: true }); });
@@ -117,5 +187,28 @@ describe('codegraph_explore', () => {
     const top = map.slice(map.indexOf('**Named in the query**'), map.indexOf('Found '));
     expect(top).not.toContain('timeout');
     expect(await explore(names.join(' '), 'source')).not.toContain('**Named in the query**');
+  });
+
+  it('answers a query of two names with those two', async () => {
+    const map = await explore('auditTrailStep3 auditTrailStep7', 'map');
+    expect(map).toMatch(/`auditTrailStep3` \(function\) :4\b[^\n]*\n4\texport function auditTrailStep3\(/);
+    expect(map).toContain('- `auditTrailStep7` (audit.ts:8) — 1 caller');
+    expect(map).not.toMatch(/^- `auditTrailStep4`/m);
+    expect(map).toMatch(/> Only what you named is shown\. The search also found \d+ other symbols/);
+    expect(await explore('wait.ts auditTrailStep3 auditTrailStep7', 'map')).toContain('**`wait.ts`**\n- `timeout` (function) :1');
+    expect(map.length).toBeLessThan((await explore('auditTrailStep3 auditTrailStep7 entries', 'map')).length);
+  });
+
+  it('keeps the full map when a file it shows changed since it was indexed', async () => {
+    const file = path.join(dir, 'moved.ts');
+    fs.writeFileSync(file, `// a line more\n${fs.readFileSync(file, 'utf8')}`);
+    const map = await explore('movedFirst movedSecond', 'map');
+    expect(map).toContain('⚠');
+    expect(map).not.toMatch(/^\d+\t/m);
+    expect(map).not.toContain('Only what you named');
+  });
+
+  it('does not call source shown that a map leaves out', async () => {
+    expect(await explore('auditTrailStep3 flushAuditTrail entries', 'map')).not.toMatch(/included above|source above is/);
   });
 });
