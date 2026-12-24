@@ -889,6 +889,9 @@ pub struct KernelResolver {
     /// dartSupertypesOf, by type name.
     vb: vbnet::VbMemo,
     pascal: pascal_scope::PasMemo,
+    /// By file (receivers.rs).
+    pascal_routines: HashMap<String, Rc<receivers::PascalRoutineLines>>,
+    pascal_names: HashMap<(String, String), Rc<receivers::PascalName>>,
     js_objects: js_objects_upstream::JsObjects,
     /// enclosing_scope_start_line for each line of a file, by language and file.
     scope_starts: Lru<Rc<Vec<i64>>>,
@@ -1271,6 +1274,8 @@ impl KernelResolver {
             php_anonymous_memo: HashMap::new(),
             vb: vbnet::VbMemo::default(),
             pascal: pascal_scope::PasMemo::default(),
+            pascal_routines: HashMap::new(),
+            pascal_names: HashMap::new(),
             js_objects: Default::default(),
             scope_starts: Lru::new(32),
             dart_libraries: Default::default(),
