@@ -8,6 +8,8 @@
 const MAX_ARGUMENT_LIST = 64 * 1024;
 /** How far a `template <…>` head may run; one that runs longer is not read. */
 const MAX_TEMPLATE_HEAD = 1000;
+/** How far a `typedef` may run, the body of the type it defines included. */
+const MAX_TYPEDEF = 4000;
 
 const isWord = (code: number): boolean =>
   (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code === 95;
@@ -145,6 +147,9 @@ export interface CppTemplateParameter {
   fallback: string | null;
 }
 
+/** What an unnamed parameter ends with, which is no name: `typename`, `unsigned long`, `auto`. */
+const TYPE_WORD = /^(?:typename|class|void|bool|char|wchar_t|char8_t|char16_t|char32_t|short|int|long|float|double|signed|unsigned|auto|const|volatile)$/;
+
 /** The parameters of a `template <…>` head, from what its brackets hold. */
 export function cppTemplateParametersIn(inner: string): CppTemplateParameter[] {
   if (!inner.trim()) return [];
@@ -153,7 +158,7 @@ export function cppTemplateParametersIn(inner: string): CppTemplateParameter[] {
     const declared = stripCppTemplateArguments(own < 0 ? item : item.slice(0, own));
     const name = /([A-Za-z_]\w*)\s*$/.exec(declared)?.[1];
     return {
-      name: name && name !== 'typename' && name !== 'class' ? name : null,
+      name: name && !TYPE_WORD.test(name) ? name : null,
       pack: declared.includes('...'),
       fallback: own < 0 ? null : item.slice(own + 1).trim(),
     };
@@ -171,7 +176,7 @@ function pastRequires(text: string): string {
     at += /^\s*(?:!\s*)?(?:(?:::\s*)?[A-Za-z_]\w*(?:\s*::\s*[A-Za-z_]\w*)*)?/.exec(text.slice(at))![0].length;
     for (let open = /^\s*[<({]/.exec(text.slice(at)); open; open = /^\s*[<({]/.exec(text.slice(at))) {
       const from = at + open[0].length - 1;
-      const close = walk(text, from, text.length, (c, i, angles, others) => i > from && (text[from] === '<' ? c === '>' && angles === 1 && others === 0 : ')}'.includes(c) && others === 1));
+      const close = walk(text, from, text.length, (c, i, angles, others) => i > from && (text[from] === '<' ? c === '>' && angles === 1 && others === 0 && text[i - 1] !== '-' : ')}'.includes(c) && others === 1));
       if (close < 0) return text;
       at = close + 1;
     }
@@ -212,10 +217,17 @@ export function cppTypeNamesDeclared(text: string): Set<string> {
     if (close > open) for (const p of cppTemplateParametersIn(text.slice(open + 1, close))) if (p.name) names.add(p.name);
   }
   for (const m of text.matchAll(/\busing\s+([A-Za-z_]\w*)\s*(?:\[\[[^\]]*\]\]\s*)?=(?!=)/g)) names.add(m[1]!);
-  for (const m of text.matchAll(/\btypedef\b([^;{}]*(?:\{[^{}]*\})?[^;{}]*);/g)) {
-    // `(*Handler)` of a pointer to a function; else the last name, past an array's bounds.
-    const name = /\(\s*(?:\w+\s*::\s*)*[*&^]+\s*(?:const\s+)?([A-Za-z_]\w*)\s*\)/.exec(m[1]!)?.[1] ?? /([A-Za-z_]\w*)\s*(?:\[[^\]]*\]\s*)*$/.exec(m[1]!)?.[1];
-    if (name) names.add(name);
+  for (const m of text.matchAll(/\btypedef\b/g)) {
+    const from = m.index! + m[0].length;
+    const end = walk(text, from, Math.min(text.length, from + MAX_TYPEDEF), (c, _i, _angles, others) => c === ';' && others === 0);
+    // The declarators, after the body of a type it defines: `typedef struct {…} X, *Y;`.
+    const declarators = end < 0 ? '' : text.slice(from, end).replace(/^[\s\S]*\}/, '');
+    for (const declarator of splitTopLevel(declarators)) {
+      // `(*Handler)` of a pointer to a function or a member; else the last name, past a function's parameters and an array's bounds.
+      const name = /\(\s*(?:\w+\s*::\s*)*[*&^]+\s*(?:const\s+)?([A-Za-z_]\w*)\s*\)/.exec(declarator)?.[1] ??
+        /([A-Za-z_]\w*)\s*(?:\[[^\]]*\]\s*)*$/.exec(declarator.replace(/\([^()]*\)\s*(?:const\s*)?$/, ''))?.[1];
+      if (name) names.add(name);
+    }
   }
   return names;
 }

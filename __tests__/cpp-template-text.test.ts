@@ -114,6 +114,7 @@ describe('a template head', () => {
     ['requires Integral<T>'],
     ['requires (sizeof(T) > 1) && std::integral<T>'],
     ['requires requires(T t) { t.x(); } || !Small<T>'],
+    ['requires Same<decltype(f)->x, T>'],
     ['__attribute__((visibility("default")))'],
     ['__declspec(dllexport) static'],
   ])('reads past %s', (between) => {
@@ -128,6 +129,15 @@ describe('a template head', () => {
   it("gives a parameter its own default, not one of a template it is, nor a comparison's", () => {
     expect(heads('template <template <typename U = int> class TT = Foo, int N = (1 < 2 ? 3 : 4), class Z>', 'class C {')[0]!.map((p) => `${p.name}=${p.fallback}`))
       .toEqual(['TT=Foo', 'N=(1 < 2 ? 3 : 4)', 'Z=null']);
+  });
+
+  it('names no unnamed parameter after its type', () => {
+    expect(heads('template <int, unsigned long, auto, const char*, class T, int N>', 'class C {')[0]!.map((p) => p.name)).toEqual([null, null, null, null, 'T', 'N']);
+  });
+
+  it('collects every shape of typedef', () => {
+    const text = 'typedef void Fn(int);\ntypedef struct { struct { int y; } Inner; } Outer, *OuterPtr;\ntypedef int Row[4];\ntypedef void (Host::*Method)(int) const;';
+    expect([...cppTypeNamesDeclared(text)].sort()).toEqual(['Fn', 'Method', 'Outer', 'OuterPtr', 'Row']);
   });
 
   it('collects the names a file declares as parameters or aliases', () => {
