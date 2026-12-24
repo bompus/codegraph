@@ -265,3 +265,44 @@ describe('a C# extension method is in reach of a call', () => {
     expect(cg!.getOutgoingEdges(fn.id).filter((e) => e.kind === 'calls').map((e) => cg!.getNode(e.target)!.name)).toEqual(expected);
   });
 });
+
+describe('a C# extension method of a long class header, or of one of two classes of a name', () => {
+  let root = '';
+  let cg: CodeGraph | undefined;
+
+  beforeAll(async () => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-cs-ext-names-'));
+    const parameters = Array.from({ length: 14 }, (_, i) => `    int part${i}`).join(',\n');
+    fs.writeFileSync(path.join(root, 'Long.cs'), `namespace Core;
+
+public interface IMailer { }
+
+public class Mailer(
+${parameters}
+) : IMailer
+{
+}
+
+public static class MailerExtensions { public static void Ping(this IMailer mailer) { } }
+
+public class LongHeader { public void Go(Mailer mailer) { mailer.Ping(); } }
+`);
+    fs.writeFileSync(path.join(root, 'A.cs'), 'namespace A;\n\npublic static class Extensions { public static void Shout(this object o) { } }\n');
+    fs.writeFileSync(path.join(root, 'B.cs'), 'namespace B;\n\npublic static class Extensions { public static void Shout(this string s) { } }\n');
+    fs.writeFileSync(path.join(root, 'Use.cs'), 'using static A.Extensions;\n\nnamespace C;\n\npublic class Use { public void Go(string s) { s.Shout(); } }\n');
+    cg = await CodeGraph.init(root, { index: true });
+  }, 60_000);
+
+  afterAll(() => {
+    cg?.close();
+    if (root) fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it.each([
+    ['LongHeader', ['Core::MailerExtensions::Ping']],
+    ['Use', ['A::Extensions::Shout']],
+  ])('%s links %j', (name, expected) => {
+    const go = cg!.getNodesByKind('method').find((n) => n.qualifiedName.endsWith(`::${name}::Go`))!;
+    expect(cg!.getOutgoingEdges(go.id).filter((e) => e.kind === 'calls').map((e) => cg!.getNode(e.target)!.qualifiedName)).toEqual(expected);
+  });
+});
