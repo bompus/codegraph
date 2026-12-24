@@ -12,6 +12,7 @@ import { UnresolvedRef,  ResolutionContext, ImportMapping } from './types';
 import { applyAliases, aliasAndBaseUrlCandidates, type AliasMap } from './path-aliases';
 import { resolveWorkspaceImport, workspaceImportTargets, type WorkspaceImportTargets } from './workspace-packages';
 import { readDirEntries } from '../directory';
+import { readRegularFileSync } from '../file-limits';
 
 /**
  * Extension resolution order by language
@@ -329,6 +330,23 @@ export function isExternalImport(
 }
 
 /**
+ * The importers whose relative import of a folder reads the folder's
+ * `package.json` `main`, as Node and the bundlers do. Nix (`/default.nix`),
+ * Python (`/__init__.py`) and the rest load a folder their own way.
+ */
+const FOLDER_MAIN_LANGUAGES: ReadonlySet<Language> = new Set<Language>(['javascript', 'typescript', 'tsx', 'jsx']);
+
+/** A `package.json`'s `main`, a leading byte-order mark skipped as Node skips it; null when it has none or doesn't parse. */
+export function packageJsonMain(text: string): string | null {
+  try {
+    const main = (JSON.parse(text.replace(/^\uFEFF/, '')) as { main?: unknown } | null)?.main;
+    return typeof main === 'string' && main.trim() ? main.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Resolve a relative import
  */
 function resolveRelativeImport(
@@ -363,8 +381,18 @@ function resolveRelativeImport(
   const relativePath = path.relative(projectRoot, basePath).replace(/\\/g, '/');
 
   // Try each extension
+  let mainTried = !FOLDER_MAIN_LANGUAGES.has(language);
   for (const ext of extensions) {
     if (relativePath === '' && !ext.startsWith('/')) continue;
+    // A folder's `package.json` `main` comes before its index files, as Node
+    // loads a folder.
+    if (ext.startsWith('/') && !mainTried) {
+      mainTried = true;
+      const main = packageJsonMain(context.readFile(relativePath === '' ? 'package.json' : `${relativePath}/package.json`) ?? '');
+      const entry = main && path.posix.normalize(path.posix.join(relativePath, main));
+      const hit = entry && entry !== '.' && !entry.startsWith('..') ? indexedTarget(entry, language, context) : null;
+      if (hit) return hit;
+    }
     const candidatePath = relativePath === '' ? ext.slice(1) : relativePath + ext;
     if (context.fileExists(candidatePath)) {
       return candidatePath;
@@ -748,7 +776,7 @@ export function loadCppIncludeDirsFromCompileDB(projectRoot: string): string[] |
 /** The include directories the compilation database at `dbPath` names; null when it can't be read. */
 export function readCompileDbIncludeDirs(dbPath: string, projectRoot: string): string[] | null {
   try {
-    const content = fs.readFileSync(dbPath, 'utf-8');
+    const content = readRegularFileSync(dbPath, 'utf-8');
     const entries = JSON.parse(content) as Array<{
       directory: string;
       command?: string;
