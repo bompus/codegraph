@@ -1,7 +1,8 @@
 /**
  * A call written in the arguments of a Rust expression macro — `format!`,
  * `assert_eq!`, `vec!`, `write!`, `println!`, `json!` — links as it does
- * outside one (#3251). A macro with a syntax of its own is left alone.
+ * outside one, and a variant path in a `matches!` pattern references its enum
+ * (#3251). A macro with a syntax of its own is left alone.
  */
 import { afterEach, describe, expect, it } from 'vitest';
 import * as fs from 'node:fs';
@@ -46,6 +47,35 @@ function outOf(graph: CodeGraph, fn: string): string[] {
 }
 
 const ISSUE = `use serde_json::json;
+use std::fmt;
+
+pub enum Code {
+    Bad,
+    Good,
+}
+
+impl Code {
+    pub fn is_known(self) -> bool {
+        matches!(self, Code::Bad | Code::Good)
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Code::Bad => "bad",
+            Code::Good => "good",
+        }
+    }
+}
+
+pub struct Error {
+    code: Code,
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "error {}", self.code.as_str())
+    }
+}
 
 fn label() -> String {
     "x".to_string()
@@ -80,9 +110,11 @@ fn plain() -> String {
 }
 
 fn main() {
-    println!("{} {} {:?}", in_format(), plain(), in_vec());
+    let e = Error { code: Code::Good };
+    println!("{e} {} {} {:?}", in_format(), plain(), in_vec());
     in_assert();
     let _ = in_json();
+    let _ = Code::Good.is_known();
 }
 `;
 
@@ -93,7 +125,13 @@ describe('Rust: calls in the arguments of an expression macro (#3251)', () => {
     expect(outOf(graph, 'in_assert')).toEqual(['calls count']);
     expect(outOf(graph, 'in_vec')).toEqual(['calls size']);
     expect(outOf(graph, 'in_json')).toEqual(['calls count', 'calls label']);
+    expect(outOf(graph, 'fmt')).toContain('calls Code::as_str');
     expect(outOf(graph, 'main')).toEqual(expect.arrayContaining(['calls in_format', 'calls in_vec', 'calls plain']));
+  });
+
+  it('references an enum through the variants of a matches! pattern', async () => {
+    const graph = await index(ISSUE);
+    expect([...new Set(outOf(graph, 'is_known'))]).toEqual(['references Code']);
   });
 
   it('leaves a macro with a syntax of its own, a pattern\'s tuple variant and a literal\'s method alone', async () => {
@@ -119,9 +157,19 @@ fn main() { let _ = guarded(None); untouched(); }
     for (const call of ['<Foo as Bar>::make()', '(helper)()', '(*helper)(1)']) {
       expect(calls(`assert_eq!(${call}, 1);`), call).toEqual(calls(`${call};`));
     }
+    // Broken off in the middle, a macro names nothing and stops nothing.
+    expect(tryKernelExtract('a.rs', 'fn f() { format!("{}", ready()); matches!(é }', 'rust')!.unresolvedReferences.map((r) => r.referenceName)).toEqual(['ready']);
+    // The comma of a subject's type arguments does not start the pattern; a `<` is no bracket.
+    expect(calls('matches!(from_str::<Map<K, Vec<V>>>(text()), Ok(_));').sort()).toEqual(['from_str', 'text']);
+    expect(calls('matches!(a() < b(), Some(_) if c());')).toEqual(['a', 'b', 'c']);
     for (const call of ['foo::<{ SIZE }>()', 'Foo::<{ SIZE }>::bar()']) {
       expect(calls(`assert_eq!(${call}, 1);`), call).toEqual(calls(`${call};`));
     }
+    const owner = tryKernelExtract('a.rs', 'impl Code { fn f(self) -> bool { matches!(self, Self::Bad | Self::T(_)) } }', 'rust')!;
+    expect(owner.unresolvedReferences.map((r) => `${r.referenceKind} ${r.referenceName}`)).toEqual(['references Code', 'references Code']);
+    // A function named like a primitive type, and an attribute in a pattern.
+    expect(calls('assert_eq!(str(1), 2);')).toEqual(['str']);
+    expect(calls('matches!(a, #[cfg(unix)] Some(_) if ready());')).toEqual(['ready']);
     expect(calls('assert!(a < b && b > ::std::cmp::min(a, b));')).toEqual(['::std::cmp::min']);
     // What a cast or an await ends is an operand: the `|` or `<` after it opens nothing.
     expect(calls('assert_eq!(flags as u32 | build_mask(), 9);')).toEqual(['build_mask']);
