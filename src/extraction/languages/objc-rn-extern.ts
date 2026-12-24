@@ -191,14 +191,16 @@ function scanShimBody(source: string, from: number, spans: Array<[number, number
     if (close < 0) return -1;
     // What follows the invocation: a body (leave the macro), a `;` (its own), or the next thing.
     let after = close + 1;
-    while (after < source.length && /\s/.test(source[after]!)) after++;
+    for (let c = source[after]; c !== undefined && (c === '/' || /\s/.test(c)); c = source[after]) {
+      const past = skipCommentOrLiteral(source, after);
+      if (c === '/' && past === after) break;
+      after = Math.max(past, after + 1);
+    }
     if (source[after] === '{') {
       i = close + 1;
       continue;
     }
-    let stop = close + 1;
-    while (source[stop] === ' ' || source[stop] === '\t') stop++;
-    stop = source[stop] === ';' ? stop + 1 : close + 1;
+    const stop = source[after] === ';' ? after + 1 : close + 1;
     spans.push([i, stop]);
     i = stop;
   }

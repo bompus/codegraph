@@ -65,6 +65,13 @@ describe('the rewrite of a React Native extern shim', () => {
     for (const i of [0, 1, 2, 4, 11, 12, 13, 14, 15, 16, 17]) expect(after[i], `line ${i + 1}`).toBe(before[i]);
   });
 
+  it('reads past a comment after a macro to its body or its `;`', () => {
+    const shim = (line: string) => `@interface RCT_EXTERN_MODULE(Box, RCTViewManager)\n${line}\n@end\n`;
+    const body = 'RCT_CUSTOM_VIEW_PROPERTY(text, NSString, BoxView) /* setter */ { view.text = json; }';
+    expect(rewriteRctExternShims(shim(body)).split('\n')[1]).toBe(body);
+    expect(rewriteRctExternShims(shim('RCT_EXTERN_METHOD(open) /* it */ ;')).split('\n')[1]!.trim()).toBe('');
+  });
+
   it('takes the time of the file, not of its square', () => {
     const big = `@interface RCT_EXTERN_MODULE(Big, NSObject)\n${Array.from({ length: 120_000 }, (_, i) => `RCT_EXTERN_METHOD(thing${i}:(NSString *)name)\n`).join('')}@end\n`;
     const started = Date.now();
