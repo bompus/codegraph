@@ -158,6 +158,8 @@ interface Job {
   enqueuedAt: number;
   /** When a worker took the call; unset while it waits in the queue. */
   startedAt?: number;
+  /** How long workers that crashed on the call had run it. */
+  crashedMs?: number;
   /** When the backstop answered the caller "busy" with the call unfinished. */
   busyAt?: number;
   softTimer?: NodeJS.Timeout;
@@ -254,6 +256,12 @@ const DEFAULT_SLOW_CALL_LOG_MS = 10_000;
 /** Seconds to one decimal, for a log line. */
 function logSecs(ms: number): string {
   return `${(Math.max(0, ms) / 1000).toFixed(1)}s`;
+}
+
+/** A call's time so far, by whether a worker was on it: one that crashed on it was. */
+function timeSplit(job: Job, now: number): { waited: number; ran: number } {
+  const ran = (job.crashedMs ?? 0) + now - (job.startedAt ?? now);
+  return { waited: now - job.enqueuedAt - ran, ran };
 }
 
 export class QueryPool {
@@ -512,6 +520,7 @@ export class QueryPool {
     if (job) {
       if (job.retries < this.maxRetries && this.healthy) {
         job.retries++;
+        job.crashedMs = (job.crashedMs ?? 0) + Date.now() - (job.startedAt ?? Date.now());
         job.startedAt = undefined; // waiting again, for the worker that replaces this one
         this.queue.unshift(job); // head of line — retry promptly
       } else {
@@ -582,34 +591,35 @@ export class QueryPool {
   private answerBusy(job: Job): void {
     const now = Date.now();
     job.busyAt = now;
+    const { waited, ran } = timeSplit(job, now);
     if (job.startedAt === undefined) {
       this.log(
-        `${job.toolName} was answered "busy" after ${logSecs(now - job.enqueuedAt)} in the queue: no worker was free ` +
+        `${job.toolName} was answered "busy" after ${logSecs(waited)} in the queue: no worker was free ` +
         `(${this.inflight.size} of ${this.workers.size} running a call, ${this.queue.filter((queued) => !queued.settled).length} waiting).`,
       );
-      this.settle(job, busyGuidance(now - job.enqueuedAt));
+      this.settle(job, busyGuidance(waited));
       return;
     }
     this.log(
-      `${job.toolName} was answered "busy" after ${logSecs(now - job.enqueuedAt)}: it waited ${logSecs(job.startedAt - job.enqueuedAt)} ` +
-      `for a worker and has been running for ${logSecs(now - job.startedAt)}. The worker stays on it until it finishes.`,
+      `${job.toolName} was answered "busy" after ${logSecs(now - job.enqueuedAt)}: it waited ${logSecs(waited)} ` +
+      `for a worker and has been running for ${logSecs(ran)}. The worker stays on it until it finishes.`,
     );
-    this.settle(job, busyGuidance(job.startedAt - job.enqueuedAt, now - job.startedAt));
+    this.settle(job, busyGuidance(waited, ran));
   }
 
   /** A worker has finished `job`: log it when it was slow, or when its caller had stopped waiting. */
   private noteFinished(job: Job): void {
     const now = Date.now();
-    const started = job.startedAt ?? now;
+    const { waited, ran } = timeSplit(job, now);
     if (job.busyAt !== undefined) {
       this.log(
-        `${job.toolName} finished after running ${logSecs(now - started)}; its caller had been answered "busy" ` +
+        `${job.toolName} finished after running ${logSecs(ran)}; its caller had been answered "busy" ` +
         `${logSecs(now - job.busyAt)} earlier.`,
       );
     } else if (!job.settled && now - job.enqueuedAt >= this.slowCallLogMs) {
       this.log(
         `Slow call: ${job.toolName} took ${logSecs(now - job.enqueuedAt)} ` +
-        `(waited ${logSecs(started - job.enqueuedAt)} for a worker, ran ${logSecs(now - started)}).`,
+        `(waited ${logSecs(waited)} for a worker, ran ${logSecs(ran)}).`,
       );
     }
   }

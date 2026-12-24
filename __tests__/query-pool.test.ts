@@ -305,6 +305,23 @@ describe('QueryPool', () => {
       await pool.destroy();
     });
 
+    it('the time a crashed worker ran counts as running, not as waiting', async () => {
+      const lines: string[] = [];
+      let first: FakeWorker | undefined;
+      const pool = new QueryPool({
+        root: '/x', size: 1, softTimeoutMs: 1500, startSettleMs: 20, log: (l) => lines.push(l),
+        createWorker: () => { const w = new FakeWorker(() => ({ hang: true })); first ??= w; return w; },
+      });
+      const answer = pool.run('codegraph_explore', { query: 'q' });
+      await sleep(1200);
+      first!.emitExit();
+      expect(text(await answer)).not.toMatch(/waiting for a free worker/);
+      const [, waited, ran] = /it waited (\d+\.\d)s for a worker and has been running for (\d+\.\d)s/.exec(lines[0]!)!;
+      expect(Number(waited)).toBeLessThan(0.6);
+      expect(Number(ran)).toBeGreaterThanOrEqual(1.2);
+      await pool.destroy();
+    });
+
     it('a call retried after its worker crashed counts as waiting again until a worker takes it', async () => {
       const lines: string[] = [];
       let made = 0;
