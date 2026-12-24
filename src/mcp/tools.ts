@@ -39,7 +39,7 @@ import {
 import type { PendingFile } from '../sync';
 import type { Node, Edge, SearchResult, Subgraph, NodeKind, GraphStats, Language } from '../types';
 import type { NodeSpan } from '../db/queries';
-import { cutKeepingNamed, namedSymbols, type NamedSymbol } from './explore-named';
+import { asksOnlyForNamed, cutKeepingNamed, namedSymbols, sizeToNamed, type NamedSymbol } from './explore-named';
 import { isDistinctiveIdentifier, isQueryNameToken, isTestFile, isTestPath, normalizeNameToken, splitAtCjkSwitches, STOP_WORDS } from '../search/query-utils';
 import { groupDefinitions, isQualifiedSymbol, lastQualifierPart, matchesSymbol, qualifiedSymbolMatches } from '../graph/symbol-lookup';
 import { goPackageReaderFor } from '../graph/go-package';
@@ -751,7 +751,9 @@ export function compactExploreText(
       continue;
     }
 
-    if (/^> \*\*Complete source for .*included above|source above is verbatim|do NOT re-read/i.test(line)) {
+    if (/^> \*\*Complete source for .*included above|source above is verbatim|do NOT re-read/i.test(line)
+      // A map shows no source, whole or trimmed.
+      || (mode === 'map' && /^> \*\*Verbatim source for .*included above|source above is complete and verbatim/i.test(line))) {
       continue;
     }
 
@@ -765,8 +767,9 @@ export function compactExploreText(
           if (mode === 'snippets') out.push(line);
           continue;
         }
-        // Injected symbol rows sit outside the fence, one per selected symbol.
-        if (line.startsWith('- ')) {
+        // Injected symbol rows sit outside the fence, one per selected symbol;
+        // an answer sized to named symbols has short bodies and a last note too.
+        if (line.startsWith('- ') || /^\d+\t/.test(line) || line.startsWith('> Only what you named')) {
           out.push(line);
           continue;
         }
@@ -9915,7 +9918,14 @@ export class ToolHandler {
       }
       finalText = injectCompactSymbolTables(finalText, tables);
       const named = mode === 'map' ? namedSymbols(matchQuery, (name) => cg.getNodesByName(name)) : [];
-      finalText = compactExploreText(finalText, mode, nodeServed, named);
+      const compact = (text: string) => compactExploreText(text, mode, nodeServed, named);
+      if (asksOnlyForNamed(matchQuery, named)) {
+        // Short bodies only when everything still fits with them.
+        const [withBodies, without] = [true, false].map((bodies) => compact(sizeToNamed(finalText, named, matchQuery, bodies)));
+        finalText = withBodies!.includes('(compact response truncated;') ? without! : withBodies!;
+      } else {
+        finalText = compact(finalText);
+      }
     }
 
     // Emit the allocation diagnostic from the FINAL text, so per-file bytes and
