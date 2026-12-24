@@ -203,10 +203,9 @@ impl KernelResolver {
             real = bound.last().unwrap().clone();
         } else {
             let bound = self.rust_use_path_at(path[0], &r.file_path, at);
-            if bound.is_none() {
-                let from = self.rust_module_at(&r.file_path, r.line, r.column);
-                foreign = self.rust_head_is_foreign(path[0], &from);
-            }
+            let head = bound.as_ref().and_then(|p| p.first()).map_or(path[0], String::as_str).to_string();
+            let from = self.rust_module_at(&r.file_path, r.line, r.column);
+            foreign = self.rust_head_is_foreign(&head, &from);
             root = bound.and_then(|p| p.first().cloned()).unwrap_or_else(|| path[0].to_string());
             real = ty.to_string();
         }

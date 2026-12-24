@@ -115,4 +115,25 @@ pub mod inner {
     expect(links('through_glob')).toEqual(['references src/shapes.rs:2 Graph::counts']);
     expect(links('plain')).toEqual(['references src/lib.rs:5 Graph::counts']);
   });
+
+  it('ends at a head whose modules glob and alias each other', async () => {
+    const links = await linksOf({
+      'src/lib.rs': `pub mod a;
+pub mod b;
+use a::*;
+pub use aaa::item as bbb;
+pub use bbb::item as aaa;
+pub struct Entry;
+impl Entry { pub fn go(&self) {} pub fn new() -> Entry { Entry } }
+pub fn through(v: aaa::Entry) { v.go(); }
+pub fn made() { missing::Entry::new(); }
+pub fn passed(v: Vec<u8>) { v.into_iter().map(bbb::Entry::new); }
+pub fn held(v: b::Entry) { v.go(); }
+`,
+      'src/a.rs': 'pub use crate::b::*;\npub use ccc::item as ddd;\n',
+      'src/b.rs': 'pub use crate::a::*;\npub use ddd::item as ccc;\npub struct Entry;\nimpl Entry { pub fn go(&self) {} }\n',
+    });
+    for (const fn of ['through', 'made', 'passed']) expect(links(fn), fn).toEqual([]);
+    expect(links('held')).toEqual(['calls src/b.rs:4 Entry::go']);
+  });
 });
