@@ -243,6 +243,31 @@ describe('linked git worktrees below the indexed folder (#3495)', () => {
       expect(indexed(cg)).toEqual(['a.ts']);
     });
 
+    it('indexes an edit wherever the first index lists the file, and nowhere else', async () => {
+      const bare = temp('bare');
+      git(ws, 'clone', '-q', '--bare', 'app', path.join(bare, '.git'));
+      const only = temp('only');
+      for (const topic of ['one', 'two']) {
+        git(bare, 'worktree', 'add', '-q', path.join(bare, topic), '-b', topic);
+        git(path.join(ws, 'app'), 'worktree', 'add', '-q', path.join(only, topic), '-b', topic);
+      }
+      // git lists this root, and never a worktree in it, whatever its repo.
+      const listed = temp('listed');
+      makeRepo(listed);
+      git(path.join(ws, 'app'), 'worktree', 'add', '-q', path.join(listed, 'one'), '-b', 'inside');
+      for (const [root, expected] of [[bare, ['one/a.ts', 'two/a.ts']], [only, ['one/a.ts', 'two/a.ts']], [listed, ['a.ts']]] as const) {
+        const cg = await open(root);
+        expect(indexed(cg)).toEqual(expected);
+        fs.writeFileSync(path.join(root, 'one/a.ts'), 'export function edited() {}\n');
+        await cg.sync({ paths: ['one/a.ts'] });
+        expect(indexed(cg)).toEqual(expected);
+        expect(cg.getNodesByKind('function').some((n) => n.name === 'edited')).toBe(root !== listed);
+        const watcher = await watch(root);
+        __emitWatchEventForTests(root, 'one/a.ts');
+        expect(pending(watcher)).toEqual(root === listed ? [] : ['one/a.ts']);
+      }
+    });
+
     it('sees a worktree that took the place of a folder it has just synced', async () => {
       const cg = await open(ws);
       write(path.join(ws, 'swap/s.ts'), 'export function swapped() {}\n');

@@ -989,6 +989,8 @@ class LinkedWorktreeProbe {
   private clear = new Set<string>();
   /** When the memo was started, on the monotonic clock. */
   private since = 0;
+  /** Whether git lists the root, asked once a worktree is met: git skips every one, the walk only a second checkout. */
+  private gitLists: boolean | undefined;
 
   constructor(private readonly rootDir: string) {}
 
@@ -1003,6 +1005,7 @@ class LinkedWorktreeProbe {
   /** Ask every folder again. A scoped sync starts from what is on disk now. */
   forget(): void {
     this.clear.clear();
+    this.gitLists = undefined;
   }
 
   private isLinkedWorktree(dir: string): boolean {
@@ -1020,7 +1023,11 @@ class LinkedWorktreeProbe {
     } catch {
       st = undefined; // unreadable: not a worktree we can name
     }
-    if (st?.isFile() && gitFileNamesWorktree(gitFile)) return true;
+    if (st?.isFile() && gitFileNamesWorktree(gitFile)) {
+      // The answer the full scan gives, or a file would be in one and out of the other.
+      this.gitLists ??= gitListsRoot(this.rootDir);
+      if (this.gitLists || isSecondCheckout(path.dirname(gitFile), this.rootDir)) return true;
+    }
     this.clear.add(dir);
     return false;
   }
@@ -1691,6 +1698,24 @@ function gitRepoPrefix(dir: string): string {
   return prefix;
 }
 
+function gitToplevel(rootDir: string): string {
+  return execFileSync(
+    'git',
+    ['rev-parse', '--show-toplevel'],
+    { cwd: rootDir, encoding: 'utf-8', timeout: 5000, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true }
+  ).trim();
+}
+
+/** Whether git lists the files of `rootDir`, as {@link getGitVisibleFiles} decides it: the walk does otherwise. */
+function gitListsRoot(rootDir: string): boolean {
+  try {
+    const gitRoot = gitToplevel(rootDir);
+    return path.resolve(gitRoot) === path.resolve(rootDir) || !isIgnoredByEnclosingRepo(rootDir);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Get all files visible to git (tracked + untracked but not ignored).
  * Respects .gitignore at all levels (root, subdirectories) and descends into
@@ -1702,11 +1727,7 @@ function getGitVisibleFiles(rootDir: string, onManifestEvidence?: (evidence: Man
     // Check if the project directory is gitignored by a parent repo.
     // When rootDir lives inside a parent git repo that ignores it,
     // `git ls-files` returns nothing — fall back to filesystem walk.
-    const gitRoot = execFileSync(
-      'git',
-      ['rev-parse', '--show-toplevel'],
-      { cwd: rootDir, encoding: 'utf-8', timeout: 5000, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true }
-    ).trim();
+    const gitRoot = gitToplevel(rootDir);
 
     if (path.resolve(gitRoot) !== path.resolve(rootDir) && isIgnoredByEnclosingRepo(rootDir)) {
       // Directory is gitignored by parent repo — fall back to filesystem walk
