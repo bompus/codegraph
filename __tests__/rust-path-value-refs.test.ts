@@ -1,10 +1,25 @@
 /**
- * What the native walker keeps of a Rust function passed through its path
+ * What the native walker, and the generic one that reads files nested too
+ * deeply for it, keep of a Rust function passed through its path
  * (`map(Graph::counts)`): the whole path, placed at its last segment. Which
  * item it names is the resolver's (rust-method-path-value.test.ts).
  */
-import { expect, it } from 'vitest';
+import { afterEach, beforeAll, expect, it } from 'vitest';
+import { extractFromSource } from '../src/extraction';
+import { initGrammars, loadGrammarsForLanguages } from '../src/extraction/grammars';
 import { tryKernelExtract } from '../src/extraction/kernel';
+
+const kernelSetting = process.env.CODEGRAPH_KERNEL;
+
+beforeAll(async () => {
+  await initGrammars();
+  await loadGrammarsForLanguages(['rust']);
+});
+
+afterEach(() => {
+  if (kernelSetting === undefined) delete process.env.CODEGRAPH_KERNEL;
+  else process.env.CODEGRAPH_KERNEL = kernelSetting;
+});
 
 const SOURCE = `
 pub struct Graph { n: u32 }
@@ -23,9 +38,15 @@ fn report(g: Option<&Graph>, v: Vec<u32>, mut h: Holder) {
 }
 `;
 
-it.each([['LF', SOURCE], ['CRLF', SOURCE.replace(/\n/g, '\r\n')]])('keeps a function passed through its path (%s)', (_eol, source) => {
+it.each([
+  ['native', 'LF', SOURCE],
+  ['native', 'CRLF', SOURCE.replace(/\n/g, '\r\n')],
+  ['generic', 'LF', SOURCE],
+])('keeps a function passed through its path (%s walker, %s)', (walker, _eol, source) => {
+  if (walker === 'generic') process.env.CODEGRAPH_KERNEL = '0';
+  const extracted = walker === 'generic' ? extractFromSource('path-values.rs', source, 'rust') : tryKernelExtract('path-values.rs', source, 'rust')!;
   const lines = source.split('\n');
-  const values = tryKernelExtract('path-values.rs', source, 'rust')!.unresolvedReferences
+  const values = extracted.unresolvedReferences
     .filter((r) => r.referenceKind === 'function_ref' && r.referenceName.includes('::'))
     .map((r) => `${r.referenceName}@${lines[r.line - 1]!.slice(r.column).match(/^\w+/)?.[0]}`);
   // No variant, constant, generic path, path with a comment in it, or called path.

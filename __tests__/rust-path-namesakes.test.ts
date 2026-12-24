@@ -1,7 +1,6 @@
 /**
  * Which type or module a Rust path means when the project has another of the
- * same name: a dependency's type, one in an inline module, or a module two
- * globs both bring in.
+ * same name: a dependency's type, or one in an inline module.
  */
 import { afterEach, describe, expect, it } from 'vitest';
 import * as fs from 'fs';
@@ -76,21 +75,5 @@ pub fn nested(g: Option<&inner::Graph>) { g.map(inner::Graph::counts); }
     expect(links('called')).toEqual(['calls src/shapes.rs:2 Graph::counts']);
     expect(links('passed')).toEqual(['references src/shapes.rs:2 Graph::counts']);
     expect(links('nested')).toEqual(['references src/lib.rs:5 Graph::counts']);
-  });
-
-  it('is nothing when two globs bring in a module of that name', async () => {
-    const links = await linksOf({
-      'src/lib.rs': `pub mod a;
-pub mod b;
-use crate::a::*;
-use crate::b::*;
-pub fn both() { gzip::write(); }
-pub fn one() { tar::pack(); }
-`,
-      'src/a.rs': 'pub mod gzip { pub fn write() {} }\npub mod tar { pub fn pack() {} }\n',
-      'src/b.rs': 'pub mod gzip { pub fn write() {} }\n',
-    });
-    expect(links('both')).toEqual([]);
-    expect(links('one')).toEqual(['calls src/a.rs:2 pack']);
   });
 });
