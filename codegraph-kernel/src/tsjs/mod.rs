@@ -14,6 +14,7 @@ mod bindings;
 mod calls;
 mod tstypes;
 mod frameworks;
+mod data_members;
 mod extractors;
 mod fnref;
 use crate::walker::named_kids;
@@ -225,6 +226,8 @@ struct Walker<'t> {
     object_path_owners: HashMap<u32, String>,
     /// ownsObjectLiterals: false for a generated or minified bundle (#2300).
     owns_objects: bool,
+    /// Every byte offset where a comment could begin, read when first asked (data_members.rs).
+    comment_marks: std::cell::OnceCell<Vec<usize>>,
     /// The functions and classes each scope declares, by (scope row, name):
     /// what a `Ctor.prototype.m = function () {…}` or `Ctor.m = function () {…}`
     /// written in that scope hangs its method on (#2966).
@@ -287,6 +290,7 @@ impl<'t> Walker<'t> {
             vue_store_file: None,
             object_path_owners: HashMap::new(),
             owns_objects: !util::is_generated_file(file_path) && !util::is_minified_content(file_path, source),
+            comment_marks: std::cell::OnceCell::new(),
             md_ref_keys: HashSet::new(),
             later_exports: HashMap::new(),
             import_decls: HashMap::new(),
@@ -513,14 +517,10 @@ impl<'t> Walker<'t> {
             self.extract_import(node);
             self.tables.reexport_imports += self.tables.node_count - nodes_before;
             self.emit_re_export_refs(node);
-        } else if kind == "export_statement" && self.looks_like_vue_store_file() {
-            // Vuex MODULE default export (`export default { actions: {…} }`).
-            if let Some(exported) = node.child_by_field_name("value") {
-                if matches!(exported.kind(), "object" | "object_expression") {
-                    self.extract_store_collection_methods(exported);
-                    skip_children = true;
-                }
-            }
+        } else if kind == "export_statement" && self.extract_default_export_object(node) {
+            // `export default { … }`: a Vuex module, or any other object with
+            // function members.
+            skip_children = true;
         } else if kind == "call_expression" {
             self.extract_call(node);
         } else if kind == "new_expression" {

@@ -780,7 +780,7 @@ impl<'t> Walker<'t> {
             );
             if let Some(row) = var_row {
                 self.extract_variable_type_annotation(child, row);
-
+                self.extract_object_data_members(value, row, kind, &name);
             }
 
             // A named object literal owns its function members, exported or
@@ -894,7 +894,7 @@ impl<'t> Walker<'t> {
     /// named by its static key — `load() {…}`, `load: () => {…}`,
     /// `load: function () {…}`, `load: function* () {…}`. None for every other
     /// member (a computed key, a value, a shorthand, a spread).
-    fn owned_member_function(&self, member: Node<'t>) -> Option<(Node<'t>, String)> {
+    pub(super) fn owned_member_function(&self, member: Node<'t>) -> Option<(Node<'t>, String)> {
         if member.kind() == "method_definition" {
             let key = member.child_by_field_name("name")?;
             if !is_static_object_key(key.kind()) {
@@ -947,7 +947,7 @@ impl<'t> Walker<'t> {
     /// for a module-scope declaration (`values_under_owner`, #693), under the
     /// enclosing scope for a local or an assignment. The literal's shorthand
     /// members go to the function-as-value capture the same way.
-    fn extract_owned_object_members(&mut self, obj: Node<'t>, row: u32, kind: &'static str, name: &str, values_under_owner: bool, global: bool) {
+    pub(super) fn extract_owned_object_members(&mut self, obj: Node<'t>, row: u32, kind: &'static str, name: &str, values_under_owner: bool, global: bool) {
         // The members of the module's export object are exported.
         let exported = self.object_path_owners.get(&row).is_some_and(|path| path == "module.exports");
         let held = values_under_owner.then(|| self.enter_owner(row, kind, name, global));

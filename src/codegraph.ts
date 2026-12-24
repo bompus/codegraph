@@ -35,6 +35,7 @@ import {
 } from './types';
 import { DatabaseConnection, getDatabasePath, removeDatabaseFiles } from './db';
 import { WalCheckpointValve, resolveWalValveMb } from './db/wal-valve';
+import { withoutObjectDataMembers } from './resolution/object-members';
 import { QueryBuilder, type NodeSpan } from './db/queries';
 import { importPathKeys, moduleReferenceKeys } from './db/reference-tail';
 import {
@@ -71,7 +72,7 @@ import { CodeGraphPackageVersion } from './mcp/version';
 import { extractSegmentSearchWords, segmentLookupVariants, splitIdentifierSegments } from './search/identifier-segments';
 import { seedLiteralsInQuery, seedRouteNamesInQuery } from './extraction/literal-capture';
 import { createYielder } from './resolution/cooperative-yield';
-import { createImportReader, reopenNameMatchedImports, reopenReferencesThroughAddedFiles, reopenReferencesThroughBarrels, reopenReferencesThroughChangedDefaults, reopenReferencesThroughDeclaredPackages, reopenReferencesThroughRetargetedModules } from './resolution/module-importers';
+import { createImportReader, reopenNameMatchedImports, reopenReferencesThroughAddedFiles, reopenReferencesThroughBarrels, reopenReferencesThroughChangedDefaults, reopenReferencesThroughDeclaredPackages, reopenReferencesThroughObjectMembers, reopenReferencesThroughRetargetedModules } from './resolution/module-importers';
 import { ESM_IMPORT_LANGUAGES } from './resolution/import-resolver';
 import { manifestStamp, parseManifestStamp, trustedManifestList, type ManifestEvidence } from './resolution/workspace-packages';
 import { minRefsForBulkLoad } from './resolution/resolver-pool';
@@ -1547,7 +1548,7 @@ export class CodeGraph {
             const seeds = new Map<string, Language>(added.map((file) => [file.path, file.language]));
             const modified = (result.changedFilePaths ?? []).filter((filePath) => !seeds.has(filePath));
             if (delta.size > 0 && modified.length > 0) {
-              for (const node of this.queries.getNodesByFiles(modified)) {
+              for (const node of withoutObjectDataMembers(this.queries.getNodesByFiles(modified))) {
                 if (delta.has(node.name)) seeds.set(node.filePath, node.language);
               }
             }
@@ -1622,6 +1623,19 @@ export class CodeGraph {
               const throughRetargeted = retargeted.length === 0 ? 0
                 : reopenReferencesThroughRetargetedModules(this.queries, importReader, retargeted);
               if (process.env.CODEGRAPH_SYNTH_TIMINGS) console.error(`[phase-timing] sync-retargeted-modules: ${Date.now() - tRetargeted}ms (${throughRetargeted} refs re-opened)`);
+
+              // A call through an object literal another module exports,
+              // `api.bar()` with `export const api = { foo, bar }`, binds to the
+              // member the literal names, or to the object when it names none.
+              // An edit that adds, drops or rebinds a member declares no name
+              // (`{ foo }` to `{ foo, bar }`), so nothing above re-opens the
+              // caller's unchanged file (#3015): send back what its importers'
+              // references through it no longer land on.
+              const tMembers = Date.now();
+              const throughMembers = editedModules.length === 0 || process.env.CODEGRAPH_NO_REBIND === '1' ? 0
+                : this.resolver.holdKernel(() => reopenReferencesThroughObjectMembers(
+                  this.queries, importReader, editedModules, (ref) => this.resolver.resolveNow(ref)));
+              if (process.env.CODEGRAPH_SYNTH_TIMINGS) console.error(`[phase-timing] sync-object-members: ${Date.now() - tMembers}ms (${throughMembers} refs re-opened)`);
             } finally {
               this.resolver.closeKernel();
               walValve?.start();
@@ -1905,7 +1919,7 @@ export class CodeGraph {
           // = fns.join` links to the `join` this sync adds.
           if (result.definitionDelta && result.changedFilePaths) {
             const delta = new Set(result.definitionDelta);
-            const defined = this.queries.getNodesByFiles(result.changedFilePaths).filter((n) => delta.has(n.name));
+            const defined = withoutObjectDataMembers(this.queries.getNodesByFiles(result.changedFilePaths)).filter((n) => delta.has(n.name));
             if (defined.some((n) => resolution().isJsxChildCandidate(n)) || resolution().aliasMayName(this.queries, defined)) {
               for (const p of result.changedFilePaths) this.synthesisDirty.add(p);
             }
@@ -2838,6 +2852,11 @@ export class CodeGraph {
    */
   getUnresolvedReferenceNamesFrom(nodeIds: Iterable<string>, kinds: readonly Edge['kind'][]): Map<string, string[]> {
     return this.queries.getUnresolvedReferenceNamesFrom(nodeIds, kinds);
+  }
+
+  /** See {@link QueryBuilder.getUnresolvedSites}. */
+  getUnresolvedSites(name: string): Array<{ id: string; line: number }> {
+    return this.queries.getUnresolvedSites(name);
   }
 
   /**

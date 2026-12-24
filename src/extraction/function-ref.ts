@@ -806,9 +806,9 @@ function normalizeSpecial(
       // A method group through a receiver — `Task.Run(worker.Run)`, `Action
       // later = worker.Run;` (#2906): keep the receiver, as Go and Python
       // member values do, and let resolution type it; a `this.` before a
-      // field is no part of it. Its name is no file's own, so it skips the
+      // field and a `global::` before a type are no part of it. Its name is no file's own, so it skips the
       // name gate. Mirrored in the kernel (csharp.rs normalize_fn_ref_value).
-      const value = getNodeText(node, source).replace(/\s+/g, '').replace(/^this\./, '');
+      const value = getNodeText(node, source).replace(/\s+/g, '').replace(/^(?:this\.|global::)/, '');
       return /^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+$/.test(value) ? [{ name: value, node: name, skipGate: true }] : [];
     }
 

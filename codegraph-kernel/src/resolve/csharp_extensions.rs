@@ -179,7 +179,11 @@ impl KernelResolver {
     fn csharp_extension_visible(&mut self, method: &KNode, r: &ResolveRefIn) -> Res<bool> {
         let segments: Vec<&str> = method.qualified_name.split("::").collect();
         // `using static` brings a class's extension methods in as well.
-        if segments.len() < 3 || self.csharp_static_usings(&r.file_path)?.contains(segments[segments.len() - 2]) {
+        if segments.len() < 3 {
+            return Ok(true);
+        }
+        let class = segments[..segments.len() - 1].join(".");
+        if self.csharp_static_usings(&r.file_path)?.iter().any(|used| *used == class || (used.contains('.') && class.ends_with(&format!(".{used}")))) {
             return Ok(true);
         }
         let namespace = segments[..segments.len() - 2].join(".");

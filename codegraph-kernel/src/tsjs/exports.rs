@@ -192,9 +192,10 @@ impl<'t> Walker<'t> {
     /// A `decl` row for a module-scope declaration, a `local` row for one nested
     /// in a function/class body. `export_statement` ancestry is `esm`; a
     /// declaration exported by a later statement takes that statement's form;
-    /// an exported flag with neither is the CommonJS assignment path.
+    /// an exported flag with neither is the CommonJS assignment path. An object
+    /// literal's member (`field`) declares no name of the scope.
     pub(super) fn emit_decl_binding(&mut self, kind: &'static str, name: &str, row: u32, node: Node<'t>, exported_flag: bool) {
-        if matches!(kind, "file" | "import") {
+        if matches!(kind, "file" | "import" | "field") {
             return;
         }
         let line = self.line_of(node);
@@ -211,7 +212,8 @@ impl<'t> Walker<'t> {
         let mut exported_as: Option<String> = None;
         let mut form = EXPORT_NONE;
         if at_module_scope {
-            if exported_flag && self.is_exported(node) {
+            let default_object = node.kind() == "export_statement";
+            if exported_flag && (default_object || self.is_exported(node)) {
                 // `export default function NAME` / `class NAME` exports the name
                 // as `default`: the declaration itself is the statement's value.
                 // A member nested in a default-exported object literal is not.
@@ -219,6 +221,7 @@ impl<'t> Walker<'t> {
                     .export_statement_of(node)
                     .map(|e| self.has_keyword_child(e, "default") && e.child_by_field_name("declaration") == Some(node))
                     .unwrap_or(false);
+                let is_default = is_default || default_object;
                 exported_as = Some(if is_default { "default".to_string() } else { name.to_string() });
                 form = if is_default { EXPORT_ESM_DEFAULT } else { EXPORT_ESM };
             } else if self.in_declare_global(node) {

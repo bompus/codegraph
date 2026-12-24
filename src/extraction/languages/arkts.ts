@@ -70,25 +70,9 @@ function collectDecoratorNames(node: SyntaxNode): string[] | undefined {
     }
   }
 
-  const parent = node.parent;
-  if (parent) {
-    // Find this node among the parent's named children by start offset
-    // (wrapper identity is not stable across navigation), then walk backwards.
-    const start = node.startIndex;
-    let idx = -1;
-    for (let i = 0; i < parent.namedChildCount; i++) {
-      const sib = parent.namedChild(i);
-      if (sib && sib.startIndex === start) {
-        idx = i;
-        break;
-      }
-    }
-    for (let i = idx - 1; i >= 0; i--) {
-      const sib = parent.namedChild(i);
-      if (!sib || sib.type !== 'decorator') break;
-      const n = nameOf(sib);
-      if (n) names.unshift(n);
-    }
+  for (let sib = node.previousNamedSibling; sib?.type === 'decorator'; sib = sib.previousNamedSibling) {
+    const n = nameOf(sib);
+    if (n) names.unshift(n);
   }
 
   return names.length > 0 ? names : undefined;
