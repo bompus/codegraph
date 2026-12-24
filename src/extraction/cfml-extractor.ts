@@ -1,4 +1,4 @@
-import type { TreeNode as SyntaxNode } from './parse-tree';
+import type { ParsedTree, TreeNode as SyntaxNode } from './parse-tree';
 import { Node, Edge, ExtractionResult, ExtractionError, UnresolvedReference, Language } from '../types';
 import { generateNodeId, NodeIdAllocator } from './tree-sitter-helpers';
 import { TreeSitterExtractor } from './tree-sitter';
@@ -30,6 +30,7 @@ const TAG_EXPRESSION_TYPES: ReadonlySet<string> = new Set([
   'augmented_assignment_expression',
   'binary_expression',
   'unary_expression',
+  'not_expression',
   'update_expression',
   'ternary_expression',
   'elvis_expression',
@@ -42,6 +43,20 @@ const TAG_EXPRESSION_TYPES: ReadonlySet<string> = new Set([
   'function_expression',
   'arrow_function',
 ]);
+
+/** Times a tag file is parsed again at most, to end `<cfscript>` blocks where they close (parseTags). */
+const MAX_SCRIPT_REPARSES = 16;
+
+/** Every `<cfscript>` body of a tag tree, in order; `unclosed` for one the grammar found no end for. */
+function scriptBodies(root: SyntaxNode): Array<{ content: SyntaxNode; unclosed: boolean }> {
+  const found: Array<{ content: SyntaxNode; unclosed: boolean }> = [];
+  const stack = [root];
+  for (let node = stack.pop(); node; node = stack.pop()) {
+    if (node.type === 'cf_script_content') found.push({ content: node, unclosed: node.parent?.type === 'ERROR' });
+    else stack.push(...node.namedChildren.reverse());
+  }
+  return found;
+}
 
 /** An expression in tag markup and the scope (function, component or file node) that owns its calls. */
 interface TagExpression {
@@ -82,6 +97,8 @@ export class CfmlExtractor {
   private unresolvedReferences: UnresolvedReference[] = [];
   private errors: ExtractionError[] = [];
   private tagExpressions: TagExpression[] = [];
+  /** `<cfscript>` bodies blanked for the tag grammar (parseTags): by the offset each ends at, where it starts. */
+  private blankedScripts = new Map<number, { start: number; row: number }>();
 
   /** `language` is the file's detected language — `'cfml'` for `.cfc`/`.cfm`, `'cfscript'` for `.cfs`. Both dialect-switch internally; this only controls the language tag stamped onto emitted nodes/refs. */
   constructor(filePath: string, source: string, language: Language = 'cfml') {
@@ -147,12 +164,48 @@ export class CfmlExtractor {
     this.errors.push(...result.errors);
   }
 
+  /**
+   * The tag tree of the file. The tag grammar reads the strings of a
+   * `<cfscript>` body, so that a `</cfscript>` in one does not end the block.
+   * An unterminated string has no end: the block runs to the end of the file,
+   * or to a later block's `</cfscript>`, and the markup between is lost. Such
+   * a body (its script has an error, or the block no end) ends at its first
+   * `</cfscript>`: it is blanked, which moves nothing, and the text is parsed
+   * again. delegateScriptTag reads the body as written and reports its error.
+   */
+  private parseTags(): ParsedTree | null {
+    let text = this.source;
+    let tree = parseSourceTreeSync(text, 'cfml');
+    if (!tree || !/<cfscript/i.test(text)) return tree;
+    for (let parses = 0; ; parses++) {
+      const bodies = scriptBodies(tree.rootNode);
+      const before = text;
+      for (const { content, unclosed } of parses < MAX_SCRIPT_REPARSES ? bodies : []) {
+        const inner = text.slice(content.startIndex, content.endIndex);
+        const length = inner.search(/<\/cfscript/i);
+        if (length < 0 || !(unclosed || parseSourceTreeSync(inner, 'cfscript')?.rootNode.hasError)) continue;
+        const close = content.startIndex + length;
+        this.blankedScripts.set(close, { start: content.startIndex, row: content.startPosition.row });
+        text = text.slice(0, content.startIndex) + inner.slice(0, length).replace(/[^\r\n\u2028\u2029]/g, ' ') + text.slice(close);
+      }
+      const next = text === before ? null : parseSourceTreeSync(text, 'cfml');
+      if (next) {
+        tree = next;
+        continue;
+      }
+      for (const { content, unclosed } of bodies) {
+        if (unclosed) this.addBlockWarning('cfscript', this.source.slice(0, this.source.lastIndexOf('<', content.startIndex - 1)).split('\n').length);
+      }
+      return tree;
+    }
+  }
+
   /** Legacy tag-based CFML: walk `<cfcomponent>`/`<cffunction>`, delegating `<cfscript>` bodies. */
   private extractTagBased(): void {
     // Always the kernel parser (parse-tree.ts): the tag-aware cfml grammar
     // is compiled into the kernel (Phase 4b), so this walk runs on the
     // serialized native tree through the NativeNode facade.
-    const tree = parseSourceTreeSync(this.source, 'cfml');
+    const tree = this.parseTags();
     if (!tree) {
       const timedOut = timedOutBudgetMs(this.source, 'cfml');
       this.errors.push({
@@ -657,8 +710,9 @@ export class CfmlExtractor {
     const content = scriptTag.namedChildren.find((c: SyntaxNode) => c.type === 'cf_script_content');
     if (!content) return;
 
-    const inner = this.source.substring(content.startIndex, content.endIndex);
-    const startLine = content.startPosition.row;
+    const blanked = this.blankedScripts.get(content.endIndex);
+    const inner = this.source.substring(blanked?.start ?? content.startIndex, content.endIndex);
+    const startLine = blanked?.row ?? content.startPosition.row;
 
     const extractor = new TreeSitterExtractor(this.filePath, inner, 'cfscript');
     const result = extractor.extract();
@@ -726,6 +780,16 @@ export class CfmlExtractor {
     this.addBlockErrors(result.errors, scriptTag, 'cfscript', startLine);
   }
 
+  /** Record a block of the file that failed to parse. */
+  private addBlockWarning(tagName: 'cfscript' | 'cfquery', line: number): void {
+    this.errors.push({
+      message: `${this.filePath}: <${tagName}> at line ${line} has a syntax error — the rest of the file is indexed, but calls inside that block may be missing from the graph`,
+      line,
+      severity: 'warning',
+      code: 'partial_parse',
+    });
+  }
+
   /**
    * Record a delegated block's errors as the file's (#2654). The block's own
    * extraction warns "parse produced no symbols … contributes nothing to the
@@ -739,13 +803,7 @@ export class CfmlExtractor {
   private addBlockErrors(errors: ExtractionError[], tag: SyntaxNode, tagName: 'cfscript' | 'cfquery', lineOffset: number): void {
     for (const error of errors) {
       if (error.severity === 'warning' && error.code === 'parse_error') {
-        const line = tag.startPosition.row + 1;
-        this.errors.push({
-          message: `${this.filePath}: <${tagName}> at line ${line} has a syntax error — the rest of the file is indexed, but calls inside that block may be missing from the graph`,
-          line,
-          severity: 'warning',
-          code: 'partial_parse',
-        });
+        this.addBlockWarning(tagName, tag.startPosition.row + 1);
         continue;
       }
       if (error.line) error.line += lineOffset;

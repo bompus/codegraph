@@ -18,7 +18,7 @@ Phase 4 notes record the kind-table drift.
 | cobol | yutaro-sakamoto/tree-sitter-cobol | e99dbdc3 + docs/grammars/tree-sitter-cobol.patch | regenerated with tree-sitter-cli 0.25.10 (ABI 14); see docs/grammars/tree-sitter-cobol.md. `scanner.c` additionally carries a two-line portability patch (fixed-size arrays instead of C99 VLAs in `start_with_word`), because MSVC rejects VLAs; the wasm build used clang, which accepts them |
 | objc | npm tree-sitter-objc 2.1.0 (the revision tree-sitter-wasms 0.1.13 built; wasm sha 7c1b5bfdca7e64b6…) | package `src/` | ABI 14; replaces the crates.io 3.0.2 pin (35 kinds differed) |
 | solidity | JoranHonig/tree-sitter-solidity | b239a95f (the revision tree-sitter-wasms 0.1.13 pinned) | ABI 14; replaces the crates.io 1.2.13 pin (39 kinds differed) |
-| cfml, cfscript, cfquery, cfml-common | cfmleditor/tree-sitter-cfml | a224ff10 (2026-06-30, the last commit before the 2026-07-02 vendoring) | three grammars sharing `common/scanner.h` + `tag.h` (include paths rewritten to `../cfml-common/`); ABI 15; the cfscript and cfquery scanners carry docs/grammars/tree-sitter-cfml.patch |
+| cfml, cfscript, cfquery, cfml-common | cfmleditor/tree-sitter-cfml | 0e5d3c34 (v0.26.46) | three grammars sharing `common/scanner.h` + `tag.h` (include paths rewritten to `../cfml-common/`); ABI 15; the cfquery scanner carries docs/grammars/tree-sitter-cfml.patch |
 
 The COBOL scanner also supports the `CGWIDE` sequence-area sentinel for
 preprocessed free-format source. Its sequence-area loop stops at EOF and
