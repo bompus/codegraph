@@ -1,4 +1,5 @@
-//! What a Python call by name runs: the def below `typing.overload` stubs.
+//! What a Python name means at a call: the def that runs below
+//! `typing.overload` stubs, or a builtin.
 
 use super::iteration::{descendant_for_position, named_children};
 use super::*;
@@ -73,5 +74,34 @@ impl KernelResolver {
                 },
             }
         }))
+    }
+
+    /// Whether a builtin's name can only mean the builtin (#3232): written
+    /// bare, in a file that defines nothing of the name, imports nothing under
+    /// it and star-imports no module that might export it, where no local,
+    /// parameter or other binding has it either.
+    pub(super) fn python_unbound_builtin(&mut self, r: &ResolveRefIn) -> Res<bool> {
+        if !PYTHON_BUILTIN_NAMES.contains(r.reference_name.as_str()) {
+            return Ok(false);
+        }
+        let Some(file) = self.read_file(&r.file_path) else { return Ok(false) };
+        let Some(line) = file.line((r.line - 1).max(0) as usize) else { return Ok(false) };
+        let at = super::names::js_unit_to_byte(line, r.column.max(0) as usize);
+        if !line[at..].starts_with(&r.reference_name) || line[..at].trim_end().ends_with('.') {
+            return Ok(false);
+        }
+        // (`import` before a `*` is a star import however it is laid out.)
+        let star = file.text().contains('*') && re!(r"\bimport(?:[\s(]|\\\r?\n)*\*").is_match(file.text());
+        // A reference in a class body, outside its methods, is the class's own.
+        if let Some(class) = self.node_by_id(&r.from_node_id)?.filter(|n| n.kind == "class") {
+            if self.python_class_body_binds(&class, &r.reference_name)? {
+                return Ok(false);
+            }
+        }
+        Ok(!star
+            && !self.nodes_in_file(&r.file_path)?.iter().any(|n| n.name == r.reference_name)
+            && !self.import_mappings(&r.file_path)?.iter().any(|m| m.local_name == r.reference_name)
+            && innermost_binding(&self.bindings(&r.file_path)?, &r.reference_name, Some(r.line)).is_none()
+            && !self.python_expression_binds(&r.reference_name, r))
     }
 }

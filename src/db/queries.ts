@@ -21,6 +21,7 @@ import { safeJsonParse } from '../utils';
 import { getStemVariants, isTestFile, kindBonus, nameMatchBonus, scorePathRelevance } from '../search/query-utils';
 import { parseQuery, boundedEditDistance } from '../search/query-parser';
 import { isGeneratedFile } from '../extraction/generated-detection';
+import { CROSS_PROCESS_EDGE_SQL } from '../resolution/cross-process-links';
 import { splitIdentifierSegments } from '../search/identifier-segments';
 import { isModuleKey, referenceNameTail, MEMBER_TAIL_SQL, MODULE_PARKED_SQL } from './reference-tail';
 import { ParameterFlowQueries } from './parameter-flow-queries';
@@ -3740,11 +3741,10 @@ export class QueryBuilder {
    * `contains` is excluded: a parent containing a symbol does not *depend* on
    * it. One indexed query (idx_nodes_file_path + idx_edges_target_kind).
    *
-   * `skipTiers` leaves out the edges whose metadata carries `tier`: a client's
-   * HTTP call onto its server's route, a socket event onto its handler. Test
-   * selection wants that: a frontend's tests mock the backend they call, so a
-   * backend change doesn't affect them (#3320). A queue job onto its consumer
-   * stays: tests commonly run jobs inline, so they do run the consumer.
+   * `skipTiers` leaves out the edges between two programs
+   * ({@link CROSS_PROCESS_EDGE_SQL}). Test selection wants that: a frontend's
+   * tests mock the backend they call, so a backend change doesn't affect them
+   * (#3320).
    */
   getDependentFilePaths(filePath: string, opts: { skipTiers?: boolean } = {}): string[] {
     const sql = `SELECT DISTINCT src.file_path AS fp
@@ -3754,7 +3754,7 @@ export class QueryBuilder {
       WHERE tgt.file_path = ?
         AND e.kind != 'contains'
         AND src.file_path != ?${opts.skipTiers ? `
-        AND (e.metadata IS NULL OR json_extract(e.metadata, '$.tier') IS NULL)` : ''}`;
+        AND NOT ${CROSS_PROCESS_EDGE_SQL}` : ''}`;
     const rows = this.db.prepare(sql).all(filePath, filePath) as Array<{ fp: string }>;
     return rows.map((r) => r.fp);
   }
