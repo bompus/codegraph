@@ -89,7 +89,7 @@ impl<'t> Walker<'t> {
     /// a member's value are extracted where they always were.
     pub(super) fn extract_object_data_members(&mut self, value: Option<Node<'t>>, row: u32, kind: &'static str, name: &str) {
         let Some(literal) = object_literal_of(value).filter(|_| self.owns_objects) else { return };
-        let mut list = self.text(literal).chars().nth(SIGNATURE_CHARS).map(|_| MemberList::default());
+        let mut list = (util::utf16_len(self.text(literal)) > SIGNATURE_CHARS).then(MemberList::default);
         if list.is_none() && !self.may_hold_comment(literal) {
             return;
         }
