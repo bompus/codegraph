@@ -401,18 +401,19 @@ impl KernelResolver {
         self.match_bound_type_member(&ty, method, &site)
     }
 
-    /// The value a declarator after the first gives `root` on the binding's line:
-    /// `let n = 0, ob = make()`. Read from the tree, which tells one from a comma
-    /// in a pattern, an argument or a type, and whose scope says whether the call
-    /// sees it: on one line, a function before the call may have closed.
-    fn later_declarator_value(&mut self, binding: &KBinding, root: &str, r: &ResolveRefIn) -> Option<String> {
+    /// The value the last declarator of `root` on the binding's line that the
+    /// call sees gives it: `let n = 0, ob = make()`. Read from the tree, which
+    /// tells one from a comma in a pattern, an argument or a type, and whose
+    /// scope says whether the call sees it: on one line, a function before the
+    /// call may have closed. The outer None: the line can't be read this way.
+    fn seen_declarator_value(&mut self, binding: &KBinding, root: &str, r: &ResolveRefIn) -> Option<Option<String>> {
         if !is_js_family(&r.language) { return None; }
         let file = self.read_file(&r.file_path)?;
         let row = (binding.line - 1).max(0) as usize;
         let line = file.get(row)?;
         // A minified script's line has a short name thousands of times, asked for by each call on it.
         if super::affix::occurrences(line, root, 0).nth(MAX_NAMES_ON_LINE).is_some() { return None; }
-        let tree = self.parsed_tree(&file, r)?;
+        let tree = self.js_binding_tree(&file, r)?;
         let text = file.text();
         let call = tree_sitter::Point::new((r.line - 1).max(0) as usize,
             names::js_unit_to_byte(file.get((r.line - 1).max(0) as usize)?, r.column.max(0) as usize));
@@ -424,9 +425,9 @@ impl KernelResolver {
             if name.utf8_text(text.as_bytes()) != Ok(root) { continue; }
             let seen = js_scope_upstream::binding_scope(declarator).is_none_or(|(start, end)| call >= start && call < end);
             let Some(value) = declarator.child_by_field_name("value").filter(|_| seen) else { continue };
-            found = value.utf8_text(text.as_bytes()).ok().map(|value| format!("= {value};"));
+            found = Some(format!("= {};", &text[value.byte_range()]));
         }
-        found
+        Some(found)
     }
 
     /// The factory call a binding's initializer ends in — `= f(…)` or
@@ -464,11 +465,16 @@ impl KernelResolver {
                 .as_deref()
                 .and_then(|d| DECLARED_INIT.capture(d, root).map(str::to_string)),
         };
-        // (Which of a line's scopes a call on it is in depends on its column.)
         let signature = match signature {
             None if !declares_value => {
-                keep = binding.line != r.line;
-                self.later_declarator_value(binding, root, r)
+                // (Not the binding's alone: which declarator a call sees depends on its place.)
+                keep = false;
+                self.seen_declarator_value(binding, root, r).flatten()
+            }
+            Some(signature) if binding.line == r.line => {
+                keep = false;
+                let seen = self.seen_declarator_value(binding, root, r);
+                (seen != Some(None)).then_some(signature)
             }
             signature => signature,
         };

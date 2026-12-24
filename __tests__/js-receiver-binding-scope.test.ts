@@ -213,10 +213,19 @@ describe('a receiver is read by its binding in scope at the call', () => {
         'export function commented() { const n = 0, ob = makeOther(); /* } */ ob.paint(n); }',
         // An inner function's own, closed before the call, whatever is assigned after it.
         'export function closed(ob: any) { function inner() { let a = 0, ob = makeOther(); return ob; } ob = inner; ob.paint(); }',
+        // The same of a first declarator, whatever follows its value.
+        'let ob: any;',
+        'export function comma() { function first() { const ob = makeOther(), x = 1; return x; } ob.paint(first); }',
+        'export function brace() { function second() { const ob = makeOther() } ob.paint(second); }',
+        'export function open() { const ob = makeOther(), x = 1; ob.paint(x); }',
+        // Two calls on the line the function closes on, one on each side of its brace.
+        'export function around() { function inner() { let a = 0,',
+        '  ob = makeOther();',
+        '  return ob.paint(a); } ob.paint(inner); }',
         '',
       ].join('\n'),
     });
-    expect(methodCalls(graph, 'src/scopes.ts')).toEqual(['argument -> Bad::paint', 'commented -> Other::paint', 'hoisted -> Other::paint']);
+    expect(methodCalls(graph, 'src/scopes.ts')).toEqual(['argument -> Bad::paint', 'commented -> Other::paint', 'hoisted -> Other::paint', 'inner -> Other::paint', 'open -> Other::paint']);
   }, 120_000);
 
   it("keeps a later declarator's var in scope through its function for a bare call (#3293, #3352)", async () => {
