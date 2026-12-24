@@ -507,10 +507,10 @@ function memberLookup(cg: CodeGraph): MemberLookup {
 /**
  * `nodes`, a name's, with the object-literal members listed under the name,
  * unless a declaration has it: a function `timeout` is not lost among the
- * settings of that name.
+ * settings of that name. (`withOwner`: the query says whose it is.)
  */
-function withMembersNamed(nodes: Node[], membersNamed: MemberLookup, name: string): Node[] {
-  return nodes.every(isObjectDataMember) ? [...nodes, ...membersNamed(name)] : nodes;
+function withMembersNamed(nodes: Node[], membersNamed: MemberLookup, name: string, withOwner = false): Node[] {
+  return withOwner || nodes.every(isObjectDataMember) ? [...nodes, ...membersNamed(name)] : nodes;
 }
 
 const EXPLORE_MAP_MAX_CHARS = 4000;
@@ -5489,7 +5489,7 @@ export class ToolHandler {
    * answers, with its handling of changed files.
    */
   private oneNameMap(cg: CodeGraph, membersNamed: MemberLookup, query: string, nodeServed: boolean): ToolResult | null {
-    const symbol = onlyNamed(query, (name) => withMembersNamed(cg.getNodesByName(name), membersNamed, name), goPackageReaderFor(cg));
+    const symbol = onlyNamed(query, (name, withOwner) => withMembersNamed(cg.getNodesByName(name), membersNamed, name, withOwner), goPackageReaderFor(cg));
     if (!symbol) return null;
     const isTest = this.testCodeReading(cg);
     const heading = `**Exploration: ${query.replace(/\s+/g, ' ').trim().slice(0, 160)}**\n\n`;
@@ -9981,7 +9981,7 @@ export class ToolHandler {
         if (rows.length > 0) tables.set(fp, rows);
       }
       finalText = injectCompactSymbolTables(finalText, tables);
-      const named = mode === 'map' ? namedSymbols(matchQuery, (name) => withMembersNamed(cg.getNodesByName(name), membersNamed, name), goPackageReaderFor(cg)) : [];
+      const named = mode === 'map' ? namedSymbols(matchQuery, (name, withOwner) => withMembersNamed(cg.getNodesByName(name), membersNamed, name, withOwner), goPackageReaderFor(cg)) : [];
       const compact = (text: string) => compactExploreText(text, mode, nodeServed, named);
       // (A file that changed since it was indexed has other lines at the indexed
       // places: the full map handles it.)

@@ -10,7 +10,7 @@ import type { Edge, Node } from '../types';
 import type { GoPackageOf } from '../graph/go-package';
 import { isTestFile } from '../search/query-utils';
 import { callSiteLines, formatCallSiteLines } from '../graph/call-sites';
-import { asksOnlyForNamed, namedSymbols, SHORT_BODY, type NamedSymbol } from './explore-named';
+import { asksOnlyForNamed, namedSymbols, SHORT_BODY, type NamedSymbol, type NameLookup } from './explore-named';
 
 /** A name with more definitions than this is left to the general map, which ranks them. */
 const MAX_DEFINITIONS = 3;
@@ -24,7 +24,7 @@ const USES = ['calls', 'imports', 'exports', 'extends', 'implements', 'reference
  * name (`res.send`, a mock's member beside the project's own `send`): the
  * general map then shows both.
  */
-export function onlyNamed(query: string, lookup: (name: string) => Node[], goPackageOf?: GoPackageOf): NamedSymbol | null {
+export function onlyNamed(query: string, lookup: NameLookup, goPackageOf?: GoPackageOf): NamedSymbol | null {
   const named = namedSymbols(query, lookup, goPackageOf);
   const one = named.length === 1 ? named[0]! : null;
   if (!one || one.definitions.length > MAX_DEFINITIONS || !asksOnlyForNamed(query, named)) return null;

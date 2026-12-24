@@ -93,6 +93,11 @@ describe('a member of an object literal with no node', () => {
     for (const line of [3, 4, 5]) expect(map).toContain(`- \`mixedKey\` (field) :${line}`);
     expect(await call('codegraph_node', { symbol: 'takenName' })).toContain('**takenName** (function)');
     expect(await call('codegraph_explore', { query: 'takenName', mode: 'map' })).not.toContain('(field)');
+    // With its owner, the member is meant.
+    const owned = await call('codegraph_explore', { query: 'X5.takenName', mode: 'map' });
+    expect(owned).toContain('- `takenName` (field) :5');
+    expect(owned).not.toContain('(function)');
+    expect(await call('codegraph_node', { symbol: 'X5.takenName' })).toContain('mixed.ts:5');
   });
 
   it('is codegraph_node\'s answer, by its name or with its owner', async () => {
