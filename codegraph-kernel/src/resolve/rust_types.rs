@@ -461,7 +461,8 @@ impl KernelResolver {
                     .collect();
                 for (i, c) in fields.into_iter().enumerate() {
                     let field_name = c.child_by_field_name("name").map(|n| rust_text(n, text));
-                    let field_pattern = c.child_by_field_name("pattern").unwrap_or(c);
+                    let renamed = c.child_by_field_name("pattern");
+                    let field_pattern = renamed.unwrap_or(c);
                     let ty = if matches!(leaf, "Some" | "Ok" | "Err") {
                         value.as_ref().and_then(|v| {
                             type_head(&v.text)
@@ -472,13 +473,14 @@ impl KernelResolver {
                     } else {
                         self.rust_pattern_field(path, field_name, i, value.as_ref(), r, depth + 1)?
                     };
+                    // `Wrapper { inner }` binds the field's name, `Wrapper { inner: x }` only `x`.
+                    if renamed.is_none() && field_name == Some(name) {
+                        return Ok(Some(ty));
+                    }
                     if let Some(found) =
                         self.rust_pattern_type(field_pattern, name, ty, r, text, depth + 1)?
                     {
                         return Ok(Some(found));
-                    }
-                    if field_name == Some(name) {
-                        return Ok(Some(value.clone()));
                     }
                 }
                 Ok(None)

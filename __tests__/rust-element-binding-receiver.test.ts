@@ -184,6 +184,26 @@ pub fn in_empty_arguments(mut next: Option<Control>) {
     expect(callersOf('Failure')).toEqual(['before_the_first']);
     expect(callersOf('Control')).toEqual(['in_empty_arguments']);
   });
+
+  it('gives a struct pattern\'s name its field\'s type, and a renamed field binds only its new name', async () => {
+    await index(`
+pub struct Wrapper { inner: Rpc, spare: Control }
+impl Wrapper { pub fn stop(&self, reason: u32) {} }
+pub fn shorthand(all: Vec<Wrapper>) {
+    all.into_iter().for_each(|Wrapper { mut inner, .. }| { let _ = inner.stop(); });
+}
+pub fn renamed(all: Vec<Wrapper>, inner: Control) {
+    all.into_iter().for_each(|Wrapper { inner: mut x, .. }| { let _ = inner.stop(1); let _ = x.stop(); });
+}
+pub fn in_a_let(w: Wrapper) {
+    let Wrapper { spare, .. } = w;
+    let _ = spare.stop(1);
+}
+`);
+    expect(callersOf('Rpc')).toEqual(['renamed', 'shorthand']);
+    expect(callersOf('Control')).toEqual(['in_a_let', 'renamed']);
+    expect(callersOf('Wrapper')).toEqual([]);
+  });
 });
 
 describe('a pattern over a borrowed or taken Option binds what the Option holds', () => {
