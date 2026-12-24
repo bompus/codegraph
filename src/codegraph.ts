@@ -1167,13 +1167,18 @@ export class CodeGraph {
   /**
    * The same, only when the snapshot differs from the stored one: a config
    * changed, or resolution read one the index had not recorded. `checked` is
-   * what the sync compared with the index's, and so has acted on.
+   * what the sync compared with the index's, and so has acted on: it is stamped
+   * as it was then, so that an edit made since is a change to the next sync.
+   * `metManifests`: this sync resolved scripts without looking for the folder
+   * manifests the index doesn't know, as a scoped one does.
    */
-  private stampModuleConfigSnapshotIfMoved(checked: ModuleConfigSnapshot): void {
+  private stampModuleConfigSnapshotIfMoved(checked: ModuleConfigSnapshot, metManifests: boolean): void {
     try {
       const stored = this.queries.getMetadata(MODULE_CONFIG_METADATA_KEY);
       const known = { ...resolution().parseModuleConfigSnapshot(stored), ...checked };
-      const now = JSON.stringify(this.resolver.getModuleConfigSnapshot(JSON.stringify(known)));
+      let snapshot = { ...this.resolver.getModuleConfigSnapshot(JSON.stringify(known)), ...checked };
+      if (metManifests) snapshot = this.resolver.withPartlyFollowedManifests(snapshot);
+      const now = JSON.stringify(snapshot);
       if (now !== stored) this.queries.setMetadata(MODULE_CONFIG_METADATA_KEY, now);
     } catch { /* metadata is advisory */ }
   }
@@ -2133,7 +2138,7 @@ export class CodeGraph {
         if (fullReconcile && result.filesChecked > 0) this.pendingFullReconcile = false;
         // The config files this sync's resolution read join the snapshot, and
         // a changed one is recorded as it is now (#2977).
-        this.stampModuleConfigSnapshotIfMoved(checkedConfigs);
+        this.stampModuleConfigSnapshotIfMoved(checkedConfigs, !fullReconcile && (result.changedFilePaths ?? []).some(resolution().isModuleScript));
         result.durationMs = Date.now() - startedAt;
         return result;
       } finally {

@@ -125,9 +125,18 @@ const MODULE_CONFIG_ROOT_FILES = ['tsconfig.json', 'jsconfig.json', 'tsconfig.ba
  * Project-relative config path → `<digest>@<stamp>`: a digest of what
  * resolution reads from it (see `moduleConfigDigest`) and the stamp of the file
  * it was read from (see `moduleConfigEntry`), 'absent' for one not there. An
- * older engine wrote the digest alone.
+ * older engine wrote the digest alone. A leading PARTLY_FOLLOWED marks a
+ * folder's package.json that only some of the folder's importers were resolved by.
  */
 export type ModuleConfigSnapshot = Record<string, string>;
+
+/**
+ * Before the digest of a package.json a scoped sync met first. The files that
+ * sync read follow its `main`, and an edit to it re-opens them. The folder's
+ * other importers were resolved without it, so a full sync, which looks for
+ * every manifest, takes it for one it had not seen and re-opens those too.
+ */
+const PARTLY_FOLLOWED = '?';
 
 /** A stored snapshot's files (see `getModuleConfigSnapshot`); an index without one, or one an older engine wrote, has none. */
 export function parseModuleConfigSnapshot(stored: string | null): ModuleConfigSnapshot {
@@ -139,6 +148,11 @@ export function parseModuleConfigSnapshot(stored: string | null): ModuleConfigSn
   } catch {
     return {};
   }
+}
+
+/** Whether a file's imports can load a folder by its package.json's `main`. */
+export function isModuleScript(file: string): boolean {
+  return /\.(?:[cm]?[jt]sx?|vue|svelte|astro)$/i.test(file);
 }
 
 /** Each of `files` (absolute) as the project sees it now, keyed by its project-relative path. */
@@ -1276,7 +1290,7 @@ export class ReferenceResolver {
    * directory, so what is read from the tree's layout is read again. A
    * snapshot from before manifests counted has its members to learn too.
    * `folderManifests` adds each package.json beside or above an indexed script,
-   * for a caller that acts on one it had not seen.
+   * for a caller that acts on one it had not seen, or only partly followed.
    */
   getModuleConfigSnapshot(previous: string | null, treeMoved = false, folderManifests = false): ModuleConfigSnapshot {
     const was = parseModuleConfigSnapshot(previous);
@@ -1289,14 +1303,23 @@ export class ReferenceResolver {
     for (const name of MODULE_CONFIG_ROOT_FILES) files.add(path.join(this.projectRoot, name));
     if (folderManifests) for (const manifest of this.sourceFolderManifests()) files.add(manifest);
     for (const rel of Object.keys(was)) files.add(path.join(this.projectRoot, rel));
-    return moduleConfigSnapshot(this.projectRoot, files, was);
+    const now = moduleConfigSnapshot(this.projectRoot, files, was);
+    if (folderManifests) for (const [rel, entry] of Object.entries(now)) if (entry.startsWith(PARTLY_FOLLOWED)) now[rel] = entry.slice(1);
+    return now;
+  }
+
+  /** `snapshot` with the folder manifests it doesn't have, marked as ones only the files a scoped sync read were resolved by. */
+  withPartlyFollowedManifests(snapshot: ModuleConfigSnapshot): ModuleConfigSnapshot {
+    const added = this.sourceFolderManifests().filter((abs) => !(path.relative(this.projectRoot, abs).replace(/\\/g, '/') in snapshot));
+    const met = Object.entries(moduleConfigSnapshot(this.projectRoot, added, {})).filter(([, entry]) => !entry.startsWith('absent'));
+    return { ...snapshot, ...Object.fromEntries(met.map(([rel, entry]) => [rel, PARTLY_FOLLOWED + entry])) };
   }
 
   /** Every package.json in a folder at or above an indexed script, which an import of the folder can load by its `main`. */
   private sourceFolderManifests(): string[] {
     const folders = new Set<string>();
     for (const file of this.queries.getAllFilePaths()) {
-      if (!/\.(?:[cm]?[jt]sx?|vue|svelte|astro)$/i.test(file)) continue;
+      if (!isModuleScript(file)) continue;
       for (let dir = path.posix.dirname(file); dir !== '.' && !folders.has(dir); dir = path.posix.dirname(dir)) folders.add(dir);
     }
     return [...folders].map((dir) => path.join(this.projectRoot, dir, 'package.json')).filter((manifest) => fs.existsSync(manifest));
