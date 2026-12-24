@@ -27,8 +27,9 @@ export function sfcScriptLanguage(attrs: string, host: Language): Language {
 /**
  * A `<script>` element of a Vue, Svelte or Astro file: group 1 its opening
  * tag's attributes, `content` its body. A self-closing tag is matched on its
- * own, with no `content`. Shared by the other extractors and the viewer's syntax
- * regions; it carries the `g` flag, so each loop runs on its own copy.
+ * own, with no `content`. Read by the Vue and Razor extractors and, for Vue, the
+ * viewer's syntax regions; Svelte and Astro use {@link sfcMarkupElements}. It
+ * carries the `g` flag, so each loop runs on its own copy.
  */
 export const SFC_SCRIPT_ELEMENT = /<script(\s[^>]*?)?(?:\/>|>(?<content>[\s\S]*?)<\/script\s*>)/g;
 
@@ -80,6 +81,9 @@ export function isJavaScriptBlock(attrs: string): boolean {
   return /^(?:module|(?:(?:text|application)\/)?(?:x-)?(?:javascript|ecmascript|typescript|babel|jsx|tsx|js|ts)|text\/partytown)$/.test(type);
 }
 
+/** The hosts whose markup {@link sfcMarkupElements} reads. */
+export type SfcMarkupHost = 'svelte' | 'astro';
+
 /** A `<script>` or `<style>` element written in a component's markup. */
 export interface SfcMarkupElement {
   tag: 'script' | 'style';
@@ -113,8 +117,8 @@ const Ch = {
 } as const;
 
 /**
- * The `<script>` and `<style>` elements of a Svelte file: those written as
- * elements, in the order they are written (#3489). {@link SFC_SCRIPT_ELEMENT}
+ * The `<script>` and `<style>` elements of a Svelte or Astro file: those
+ * written as elements, in the order they are written (#3489). {@link SFC_SCRIPT_ELEMENT}
  * finds the text `<script` wherever it is, and structured data puts it in a
  * string:
  *
@@ -122,16 +126,18 @@ const Ch = {
  *
  * So the markup is read from the top, and what is not markup is stepped over:
  * an HTML comment, a template expression `{…}` to its own closing brace, a
- * quoted attribute value, and the body of each element found.
+ * quoted attribute value, Astro's frontmatter, and the body of each element
+ * found. Svelte has no markup inside an expression. Astro does (JSX), so an
+ * element there counts, outside the expression's strings.
  *
  * Whatever cannot be closed (a `{` with no `}`, a quote alone on its line, a
  * regex literal read as something else) is left as text and the scan goes on
- * behind it. An expression that reaches a `<script>` or `<style>` tag outside
+ * behind it. A Svelte expression that reaches a `<script>` or `<style>` tag outside
  * a string has left its expression, so an element is never hidden behind a
  * construct that did not end. The steps that end nowhere are bounded by the
  * file's length, so the scan stays linear.
  */
-export function sfcMarkupElements(source: string): SfcMarkupElement[] {
+export function sfcMarkupElements(source: string, host: SfcMarkupHost): SfcMarkupElement[] {
   const n = source.length;
   const found = new Map<number, SfcMarkupElement>();
   const elementAt = new RegExp(MARKUP_ELEMENT_AT);
@@ -253,8 +259,14 @@ export function sfcMarkupElements(source: string): SfcMarkupElement[] {
           break;
         }
         case Ch.Less: {
-          if (isElementTag(j)) break scan;
-          j++;
+          if (host === 'astro') {
+            if (source.startsWith('<!--', j)) j = commentEnd(j);
+            else {
+              const end = elementEnd(j);
+              j = end < 0 ? j + 1 : end;
+            }
+          } else if (isElementTag(j)) break scan;
+          else j++;
           break;
         }
         default:
@@ -271,7 +283,7 @@ export function sfcMarkupElements(source: string): SfcMarkupElement[] {
     while (j < n) {
       const c = source.charCodeAt(j);
       if (c === quote) return j + 1;
-      if (c === Ch.OpenBrace) {
+      if (c === Ch.OpenBrace && host === 'svelte') {
         // `class="row {odd ? "odd" : ''}"`: the expression may hold the quote.
         const end = expressionEnd(j, 0);
         j = end < 0 ? j + 1 : end;
@@ -297,8 +309,8 @@ export function sfcMarkupElements(source: string): SfcMarkupElement[] {
       if (c === Ch.OpenBrace) {
         const end = expressionEnd(j, 0);
         if (end > 0) j = end - 1;
-      } else if (afterEquals && (c === Ch.DoubleQuote || c === Ch.SingleQuote)) {
-        const end = attributeEnd(j, c);
+      } else if (afterEquals && (c === Ch.DoubleQuote || c === Ch.SingleQuote || (c === Ch.Backtick && host === 'astro'))) {
+        const end = c === Ch.Backtick ? templateEnd(j, 0) : attributeEnd(j, c);
         if (end > 0) j = end - 1;
       }
       if (c === Ch.Equals) afterEquals = true;
@@ -308,7 +320,7 @@ export function sfcMarkupElements(source: string): SfcMarkupElement[] {
     return at + 1;
   };
 
-  let i = 0;
+  let i = host === 'astro' ? astroFrontmatterEnd(source) : 0;
   while (i < n) {
     const c = source.charCodeAt(i);
     if (c === Ch.Less) {
@@ -324,6 +336,27 @@ export function sfcMarkupElements(source: string): SfcMarkupElement[] {
     } else i++;
   }
   return [...found.values()].sort((a, b) => a.index - b.index);
+}
+
+/**
+ * The offset after Astro's frontmatter: a `---` fence on the first non-blank
+ * line and the next line that is one. 0 when there is none, or it never closes.
+ */
+function astroFrontmatterEnd(source: string): number {
+  let open = false;
+  for (let at = 0; at < source.length; ) {
+    const newline = source.indexOf('\n', at);
+    const line = source.slice(at, newline < 0 ? source.length : newline).trim();
+    const next = newline < 0 ? source.length : newline + 1;
+    if (open) {
+      if (line === '---') return next;
+    } else if (line !== '') {
+      if (line !== '---') return 0;
+      open = true;
+    }
+    at = next;
+  }
+  return 0;
 }
 
 /** {@link sfcBlockLineRanges} for the elements {@link sfcMarkupElements} found. */
