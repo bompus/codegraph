@@ -1913,7 +1913,8 @@ mod tests {
 
     const RECEIVERS: [&str; 7] = ["user", "x", "my_var", "über", "Foo", "this", "req"];
     const LINES: &[&str] = &[
-            "foreach (string user in names)",
+        "foreach (string user in names)",
+        "- (void)run:(const app::Tracker &)user;  app::Tracker user;",
         "let user = try! Foo.Bar<Baz>(path: p); var x = await Loader()",
         "const user = new UserStore();",
         "const user = inject<Foo.Bar>(TOKEN); x = this.svc.createInstance(Baz, 1); req = inject(Loader)",
@@ -2016,8 +2017,10 @@ mod tests {
             ]),
             ("ruby", &[r"(?-u:\b)R(?-u:\b)\s*=\s*([A-Z][A-Za-z0-9_:]*)\.new(?-u:\b)"]),
             ("objc", &[
-                r"(?-u:\b)([A-Z][A-Za-z0-9_]*)\s*(?:<[^<>;]*>\s*)?\*\s*(?:(?:_Nullable|_Nonnull|__strong|__weak|__unsafe_unretained|const)\s+)*R(?-u:\b)",
-                r"\(\s*(?:(?:nullable|nonnull|__kindof)\s+)*([A-Z][A-Za-z0-9_]*)\s*(?:<[^<>)]*>\s*)?\*[^)]*\)\s*R(?-u:\b)",
+                r"(?-u:\b)([A-Z][A-Za-z0-9_]*)\s*(?:<[^<>;]*>\s*|[A-Z][A-Z0-9_]*\s*\([^;{}]*?\)\s*)?\*\s*(?:(?:_Nullable|_Nonnull|__strong|__weak|__unsafe_unretained|const)\s+)*R(?-u:\b)",
+                r"\(\s*(?:(?:nullable|nonnull|__kindof)\s+)*([A-Z][A-Za-z0-9_]*)\s*(?:<[^<>)]*>\s*|[A-Z][A-Z0-9_]*\s*\([^;{}]*?\)\s*)?\*[^)]*\)\s*R(?-u:\b)",
+                r"\(\s*(?:const\s+)?(?:[a-z_]\w*::)+([A-Z][A-Za-z0-9_]*)\s*(?:<[^<>)]*>\s*)?[*&][^)]*\)\s*R(?-u:\b)",
+                r"(?-u:\b)(?:[a-z_]\w*::)+([A-Z][A-Za-z0-9_]*)(?:\s*<[^<>;]*>)?(?:\s*&\s*|\s+)R(?-u:\b)",
             ]),
             ("scala", &[
                 r"(?-u:\b)R(?-u:\b)\s*=\s*(?:new\s+)?([A-Z][A-Za-z0-9_.]*)",
