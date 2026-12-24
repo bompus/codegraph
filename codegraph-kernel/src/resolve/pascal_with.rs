@@ -178,7 +178,7 @@ impl KernelResolver {
         let cls = self.pascal_class_of_call(r)?;
         for p in 0..subjects.len() {
             let Some(ty) = self.pascal_subject_type(&outline, &subjects, p, cls.as_deref(), r)? else { return Ok(None) };
-            if let Some(member) = self.pascal_member_in_hierarchy(&ty, lower)? {
+            if let Some(member) = self.pascal_member_of_value(&ty, lower, &r.file_path)? {
                 return Ok(Some(member));
             }
             if !self.pascal_hierarchy_in_project(&ty)? {
@@ -226,6 +226,21 @@ impl KernelResolver {
         subjects
     }
 
+    /// The member of a subject around `r` that a name is, whatever the others are.
+    pub(super) fn pascal_subjects_member(&mut self, lower: &str, r: &ResolveRefIn) -> Res<Option<Arc<KNode>>> {
+        let outline = self.pascal_with_outline(&r.file_path)?;
+        let subjects = self.pascal_subjects_at(&outline, r);
+        let cls = if subjects.is_empty() { None } else { self.pascal_class_of_call(r)? };
+        for p in 0..subjects.len() {
+            if let Some(ty) = self.pascal_subject_type(&outline, &subjects, p, cls.as_deref(), r)? {
+                if let Some(member) = self.pascal_member_of_value(&ty, lower, &r.file_path)? {
+                    return Ok(Some(member));
+                }
+            }
+        }
+        Ok(None)
+    }
+
     /// The class the project declares that the `p`th subject is a value of;
     /// the subjects after it are around it. None when the project doesn't
     /// declare its type, or the text doesn't say.
@@ -242,7 +257,7 @@ impl KernelResolver {
         let ty = self.pascal_type_of_expression(text, cls, r, |this, head| {
             for q in p + 1..subjects.len() {
                 if let Some(around) = this.pascal_subject_type(outline, subjects, q, cls, r)? {
-                    if let Some(member) = this.pascal_member_in_hierarchy(&around, head)? {
+                    if let Some(member) = this.pascal_member_of_value(&around, head, &r.file_path)? {
                         return Ok(Some(member));
                     }
                 }
@@ -254,19 +269,24 @@ impl KernelResolver {
     }
 
     /// Whether the project declares a class's whole hierarchy, so a name its
-    /// classes don't declare is not its member. A helper's members include its
-    /// helped type's, and the ancestors of an old-style object or of an
-    /// interface aren't read.
+    /// classes don't declare is not its member. The ancestors of an old-style
+    /// object or of an interface aren't all read.
     fn pascal_hierarchy_in_project(&mut self, cls: &KNode) -> Res<bool> {
         const ROOTS: &[&str] = &["tobject", "tinterfacedobject", "iinterface", "iunknown", "idispatch"];
         let root = |name: &str| ROOTS.contains(&name.to_lowercase().as_str());
         for c in self.pascal_ancestors(cls)? {
+            if super::pascal_helpers::is_helper(&c) {
+                if !self.pascal_helper_whole(&c)? {
+                    return Ok(false);
+                }
+                continue;
+            }
             let head = self.read_file(&c.file_path).map_or(String::new(), |s| {
                 let from = ((c.start_line - 1).max(0) as usize).min(s.len());
                 code_lines(&s[from..(from + 2).min(s.len())]).join(" ") + " "
             });
             let parent = re!(r"(?i)=\s*(?:disp)?interface\s*\(\s*&?(?:\w+\.)*(\w+)").captures(&head).map(|m| m[1].to_string());
-            if re!(r"(?i)=\s*(?:packed\s+)?(?:class|record)\s+helper\b|=\s*(?:packed\s+)?object\s*\(").is_match(&head) || parent.is_some_and(|p| !root(&p)) {
+            if re!(r"(?i)=\s*(?:packed\s+)?object\s*\(").is_match(&head) || parent.is_some_and(|p| !root(&p)) {
                 return Ok(false);
             }
             // A class's first supertype is its ancestor; the others are interfaces it implements.

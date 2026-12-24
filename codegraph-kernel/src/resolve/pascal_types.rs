@@ -116,7 +116,7 @@ impl KernelResolver {
         };
         for (indexed, links) in members.iter().rev() {
             let value = self.pascal_element_or(ty, *indexed)?;
-            ty = self.pascal_type_of_members((value, false), links)?;
+            ty = self.pascal_type_of_members((value, false), links, &r.file_path)?;
         }
         Ok(ty)
     }
@@ -152,15 +152,15 @@ impl KernelResolver {
         } else {
             (None, false)
         };
-        self.pascal_type_of_members(reached, rest)
+        self.pascal_type_of_members(reached, rest, file)
     }
 
-    /// The class of what links name, each a member of the one before.
-    fn pascal_type_of_members(&mut self, (mut ty, mut class_ref): Reached, links: &[Link]) -> Res<Option<Arc<KNode>>> {
+    /// The class of what links written in `file` name, each a member of the one before.
+    fn pascal_type_of_members(&mut self, (mut ty, mut class_ref): Reached, links: &[Link], file: &str) -> Res<Option<Arc<KNode>>> {
         for link in links {
             let Some(holder) = ty else { return Ok(None) };
             let name = link.name.to_lowercase();
-            let member = self.pascal_member_in_hierarchy(&holder, &name)?;
+            let member = self.pascal_member_of_value(&holder, &name, file)?;
             // A constructor called on a class makes an instance of it: one the
             // class declares, or `Create`, which every class inherits.
             let constructs = match &member {

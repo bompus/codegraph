@@ -43,6 +43,8 @@ use super::*;
 use tables::{PASCAL_SYSTEM_NAMES, RTL_PROCEDURAL_TYPES};
 #[path = "pascal_locals.rs"]
 mod pascal_locals;
+#[path = "pascal_helpers.rs"]
+mod pascal_helpers;
 #[path = "pascal_types.rs"]
 mod pascal_types;
 #[path = "pascal_with.rs"]
@@ -157,6 +159,7 @@ pub(super) struct PasMemo {
     pointees: HashMap<String, Option<String>>,
     locals: Option<Rc<pascal_locals::PascalLocals>>,
     with_outlines: HashMap<String, Rc<pascal_with::WithOutline>>,
+    helpers: Option<Rc<pascal_helpers::PascalHelpers>>,
     /// By file, `with` statement and subject.
     subject_types: HashMap<(String, usize, usize), Option<Arc<KNode>>>,
 }
@@ -441,10 +444,23 @@ impl KernelResolver {
         }
         if self.pascal_is_nested_routine(&target)? {
             out = self.gate_pascal_nested_target(out, r)?;
-        } else if bare && pascal_is_routine(&target) && self.pascal_scope_known(&r.file_path)? {
-            let class = self.pascal_class_of_call(r)?;
-            if self.pascal_declaration_in_scope(&r.reference_name.to_lowercase(), class.as_deref(), r)?.is_none() {
-                return Ok(ResolveOutcome::unresolved());
+        } else if pascal_is_routine(&target) {
+            // `Canvas.FillRect(R)` on the VCL's canvas is no FireMonkey helper's.
+            if let Some(helper) = self.pascal_helper_owned(&target)? {
+                if !self.pascal_helper_visible(&helper, &r.file_path)? {
+                    return Ok(ResolveOutcome::unresolved());
+                }
+            }
+            if bare {
+                let class = self.pascal_class_of_call(r)?;
+                match self.pascal_declaration_in_scope(&r.reference_name.to_lowercase(), class.as_deref(), r)? {
+                    None if self.pascal_scope_known(&r.file_path)? => return Ok(ResolveOutcome::unresolved()),
+                    // A method a helper adds to the calling class, which a guess by name can't tell from a namesake.
+                    Some(decl) if pascal_is_routine(&decl.node)
+                        && (&decl.node.qualified_name, &decl.node.file_path) != (&target.qualified_name, &target.file_path)
+                        && self.pascal_helper_owned(&decl.node)?.is_some() => out = retarget(out, &decl),
+                    _ => {}
+                }
             }
         }
         self.fit_pascal_overload(out, r)
@@ -593,7 +609,7 @@ impl KernelResolver {
         }
         let mut found: Option<PasFound> = None;
         let member = match cls {
-            Some(cls) => self.pascal_member_in_hierarchy(cls, lower)?,
+            Some(cls) => self.pascal_member_of_self(cls, lower, &r.file_path)?,
             None => None,
         };
         if let Some(member) = member {
@@ -850,20 +866,6 @@ impl KernelResolver {
         Ok(found)
     }
 
-    /// The class a helper of the unit helps (`TFooHelper = class helper for
-    /// TFoo`), whose members its methods reach by name.
-    fn pascal_helped_type(&mut self, qualified_name: &str, file_path: &str) -> Res<Option<Arc<KNode>>> {
-        let own = self.pascal_own_unit_files(file_path)?;
-        let named = self.pascal_named(&qualified_name.rsplit("::").next().unwrap_or("").to_lowercase())?;
-        for alias in named.iter().filter(|n| n.kind == "type_alias" && own.contains(&n.file_path)) {
-            let helped = re!(r"(?i)=\s*(?:class|record)\s+helper\s*(?:\([^)]*\)\s*)?for\s+&?([A-Za-z_][\w.]*)").captures(&self.pascal_declaration_text(alias)).map(|m| m[1].to_string());
-            if let Some(helped) = helped {
-                return self.pascal_class_named(&helped, &alias.file_path);
-            }
-        }
-        Ok(None)
-    }
-
     /// The class whose method makes a call: the one the nearest method
     /// header above the call names in the source text
     /// (`procedure TFoo.Bar;`), which holds where the tree had errors and
@@ -876,9 +878,6 @@ impl KernelResolver {
         if let Some(qn) = self.pascal_header_class_at(&r.file_path, r.line)? {
             if let Some(cls) = self.pascal_class_by_qn(&qn, &r.file_path)? {
                 return Ok(Some(cls));
-            }
-            if let Some(helped) = self.pascal_helped_type(&qn, &r.file_path)? {
-                return Ok(Some(helped));
             }
         }
         match self.node_by_id(&r.from_node_id)? {
@@ -1126,7 +1125,7 @@ impl KernelResolver {
         for i in 0..rest.len() {
             let lower = rest[i].to_lowercase();
             let member = match ty.as_deref() {
-                Some(t) => self.pascal_member_in_hierarchy(t, &lower)?,
+                Some(t) => self.pascal_member_of_value(t, &lower, &r.file_path)?,
                 None => None,
             };
             if i == rest.len() - 1 {
@@ -1238,7 +1237,7 @@ impl KernelResolver {
             }));
         }
         if let Some(cls) = cls {
-            if let Some(member) = self.pascal_member_in_hierarchy(cls, &lower)? {
+            if let Some(member) = self.pascal_member_of_self(cls, &lower, &r.file_path)? {
                 return Ok(Some(PasHead {
                     ty: self.pascal_type_of_member(&member)?,
                     class_ref: false,
@@ -1407,13 +1406,7 @@ impl KernelResolver {
                     continue;
                 }
                 order.push(c.clone());
-                for name in self.pascal_declared_supertypes(&c)? {
-                    if let Some(sup) =
-                        self.pascal_class_named(&name, &c.file_path)?
-                    {
-                        next.push(sup);
-                    }
-                }
+                next.extend(self.pascal_supertypes_of(&c)?);
             }
             frontier = next;
         }
@@ -1468,6 +1461,12 @@ impl KernelResolver {
         Ok(supers)
     }
 
+    /// The member of a name a class itself declares.
+    fn pascal_own_member(&mut self, cls: &KNode, lower: &str) -> Res<Option<Arc<KNode>>> {
+        let candidates: Vec<Arc<KNode>> = self.pascal_named(lower)?.into_iter().filter(|n| MEMBER_KINDS.contains(&n.kind.as_str())).collect();
+        Ok(pascal_own_member_of(&candidates, cls))
+    }
+
     /// memberInHierarchy — the member a name reaches in a class or,
     /// failing that, in its ancestors, nearest first; a parameterless
     /// overload before the others. None when no class of the hierarchy
@@ -1489,23 +1488,8 @@ impl KernelResolver {
             .collect();
         if !candidates.is_empty() {
             for c in self.pascal_ancestors(cls)? {
-                let owner = c.qualified_name.to_lowercase();
-                let members: Vec<Arc<KNode>> = candidates
-                    .iter()
-                    .filter(|n| {
-                        n.file_path == c.file_path
-                            && pascal_owner_of(n) == owner
-                    })
-                    .cloned()
-                    .collect();
-                if !members.is_empty() {
-                    found = Some(
-                        members
-                            .iter()
-                            .find(|n| !pascal_needs_arguments(n))
-                            .cloned()
-                            .unwrap_or_else(|| members[0].clone()),
-                    );
+                found = pascal_own_member_of(&candidates, &c);
+                if found.is_some() {
                     break;
                 }
             }
@@ -2320,6 +2304,13 @@ fn retarget(mut out: ResolveOutcome, decl: &PasFound) -> ResolveOutcome {
     out.confidence = Some(decl.confidence);
     out.resolved_by = Some(decl.resolved_by.to_string());
     out
+}
+
+/// Of the members of one name, the one `cls` declares; a parameterless overload before the others.
+fn pascal_own_member_of(candidates: &[Arc<KNode>], cls: &KNode) -> Option<Arc<KNode>> {
+    let owner = cls.qualified_name.to_lowercase();
+    let members: Vec<_> = candidates.iter().filter(|n| n.file_path == cls.file_path && pascal_owner_of(n) == owner).collect();
+    members.iter().find(|n| !pascal_needs_arguments(n)).or(members.first()).map(|n| (*n).clone())
 }
 
 fn pascal_is_routine(node: &KNode) -> bool {
