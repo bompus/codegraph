@@ -299,8 +299,14 @@ describe.runIf(kernelBuilt)('a long call chain stays within the kernel memory bu
     ['java', 'class X { void m() { a', '.b()', '; } }\n'],
     ['python', 'def g():\n    return f', '()', '\n'],
     ['csharp', 'class X { void M() { a', '.B()', '; } }\n'],
+    ['rust', 'fn g() { format!("{}", f', '()', '); }\n'],
     ['ruby', 'def g\n  a', '.b()', '\nend\n'],
   ];
+  it('a chain in a Rust macro, whose names are collected first', () => {
+    const refs = () => requireKernel().rustMacroRefs!(`fn g() { format!("{}", f${'()'.repeat(50_000)}); }\n`);
+    expect(refs).toThrow(/^defer: the walk passed its arena budget/);
+  });
+
   it.each(CHAINS)('%s', (language, open, link, close) => {
     const kernel = requireKernel();
     expect(() => kernel.extractFile(`x.${EXT[language]}`, open + link.repeat(100_000 / link.length) + close, language))
