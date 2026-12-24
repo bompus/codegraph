@@ -1146,8 +1146,8 @@ export class ContextBuilder {
       }
       // The members object literals list by name, for the words a question has.
       for (const term of extractSearchTerms(query).slice(0, MEMBER_TERMS)) {
-        for (const r of this.queries.findObjectMembers(term, opts.searchLimit)) {
-          if (!isTestFile(r.node.filePath) || isTestQuery) members.set(r.node.id, { node: r.node, score: r.score + (members.get(r.node.id)?.score ?? 0) });
+        for (const r of this.queries.findObjectMembers(term, opts.searchLimit, { wanted: (_, file) => isTestQuery || !isTestFile(file) })) {
+          members.set(r.node.id, { node: r.node, score: r.score + (members.get(r.node.id)?.score ?? 0) });
         }
       }
       filteredResults = [...members.values()].sort((a, b) => b.score - a.score).slice(0, opts.searchLimit);

@@ -2135,7 +2135,7 @@ export class QueryBuilder {
     // those the query names whole; when nothing did, any it finds, before the
     // guess below.
     const listed = options.listedMembers && text && offset === 0 && (!kinds?.length || kinds.includes('field'))
-      ? this.findObjectMembers(text, limit, hard, languages).filter(({ score }) => results.length === 0 || score === LISTED_WHOLE_NAME)
+      ? this.findObjectMembers(text, limit, { hard, languages }).filter(({ score }) => results.length === 0 || score === LISTED_WHOLE_NAME)
       : [];
 
     // Final fuzzy fallback: scan all known names and keep those within
@@ -2241,7 +2241,12 @@ export class QueryBuilder {
    * Each is a `field` node made from the list: no row of `nodes`, no edge. One
    * that has a row is left to the search of nodes.
    */
-  findObjectMembers(text: string, limit: number, hard: HardFilters = { paths: [], names: [] }, languages: Language[] = []): SearchResult[] {
+  findObjectMembers(
+    text: string,
+    limit: number,
+    // `wanted` sees a member and its file before anything is cut to the limit.
+    { hard = { paths: [], names: [] }, languages = [], wanted = () => true }: { hard?: HardFilters; languages?: Language[]; wanted?: (name: string, file: string) => boolean } = {},
+  ): SearchResult[] {
     const words = memberNameWords(text);
     if (words.length === 0 || !this.hasSchema('object_members')) return [];
     const params: (string | number)[] = [];
@@ -2252,7 +2257,7 @@ export class QueryBuilder {
       WHERE 1=1 ${holds}${inLanguages}${appendHardFilters({ paths: hard.paths, names: [] }, params)} ORDER BY m.id`).iterate(...params) as Iterable<NodeRow & { member_names: string; member_lines: string }>;
     const found: SearchResult[] = [];
     for (const row of rows) {
-      for (const member of findListedMembers(row.member_names, row.member_lines, words, limit, (m) => !m.hasNode && passesNameFilters(m.name, hard))) {
+      for (const member of findListedMembers(row.member_names, row.member_lines, words, limit, (m) => !m.hasNode && passesNameFilters(m.name, hard) && wanted(m.name, row.file_path))) {
         const { id, qualifiedName, filePath, language, updatedAt } = rowToNode(row);
         const path = [...member.path, member.name].join('::');
         found.push({
