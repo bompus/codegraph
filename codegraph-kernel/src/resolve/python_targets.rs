@@ -328,6 +328,45 @@ impl KernelResolver {
         Ok((only.kind == "method").then(|| only.clone()))
     }
 
+    /// The project `def` a plain receiver names where a call reads it, one of
+    /// the file's own or one it imports.
+    pub(super) fn python_def_named(&mut self, receiver: &str, r: &ResolveRefIn) -> Res<Option<Arc<KNode>>> {
+        let Some(binding) = self.receiver_binding(receiver, r)? else { return Ok(None) };
+        // Asked for every call on a name: what each binding names is kept.
+        let key = (r.file_path.clone(), receiver.to_string(), binding.line);
+        let named = match self.python_receiver_defs.get(&key) {
+            Some(hit) => hit.clone(),
+            None => {
+                let named = match &binding.node_id {
+                    Some(id) => self.node_by_id(id)?,
+                    None if binding.kind == "import" => self.python_factory_function(receiver, r)?,
+                    None => None,
+                };
+                let named = named.filter(|n| n.kind == "function");
+                self.python_receiver_defs.insert(key, named.clone());
+                named
+            }
+        };
+        Ok(if named.is_some() && self.python_expression_binds(receiver, r) { None } else { named })
+    }
+
+    /// What a decorator makes of a def: the class the `-> T` of its one
+    /// decorator names, a project function written without arguments (#3445).
+    /// None when that can't be read, and with no decorator.
+    pub(super) fn python_decorated_answer(&mut self, def: &KNode, r: &ResolveRefIn, read: &mut HashSet<String>) -> Res<Option<Answer>> {
+        let at = r.clone().at(def);
+        let Some(decorators) = self.python_with_def(def, &at, |node, source| Some(python_decorators(node, source))) else { return Ok(None) };
+        let [name] = decorators.as_slice() else { return Ok(None) };
+        let Some(decorator) = (if simple_name(name) { self.python_factory_function(name, &at)? } else { None }) else { return Ok(None) };
+        let at = r.clone().at(&decorator);
+        let returns = self.python_with_def(&decorator, &at, |node, source| {
+            node.child_by_field_name("return_type").filter(|_| !text(node, source).starts_with("async")).map(|t| text(t, source).to_string())
+        });
+        let Some(returns) = returns else { return Ok(None) };
+        read.extend([def.file_path.clone(), decorator.file_path.clone()]);
+        Ok(Some(self.python_ann_answer(&returns, &at, read)?).filter(|made| !matches!(made, Answer::Unknown | Answer::Absent)))
+    }
+
     /// `f` of the syntax tree node of a def, and its file's text.
     fn python_with_def<T>(&mut self, def: &KNode, at: &ResolveRefIn, f: impl FnOnce(PyNode, &str) -> Option<T>) -> Option<T> {
         let file = self.read_file(&def.file_path)?;

@@ -723,7 +723,7 @@ impl KernelResolver {
             bound_local = !strict_local;
             // Most receivers are no local whose bindings give a type.
             let settled = |facts: Option<(usize, Rc<LocalFacts>)>| facts.is_none_or(|(_, facts)| matches!(facts.settled, Some(Answer::Unknown | Answer::Absent)));
-            if bound_local && settled(self.python_facts_at(receiver, r)?) && !self.python_in_comprehension(r) {
+            if bound_local && settled(self.python_facts_at(receiver, r)?) && !self.python_in_comprehension(r) && self.python_def_named(receiver, r)?.is_none() {
                 return Ok(result);
             }
             // A receiver that names a class declared here is a static-style
@@ -751,6 +751,11 @@ impl KernelResolver {
                 result.claimed = strict_local;
                 return Ok(result);
             }
+            if let Some(def) = self.python_def_named(receiver, r)? {
+                let Some(made) = self.python_decorated_answer(&def, r, &mut read)? else { return Ok(result) };
+                result.claimed = true;
+                made
+            } else {
             // `None` is upstream's `undefined`: no enclosing def binds the
             // name, so it is no local — the ordinary paths keep it.
             let Some(answer) = self.python_local_class(receiver, r, &mut read)? else {
@@ -761,6 +766,7 @@ impl KernelResolver {
             }
             result.claimed = true;
             answer
+            }
         };
         let declared = matches!(answer, Answer::Declared(_)) && !strict_local;
         match answer {
