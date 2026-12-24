@@ -399,11 +399,13 @@ enum McShape {
 // ---------------------------------------------------------------------------
 
 type TextRange = (usize, usize);
-/// A node of a file's tree, whichever parse it came from: its kind, start and end.
+/// A node of the tree of a file's whole text, the same in each parse of it: its
+/// kind, start and end. (A Rust macro's arguments have a tree of their own.)
 type NodeSpan = (u16, usize, usize);
 fn node_span(node: tree_sitter::Node<'_>) -> NodeSpan {
     (node.kind_id(), node.start_byte(), node.end_byte())
 }
+
 /// The nodes hidden from a reference: class expressions' members, mocks.
 type NodeView = (bool, bool);
 type LineTypeKey = (String, i64, bool, NodeView);
@@ -1057,6 +1059,7 @@ pub struct KernelResolver {
     /// overload instead of recursing (#2999).
     cpp_argument_choices_in_flight: HashSet<String>,
     rust_scope_memo: HashMap<String, Rc<rust_scope::RustScopeFacts>>,
+    rust_macro_scope_memo: HashMap<String, Option<Rc<rust_scope::RustScopeFacts>>>,
     /// factory_initializer memo: (file, binding line, root, binding node).
     factory_init_memo: HashMap<(String, i64, String, Option<String>), Rc<method_call::FactoryInit>>,
     /// C/C++ directive summaries and per-root macro timelines (#1838).
@@ -1354,6 +1357,7 @@ impl KernelResolver {
             rust_ambiguous_module: false,
             cpp_argument_choices_in_flight: HashSet::new(),
             rust_scope_memo: HashMap::new(),
+            rust_macro_scope_memo: HashMap::new(),
             factory_init_memo: HashMap::new(),
             cpp_macros: cpp::MacroCache::default(),
             cpp_namespaces: cpp_namespace::NamespaceCache::default(),
