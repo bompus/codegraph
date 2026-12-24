@@ -82,7 +82,7 @@ export class SvelteExtractor {
       this.edges.push({ source: `file:${this.filePath}`, target: componentNode.id, kind: 'contains' });
 
       // Extract and process script blocks
-      this.elements = sfcMarkupElements(this.source);
+      this.elements = sfcMarkupElements(this.source, 'svelte');
       const scriptBlocks = this.extractScriptBlocks();
 
       for (const block of scriptBlocks) {
