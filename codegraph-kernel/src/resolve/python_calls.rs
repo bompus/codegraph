@@ -296,15 +296,15 @@ impl KernelResolver {
         // the binding, makes the name the module's there.
         let Some(source) = self.read_file(&r.file_path) else { return Ok(Some(PythonLocalBinding { defs, import: false, value: true })) };
         let file = source.python_file();
-        let mut function = file.scope.get((r.line - 1).max(0) as usize).copied().flatten();
-        while let Some(def) = function.filter(|def| *def as i64 + 1 >= binding.scope_start) {
+        // (A class body's holds for its own code, not for its methods'.)
+        let own = file.scope.get((r.line - 1).max(0) as usize).copied().flatten();
+        for scope in own.into_iter().chain(file.functions_around(own)).filter(|scope| *scope as i64 + 1 >= binding.scope_start) {
             let global = |s: &str| {
                 re!(r"^\s*global\s+(.+)$").captures(s).is_some_and(|m| m[1].split([',', ';']).any(|n| n.trim() == name))
             };
-            if file.stmts.iter().any(|(i, s)| file.scope[*i] == Some(def) && global(s)) {
+            if file.stmts.iter().any(|(i, s)| file.scope[*i] == Some(scope) && global(s)) {
                 return Ok(None);
             }
-            function = file.scope[def];
         }
         let value = matches!(binding.kind.as_str(), "local" | "param") || binding.node_id.is_some();
         Ok(Some(PythonLocalBinding { defs, import: binding.kind == "import", value }))
