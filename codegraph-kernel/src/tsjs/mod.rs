@@ -14,6 +14,7 @@ mod bindings;
 mod calls;
 mod tstypes;
 mod frameworks;
+mod data_members;
 mod extractors;
 mod fnref;
 use crate::walker::named_kids;
@@ -225,6 +226,8 @@ struct Walker<'t> {
     object_path_owners: HashMap<u32, String>,
     /// ownsObjectLiterals: false for a generated or minified bundle (#2300).
     owns_objects: bool,
+    /// Every byte offset where a comment could begin, read when first asked (data_members.rs).
+    comment_marks: std::cell::OnceCell<Vec<usize>>,
     /// The functions and classes each scope declares, by (scope row, name):
     /// what a `Ctor.prototype.m = function () {…}` or `Ctor.m = function () {…}`
     /// written in that scope hangs its method on (#2966).
@@ -287,6 +290,7 @@ impl<'t> Walker<'t> {
             vue_store_file: None,
             object_path_owners: HashMap::new(),
             owns_objects: !util::is_generated_file(file_path) && !util::is_minified_content(file_path, source),
+            comment_marks: std::cell::OnceCell::new(),
             md_ref_keys: HashSet::new(),
             later_exports: HashMap::new(),
             import_decls: HashMap::new(),

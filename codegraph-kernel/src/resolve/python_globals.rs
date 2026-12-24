@@ -91,6 +91,8 @@ pub(super) enum PyBinding {
     /// `name = value` or `name: T [= value]` with one plain target: the
     /// annotation, the value's code, and the statement's line.
     Assign { ty: Option<String>, value: String, line: usize },
+    /// `with Client() as name` (or `async with`): the item's code, and the statement's line.
+    With { value: String, is_async: bool, line: usize },
     /// An import that binds the name.
     Import,
     /// A `def` or `class` of the name.
@@ -406,21 +408,8 @@ impl KernelResolver {
             _ => file.scope.get(at).copied().flatten(),
         };
         for d in file.functions_around(start) {
-            let mut own = Vec::new();
-            // A one-line body (`def cb(pool): conn = Decoy(); …`) sits on
-            // the header's own line.
-            if let Some((_, h)) = file.stmt(d) {
-                if let Some(body) = header_colon(h).map(|at| &h[at + 1..]).filter(|b| !b.trim().is_empty()) {
-                    own.extend(python_stmt_bindings(body, body, name, d)?);
-                }
-            }
-            for (k, (i, code)) in file.stmts.iter().enumerate() {
-                if file.scope[*i] != Some(d) || !mentions(code, name) {
-                    continue;
-                }
-                let raw = python_raw_stmt(file, &src, k);
-                own.extend(python_stmt_bindings(code, &raw, name, *i)?);
-            }
+            let state = self.python_scope_state(file_path, d, name)?;
+            let own = &state.1;
             if own.contains(&PyBinding::Global) {
                 return Ok(false);
             }
@@ -1042,7 +1031,7 @@ fn python_stmt_bindings(code: &str, raw: &str, name: &str, line: usize) -> Res<V
             || before.len() < s && before.ends_with("as") && !before[..before.len() - 2].ends_with(is_word)
     });
     if walrus_or_as {
-        out.push(PyBinding::Other);
+        out.push(python_with_item(code, name, line).unwrap_or(PyBinding::Other));
     }
     if as_targets(code).iter().any(|t| t.starts_with(['(', '[']) && bare_word(t, name)) {
         out.push(PyBinding::Other);
@@ -1058,6 +1047,18 @@ fn python_stmt_bindings(code: &str, raw: &str, name: &str, line: usize) -> Res<V
         }
     }
     Ok(out)
+}
+
+/// The one item of a `with` header that binds `name`.
+fn python_with_item(code: &str, name: &str, line: usize) -> Option<PyBinding> {
+    let m = re!(r"^\s*(async\s+)?with\b(.*)$").captures(code)?;
+    let items = m[2].trim().trim_end_matches(':').trim();
+    let items = items.strip_prefix('(').and_then(|i| i.strip_suffix(')')).filter(|i| re!(r"\bas\s+\w+\s*(?:,|$)").is_match(i)).unwrap_or(items);
+    let mut bound = super::overloads_upstream::split_top_level(items)
+        .into_iter()
+        .filter_map(|item| item.rsplit_once(" as ").filter(|(_, target)| target.trim() == name).map(|(value, _)| value.trim().to_string()));
+    let value = bound.next()?;
+    bound.next().is_none().then_some(PyBinding::With { value, is_async: m.get(1).is_some(), line })
 }
 
 /// The targets a statement binds other than by `=`: `for … in`, `as …`

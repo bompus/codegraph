@@ -1190,7 +1190,8 @@ impl KernelResolver {
             // names nothing: a guess at the project root would link
             // `public/index.php`'s `/config.php` to the root's config.php.
             if let Some(written) = r.reference_name.strip_prefix(crate::php::imports::DOCUMENT_ROOT) {
-                let Some(root) = self.php_web_root.clone() else { return Ok(None) };
+                let folder = Some(pos_dirname(&r.file_path)).filter(|dir| *dir != ".").unwrap_or("");
+                let Some(root) = self.php_web_root.as_ref().or_else(|| self.php_web_roots.get(folder)).cloned() else { return Ok(None) };
                 let target = pos_relative(&self.root_abs, &pos_resolve(&self.root_abs, format!("{root}{written}").trim_start_matches('/')));
                 if escapes_root(&target) || !self.file_exists(&target) { return Ok(None); }
                 return Ok(self.nodes_in_file(&target)?.iter().find(|n| n.kind == "file")
@@ -2246,6 +2247,18 @@ impl KernelResolver {
             }
         }
         Ok(None)
+    }
+
+    /// Whether `qualifier` is the package `node` is in by its `package` clause
+    /// where the folder has another name, and the reference's file imports that
+    /// folder without a name of its own: `kit.Render` after `import
+    /// "example.com/app/ui-kit"`, whose files say `package kit`.
+    pub(super) fn go_clause_import(&mut self, qualifier: &str, node: &KNode, r: &ResolveRefIn) -> Res<bool> {
+        if self.go_package_clause(&node.file_path).as_deref() != Some(qualifier) { return Ok(false); }
+        let dir = pos_dirname(&node.file_path);
+        Ok(self.import_mappings(&r.file_path)?.iter().any(|imp|
+            imp.source.rsplit('/').next() == Some(imp.local_name.as_str())
+                && self.go_package_dir(&imp.source, &r.file_path).as_deref() == Some(dir)))
     }
 
     pub(super) fn python_package_import(&mut self, binding: &KBinding, r: &ResolveRefIn) -> bool {
