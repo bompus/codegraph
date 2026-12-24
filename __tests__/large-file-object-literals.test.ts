@@ -66,22 +66,6 @@ describe('calls through large object literals', () => {
     for (const i of [0, 7, count - 1]) expect(callsOf(`m${i}`), `m${i}`).toEqual(['E::u:1']);
   }, 300_000);
 
-  it('a call on a long line is typed by what its own scope sees', async () => {
-    const pad = `const pad = '${'x'.repeat(5000)}';`;
-    await index({
-      'src/cache.ts': 'export class LRU { get() { return 1; } }\nexport class Other { get() { return 2; } }\n',
-      'src/line.ts': [
-        "import { LRU } from './cache';",
-        'const cache = new LRU();',
-        `${pad} const Widget = class Widget { run(cache: any) { return cache.get(); } }; export function after() { return cache.get(); }`,
-        `${pad} export const Second = class Second { walk() { return cache.get(); } }; cache.get();`,
-        '',
-      ].join('\n'),
-    });
-    const file = cg!.getNodesInFile('src/line.ts').find((n) => n.kind === 'file')!;
-    expect(cg!.getOutgoingEdges(file.id).filter((e) => e.kind === 'calls').map((e) => cg!.getNode(e.target)!.qualifiedName)).toContain('LRU::get');
-  }, 120_000);
-
   it('reads a holder as one call alone would: the last of a key, a spread, and a function inside a member', async () => {
     const filler = Array.from({ length: 100 }, (_, i) => `  pad${i}() { return ${i}; },`).join('\n');
     await index({

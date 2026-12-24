@@ -398,6 +398,10 @@ enum McShape {
 // Tiny LRU for file contents (queries.fileCache equivalent).
 // ---------------------------------------------------------------------------
 
+/// The nodes hidden from a reference: class expressions' members, mocks.
+type NodeView = (bool, bool);
+type LineTypeKey = (String, i64, bool, NodeView);
+
 /// A cached source file: its lines (what the TS fileCache holds), plus
 /// whole-file derivations computed on first use instead of once per ref.
 pub(super) struct SourceFile {
@@ -419,11 +423,11 @@ pub(super) struct SourceFile {
     /// receiver, line and whether the name is kept as written, and what
     /// `js_binding_says_nothing` says, by name, its binding's line and the call's.
     /// Both also by which nodes the reference sees (`node_view`).
-    js_line_types: RefCell<HashMap<(String, i64, bool, (bool, bool)), Option<String>>>,
+    js_line_types: RefCell<HashMap<LineTypeKey, Option<String>>>,
     /// By receiver and whether the name is kept as written: a run of the lines
     /// that name it, as places in `lines_containing`, which say nothing of its type.
     untyping_lines: RefCell<HashMap<(String, bool), (usize, usize)>>,
-    js_says_nothing: RefCell<HashMap<(String, i64, i64, (bool, bool)), bool>>,
+    js_says_nothing: RefCell<HashMap<(String, i64, i64, NodeView), bool>>,
     /// The object literals read from this text, by their extent.
     literals: RefCell<object_literal::LiteralReads>,
     /// UTF-16 units before each line, its line breaks counted.

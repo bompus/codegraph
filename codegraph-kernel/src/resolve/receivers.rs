@@ -22,8 +22,7 @@ impl KernelResolver {
     // returns `Some` for a proven edge and `None` for a miss.
     // -----------------------------------------------------------------------
 
-    /// The nodes hidden from the current reference: class expressions' members, mocks.
-    pub(super) fn node_view(&self) -> (bool, bool) {
+    pub(super) fn node_view(&self) -> super::NodeView {
         (self.class_expr_free.get(), self.mockless.get())
     }
 
