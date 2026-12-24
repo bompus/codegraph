@@ -215,6 +215,16 @@ describe('codegraph_explore', () => {
     expect(map).toMatch(/\*\*`door\.ts`[^]*- `open` \(method\) :2\b/);
     expect(await explore('helpers.slugify movedFirst', 'map')).toMatch(/\*\*`helpers\.py`[^]*- `slugify` \(function\) :1\b/);
     expect(await explore('binding.Default movedFirst', 'map')).toMatch(/\*\*`binding\/all\.go`[^]*- `Default` \(function\) :3\b/);
+  it('keeps a line the query gives, with the symbol there', async () => {
+    const map = await explore('audit.ts:31 movedFirst movedSecond', 'map');
+    expect(map).toMatch(/- `auditTrailStep30` \(function\) :31\b/);
+    expect(map).toContain('- line :31');
+    // Sized to the names: a full map shows no body.
+    expect(map).toContain('1\texport function movedFirst(): number {');
+  });
+
+  it('keeps the full map when the topic is in another script', async () => {
+    expect(await explore('auditTrailStep3 auditTrailStep7 重试缓存', 'map')).not.toContain('Only what you named');
   });
 
   it('keeps the full map when a file it shows changed since it was indexed', async () => {
