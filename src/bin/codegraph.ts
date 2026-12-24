@@ -65,6 +65,7 @@ import { Command } from 'commander';
 import * as path from 'path';
 import * as fs from 'fs';
 import { getCodeGraphDir, makeGitignoreLocalOnly, isInitialized, hasSchemalessDb, hasForeignDbFile, unsafeIndexRootReason, findNearestCodeGraphRoot, capPromptHookInjection, codeGraphDirName, DEFAULT_CODEGRAPH_DIR } from '../directory';
+import { LockUnavailableError } from '../sync/lock-unavailable';
 import { detectWorktreeIndexMismatch, worktreeMismatchWarning } from '../sync/worktree';
 import { createShimmerProgress } from '../ui/shimmer-progress';
 import { getGlyphs } from '../ui/glyphs';
@@ -75,6 +76,8 @@ import { installFatalHandlers } from './fatal-handler';
 import { requireKernel } from '../extraction/kernel/loader';
 import { installCommandSupervision, watchParent } from './command-supervision';
 import { EXTRACTION_VERSION } from '../extraction/extraction-version';
+import type { CodeGraph } from '../codegraph';
+import { MAX_SOURCE_FILE_SIZE_BYTES } from '../file-limits';
 import { getTelemetry, TELEMETRY_DOCS, recordIndexEvent } from '../telemetry';
 // The one resolver for "which build is this?" — package version, plus the
 // recorded source revision when a managed build stamped one. Imported here so
@@ -90,10 +93,10 @@ import { BROWSER_ENV, DEFAULT_UI_PORT } from '../ui-server/constants';
 import type { UiServerHandle } from '../ui-server';
 import { lookupSymbolNodes, describeSymbolNode, groupDefinitions } from '../graph/symbol-lookup';
 import { isDocumentationNode } from '../graph/traversal';
-import { callSiteLines, formatCallSiteLines } from '../graph/call-sites';
+import { callSiteLines, formatCallSiteLines, nonTestFirst } from '../graph/call-sites';
 import { goPackageReaderFor } from '../graph/go-package';
 import { buildTypeHierarchy, canHaveHierarchy, MAX_DESCENDANTS, MAX_DESCENDANT_DEPTH } from '../graph/type-hierarchy';
-import { isTestCode } from '../graph/test-code';
+import { isTestCode, testCodeReading } from '../graph/test-code';
 import { groupFilesByPackage, packageGroupTitle, packageListingTitle } from '../graph/owning-package';
 import type { Node, Edge, Language } from '../types';
 import { isTestPath } from '../search/query-utils';
@@ -490,9 +493,14 @@ type IndexResult = {
 /**
  * Print indexing results using clack log methods
  */
-function printIndexResult(clack: typeof import('@clack/prompts'), result: IndexResult, projectPath?: string): void {
+function printIndexResult(clack: typeof import('@clack/prompts'), result: IndexResult, cg: Pick<CodeGraph, 'getIndexHealth'>, projectPath?: string): void {
   const hasErrors = result.filesErrored > 0;
   const parseWarnings = result.errors.filter((e) => e.code === 'parse_error' && e.severity === 'warning');
+
+  // Files over the size limit are stored without being parsed. That is on
+  // purpose, and it used to be silent: "Indexed 1,678 files" with one of
+  // them, 37,000 lines of hand-written source, holding no symbol at all.
+  const oversize = describeOversizeFiles(cg.getIndexHealth().oversize);
 
   // Surface non-file-level failures (e.g. lock-acquisition failure
   // when another indexer is running) before the file-count branches.
@@ -508,6 +516,7 @@ function printIndexResult(clack: typeof import('@clack/prompts'), result: IndexR
   if (!result.success && !hasErrors && result.filesIndexed === 0) {
     const generic = result.errors.find((e) => e.severity === 'error');
     clack.log.error(generic?.message ?? `Indexing failed ${getGlyphs().dash} no further details available`);
+    if (oversize) clack.log.warn(oversize);
     return;
   }
 
@@ -542,7 +551,7 @@ function printIndexResult(clack: typeof import('@clack/prompts'), result: IndexR
     }
   } else if (hasErrors) {
     clack.log.error(`Indexing failed ${getGlyphs().dash} all ${formatNumber(result.filesErrored)} files had errors`);
-  } else if (result.filesSkippedUnsupported) {
+  } else if (!oversize && result.filesSkippedUnsupported) {
     // A project CodeGraph has no grammar for used to be indistinguishable from
     // an empty one: same message, same `complete` state, same exit 0. Say which
     // files were there and that the graph is empty on purpose, so nobody — and
@@ -556,9 +565,10 @@ function printIndexResult(clack: typeof import('@clack/prompts'), result: IndexR
       + (top ? `: ${top}` : '')
     );
     clack.log.info('CodeGraph is inactive for this workspace — searches will return nothing. Use your own file tools here.');
-  } else {
+  } else if (!oversize) {
     clack.log.warn('No files found to index');
   }
+  if (oversize) clack.log.warn(oversize);
 
   if (hasErrors) {
     const errorsByCode = new Map<string, number>();
@@ -622,7 +632,7 @@ async function offerIndexIgnoredRepos(
   clack: typeof import('@clack/prompts'),
   projectPath: string,
   reindex: () => Promise<IndexResult>,
-  opts: { interactive: boolean },
+  opts: { interactive: boolean; cg: Pick<CodeGraph, 'getIndexHealth'> },
 ): Promise<IndexResult | undefined> {
   let repos: string[];
   let patterns: string[];
@@ -680,7 +690,7 @@ async function offerIndexIgnoredRepos(
   clack.log.success(`Added ${formatNumber(added)} ${added === 1 ? 'entry' : 'entries'} to ${PROJECT_CONFIG_FILENAME} ${getGlyphs().dash} re-indexing…`);
 
   const result = await reindex();
-  printIndexResult(clack, result, projectPath);
+  printIndexResult(clack, result, opts.cg, projectPath);
   return result;
 }
 
@@ -898,6 +908,8 @@ async function runInit(
           `synced ${formatNumber(sync.filesAdded)} added, ${formatNumber(sync.filesModified)} modified, ` +
           `${formatNumber(sync.filesRemoved)} removed in ${formatDuration(sync.durationMs)}`
         );
+        const oversize = describeOversizeFiles(seeded.codegraph.getIndexHealth().oversize);
+        if (oversize) clack.log.warn(oversize);
         try {
           const { offerWatchFallback } = await import('../installer');
           await offerWatchFallback(clack, projectPath, { yes: options.yes });
@@ -945,7 +957,7 @@ async function runInit(
       }
     };
     const result = await runIndex();
-    printIndexResult(clack, result, projectPath);
+    printIndexResult(clack, result, cg, projectPath);
     await recordIndexTelemetry(cg, result);
 
     // An empty graph at a git super-repo usually means `.gitignore` excludes
@@ -954,7 +966,7 @@ async function runInit(
     // Under --yes the offer prints its one-line opt-in snippet instead of
     // prompting (same as a non-TTY run).
     if (result.nodesCreated === 0) {
-      await offerIndexIgnoredRepos(clack, projectPath, runIndex, { interactive: !options.yes });
+      await offerIndexIgnoredRepos(clack, projectPath, runIndex, { interactive: !options.yes, cg });
     }
 
     try {
@@ -1148,14 +1160,14 @@ program
 
             const result = await renderIndex();
 
-            printIndexResult(clack, result, projectPath);
+            printIndexResult(clack, result, cg, projectPath);
             await recordIndexTelemetry(cg, result);
 
             // Empty graph at a git super-repo → likely `.gitignore`d child repos;
             // name them and offer to opt in instead of a silent 0-node result (#1156).
             let finalResult = result;
             if (result.nodesCreated === 0) {
-              finalResult = (await offerIndexIgnoredRepos(clack, projectPath, renderIndex, { interactive: true })) ?? result;
+              finalResult = (await offerIndexIgnoredRepos(clack, projectPath, renderIndex, { interactive: true, cg })) ?? result;
             }
 
             if (!finalResult.success) {
@@ -1174,6 +1186,12 @@ program
         releaseWriterLock(projectPath, 'rebuild.pid');
       }
     } catch (err) {
+      // The rebuild now takes the write lock before it replaces the database,
+      // so a busy lock is reported here instead of from indexAll's result.
+      if (err instanceof LockUnavailableError) {
+        if (!options.quiet) error(err.message);
+        process.exit(1);
+      }
       error(`Failed to index: ${err instanceof Error ? err.message : String(err)}`);
       process.exit(1);
     }
@@ -1248,6 +1266,11 @@ program
           clack.log.info(`Resolved ${formatNumber(result.pendingRefsResolved ?? 0)} pending references${unresolved}`);
         }
 
+        // Up to date and still not whole: the files left out for their size,
+        // whether or not this sync touched them.
+        const oversize = describeOversizeFiles(cg.getIndexHealth().oversize);
+        if (oversize) clack.log.warn(oversize);
+
         clack.outro('Done');
       } finally {
         cg.destroy();
@@ -1263,6 +1286,31 @@ program
 /** Up to three of `paths`, and how many more there are. */
 function samplePaths(paths: string[]): string {
   return paths.slice(0, 3).join(', ') + (paths.length > 3 ? ` (+${formatNumber(paths.length - 3)} more)` : '');
+}
+
+/** A file size as people say it: "1.9 MB", "640 KB". */
+function formatFileSize(bytes: number): string {
+  return bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MB` : `${Math.ceil(bytes / 1024)} KB`;
+}
+
+/**
+ * One line naming the source files left out of the graph for their size, or
+ * null when there are none. `init`, `index`, `sync` and `status` all say it:
+ * a file over the limit is tracked but never parsed, and until this line the
+ * only sign of that was a search that came back without it.
+ *
+ * The smallest are named first. A generated parser of 30 MB is what the limit
+ * is for; a file just over it is the one most likely to be written by hand,
+ * and the one a reader needs to see.
+ */
+function describeOversizeFiles(files: { path: string; size: number }[]): string | null {
+  if (files.length === 0) return null;
+  const smallest = [...files].sort((a, b) => a.size - b.size);
+  const named = smallest.slice(0, 3).map((f) => `${f.path} (${formatFileSize(f.size)})`).join(', ');
+  const more = files.length > 3 ? ` (+${formatNumber(files.length - 3)} more)` : '';
+  const one = files.length === 1;
+  return `${formatNumber(files.length)} source ${one ? 'file is' : 'files are'} over the ${formatFileSize(MAX_SOURCE_FILE_SIZE_BYTES)} size limit and not in the graph ${getGlyphs().dash} ` +
+    `${one ? 'its' : 'their'} symbols, callers and impact are missing from every answer: ${named}${more}`;
 }
 
 /**
@@ -1431,6 +1479,12 @@ program
             // Files with a recorded parse error and no symbols from it
             // (#2336); unchanged until the file or the parser changes.
             filesWithParseErrors: health.parseErrors.length,
+            // Source files over the size limit: tracked, never parsed, so
+            // nothing in them is in the graph. The smallest come first: the
+            // ones nearest the limit are the likeliest to be hand-written.
+            filesOverSizeLimit: health.oversize.length,
+            oversizeFiles: [...health.oversize].sort((a, b) => a.size - b.size).slice(0, 50),
+            sizeLimitBytes: MAX_SOURCE_FILE_SIZE_BYTES,
           },
         }));
         cg.destroy();
@@ -1551,6 +1605,9 @@ program
       if (totalChanges === 0 && missingSymbols.length === 0) {
         success('Index is up to date');
       }
+      // Up to date and still not whole: files left out for their size.
+      const oversize = describeOversizeFiles(health.oversize);
+      if (oversize) warn(oversize);
       console.log();
 
       // Re-index hint: the index was built by an older engine than the one now
@@ -2730,6 +2787,10 @@ for (const direction of ['callers', 'callees'] as const) {
             : undefined;
           // Every site of each neighbour (#2909): a caller that calls the symbol on
           // two lines has both, and a symbol that calls itself is a row of its own.
+          // Callers outside tests come first, so --limit never shows tests in
+          // their place, by the same reading of a test as codegraph_callers.
+          const isTest = testCodeReading(projectPath);
+          const ordered = (nodes: Node[]) => (direction === 'callers' ? nonTestFirst(nodes, isTest) : nodes);
           const collected = groups.map((group) => {
             const nodes = new Map<string, Node>();
             const edges = new Map<string, Edge>();
@@ -2743,7 +2804,7 @@ for (const direction of ['callers', 'callees'] as const) {
                 }
               }
             }
-            return { group, nodes: [...nodes.values()], edges: [...edges.values()], recursive };
+            return { group, nodes: ordered([...nodes.values()]), edges: [...edges.values()], recursive };
           });
 
           const ownEdges = (node: Node, edges: Edge[]) =>
