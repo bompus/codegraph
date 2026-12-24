@@ -43,4 +43,20 @@ describe('Python call cost', () => {
       expect(cg.getCallers(go.id).map(({ node }) => `${node.name}::go`)).toEqual([go.qualifiedName]);
     }
   }, 120_000);
+
+  it('reads what a local is once for the 6,000 calls on it in one function', async () => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-python-local-cost-'));
+    fs.writeFileSync(path.join(root, 'clients.py'), 'class Client:\n    def fetch(self):\n        return 1\n');
+    fs.writeFileSync(path.join(root, 'other.py'), 'class Other:\n    def fetch(self):\n        return 2\n');
+    const calls = Array.from({ length: 6000 }, (_, i) => `    c.fetch()  # ${i}`);
+    const locals = Array.from({ length: 1500 }, (_, i) => `    c${i} = clients.Client()\n    c${i}.fetch()`);
+    fs.writeFileSync(path.join(root, 'use.py'), `import clients\n\n\ndef one():\n    c = clients.Client()\n${calls.join('\n')}\n\n\ndef many():\n${locals.join('\n')}\n`);
+    const started = performance.now();
+    cg = await CodeGraph.init(root, { index: true });
+    expect(performance.now() - started).toBeLessThan(6_000);
+    const fetches = cg.getNodesByKind('method').filter((n) => n.name === 'fetch');
+    const callers = (file: string) => cg!.getCallers(fetches.find((n) => n.filePath === file)!.id).map(({ node }) => node.name);
+    expect([...new Set(callers('clients.py'))].sort()).toEqual(['many', 'one']);
+    expect(callers('other.py')).toEqual([]);
+  }, 120_000);
 });
