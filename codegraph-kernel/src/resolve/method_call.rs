@@ -1695,8 +1695,19 @@ if inferred.is_none() && r.language == "dart" {
         let vb_value_receiver =
             r.language == "vbnet" && self.vb_declares_variable(&r.file_path, &object_or_class.to_ascii_lowercase())?;
 
+        // A Ruby constant is the class Ruby's lookup finds where the call is
+        // written, as the calling file's run declares it, never a namesake.
+        let ruby_constant = if r.language == "ruby" && re!(r"^[A-Z]\w*$").is_match(&object_or_class) {
+            self.ruby_constant_call(&object_or_class, &method_name, r)?
+        } else {
+            None
+        };
+        if let Some(Some(node)) = ruby_constant {
+            return Ok(Some(KCand { node, confidence: 0.85, resolved_by: "qualified-name" }));
+        }
+
         // Strategy 1 — direct class-name match, call site's file first.
-        if !vb_value_receiver {
+        if !vb_value_receiver && ruby_constant.is_none() {
             if let Some(hit) = self.class_method_scan(&object_or_class, &method_name, r, 0.85, "qualified-name")? {
                 return Ok(Some(hit));
             }
@@ -1815,7 +1826,22 @@ if inferred.is_none() && r.language == "dart" {
                 !(matches!(m.name.as_str(), "get"|"post"|"put"|"patch"|"delete"|"head"|"options"|"index"|"show"|"store"|"update"|"destroy"|"create"|"edit"|"list"|"retrieve"|"partial_update") && re!(r"(?:View|ViewSet|APIView|Controller|Endpoint|ViewMixin)$").is_match(owner))
             });
             narrowed |= target.len() != before;
+            // A PHP variable named after a class imported from outside the
+            // project holds that one, so not a project class of the same name,
+            // nor what that class inherits.
+            if r.language == "php" && self.php_imported_class(&capitalized, &r.file_path)?.is_some_and(|c| c.is_empty()) {
+                let namesakes = self.php_types_of_name(&capitalized)?;
+                let reached = self.php_ancestry(namesakes)?.0;
+                let before = target.len();
+                target.retain(|m| m.qualified_name.rsplit_once("::").is_none_or(|(owner, _)| !reached.contains(owner)));
+                narrowed |= target.len() != before;
+            }
             if !is_test_path(&r.file_path) { target.retain(|n| !super::resolver_upstream::test_suite_path(&n.file_path)); }
+            // The methods another Ruby suite's out leaves are scored, never taken
+            // as the one method of the name.
+            let before = target.len();
+            target.retain(|m| !super::ruby_suites::ruby_hidden(m, r));
+            let ruby_suite_narrowed = target.len() != before;
             let mut visible=Vec::new();for n in target {if self.language_type_visible(&n,r)? {visible.push(n);}}target=visible;
             // Nor is it a method of a class another function declares: a
             // guess by the receiver's name is all that remains, never the
@@ -1891,7 +1917,7 @@ if inferred.is_none() && r.language == "dart" {
             let lua_library = target.len() == 1
                 && matches!(r.language.as_str(), "lua" | "luau")
                 && is_lua_library_call(&object_or_class, &method_name, r, &target[0]);
-            if target.len() == 1 && !narrowed && !(r.language == "kotlin" && scoped_out) && target[0].language == r.language && !untyped_unnamed && !lua_library
+            if target.len() == 1 && !narrowed && !ruby_suite_narrowed && !(r.language == "kotlin" && scoped_out) && target[0].language == r.language && !untyped_unnamed && !lua_library
                 // A file that gives an object a method of this name itself takes
                 // no lone guess from elsewhere.
                 && !(is_js_family(&r.language)
@@ -1914,8 +1940,8 @@ if inferred.is_none() && r.language == "dart" {
             let ruby_bang_or_predicate = r.language == "ruby"
                 && method_name.ends_with(['!', '?'])
                 && super::call_shape::receiver_link(&object_or_class).starts_with(|c: char| c.is_ascii_lowercase() || c == '_');
-            if (target.len() > 1 || (r.language == "kotlin" && target.len() == 1 && scoped_out && !narrowed))
-                && !(target.len() > 1 && ruby_bang_or_predicate)
+            if (target.len() > 1 || (target.len() == 1 && !narrowed && (ruby_suite_narrowed || (r.language == "kotlin" && scoped_out))))
+                && !ruby_bang_or_predicate
             {
                 let receiver_words = split_camel_case(super::call_shape::receiver_link(&object_or_class));
                 // Same-file candidates first, so a score tie resolves to the
@@ -2140,6 +2166,8 @@ if inferred.is_none() && r.language == "dart" {
         let type_ref=r.clone().naming(class_name,"references");
         let mut visible=Vec::new();for c in candidates {if self.language_type_visible(&c,&type_ref)? {visible.push(c);}}
         let mut candidates=visible;
+        // Nor another Ruby test suite's class.
+        candidates.retain(|c| !super::ruby_suites::ruby_hidden(c, r));
         // A PHP class name is the one its namespace or a `use` gives it.
         if r.language == "php" && candidates.len() > 1 {
             let mut named = Vec::new();
@@ -2149,6 +2177,19 @@ if inferred.is_none() && r.language == "dart" {
             }
             named.extend(rest);
             candidates = named;
+        }
+        // A name the file's `use` imports is that class, never a namesake, and
+        // one from outside the project leaves none: `$url` under `use
+        // Drupal\Core\Url;` is no views field plugin `Url`. A variable is only
+        // named after it, so there the class must have the method.
+        if r.language == "php" {
+            if let Some(meant) = self.php_imported_class(class_name, &r.file_path)? {
+                let mut has_method = meant.is_empty() || resolved_by == "qualified-name";
+                for c in &meant {
+                    has_method = has_method || self.php_type_method(&c.qualified_name, method)?.flatten().is_some();
+                }
+                if has_method { candidates = meant; }
+            }
         }
         for c in &candidates {
             let class_like = matches!(c.kind.as_str(), "class" | "struct" | "union" | "interface")
@@ -2196,6 +2237,13 @@ if inferred.is_none() && r.language == "dart" {
                     self.php_unnamed_class_method(c, method, only_of_name)?
                 };
                 if let Some(found) = found {
+                    // Inside the class a variable is named after, it is another
+                    // instance of that class by name alone, for what the class
+                    // declares or its traits give, not what it inherits: `$view`
+                    // in the views area plugin `View` holds a `ViewExecutable`.
+                    let inside = resolved_by == "instance-method" && c.file_path == r.file_path
+                        && c.start_line <= r.line && c.end_line >= r.line;
+                    if inside && !self.php_declares_or_uses(c, &found)? { continue; }
                     return Ok(Some(KCand { node: found, confidence, resolved_by }));
                 }
                 continue;

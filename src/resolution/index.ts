@@ -44,7 +44,7 @@ import { FlowChange, planParameterFlows } from './parameter-flow';
 import { MAX_SOURCE_FILE_SIZE_BYTES, readSourceText } from '../file-limits';
 import { aliasConfigFields, loadProjectAliases, loadScopedAliases, scopedAliasesForFile, type AliasMap, type AliasScope } from './path-aliases';
 import { findGoModuleForImport, goModulePackageDir, loadGoModule, type GoModule } from './go-module';
-import { loadWorkspacePackages, workspaceFingerprint, workspacePackageDirOf, type WorkspacePackages } from './workspace-packages';
+import { loadWorkspacePackagesAndManifests, workspaceFingerprint, workspacePackageDirOf, type ManifestDiscovery, type WorkspacePackages } from './workspace-packages';
 import { logDebug } from '../errors';
 import { lexicalPathWithinRoot, safeJsonParse } from '../utils';
 import { builtinModules } from 'module';
@@ -309,6 +309,11 @@ export class ReferenceResolver {
   private goPackageDirs = new Map<string, string | null>();
   // Monorepo workspace member packages. Same lazy/immutable convention.
   private workspacePackages: WorkspacePackages | null | undefined = undefined;
+  // The walk that found the manifests the map above was read from, or null
+  // when it was read from a list a sync knew (see readManifestsAt).
+  private workspaceDiscovery: ManifestDiscovery | null = null;
+  // Where the manifests are while a sync knows it (see readManifestsAt), else null.
+  private knownManifests: readonly string[] | null = null;
   // The Cargo workspace's crates and the include directories a compile
   // database names (null: the project has none). Same lazy convention: read
   // once, whatever the size of the workspace or the database, and dropped by
@@ -361,6 +366,8 @@ export class ReferenceResolver {
     // A full index resolves by the package.json files on disk now, as the
     // fingerprint it stamps says, even in a process that read them earlier.
     this.workspacePackages = undefined;
+    this.workspaceDiscovery = null;
+    this.knownManifests = null;
     this.cargoCrates = undefined;
     this.compileDbIncludeDirs = undefined;
     this.layoutIncludeDirs = undefined;
@@ -1101,7 +1108,9 @@ export class ReferenceResolver {
 
       getWorkspacePackages: () => {
         if (this.workspacePackages === undefined) {
-          this.workspacePackages = loadWorkspacePackages(this.projectRoot);
+          const { packages, discovery } = loadWorkspacePackagesAndManifests(this.projectRoot, this.knownManifests);
+          this.workspacePackages = packages;
+          this.workspaceDiscovery = discovery;
         }
         return this.workspacePackages;
       },
@@ -1281,7 +1290,8 @@ export class ReferenceResolver {
    * one, and the caller re-opens what was linked by it.
    */
   refreshWorkspacePackages(): string {
-    const fresh = loadWorkspacePackages(this.projectRoot);
+    const { packages: fresh, discovery } = loadWorkspacePackagesAndManifests(this.projectRoot, this.knownManifests);
+    if (discovery) this.workspaceDiscovery = discovery;
     const fingerprint = workspaceFingerprint(fresh);
     if (this.workspacePackages === undefined || workspaceFingerprint(this.workspacePackages) !== fingerprint) {
       this.workspacePackages = fresh;
@@ -1291,6 +1301,20 @@ export class ReferenceResolver {
       this.closeKernel();
     }
     return fingerprint;
+  }
+
+  /**
+   * Read the package manifests at `manifests` instead of walking for them, for
+   * a sync that can tell a walk would find those the last one found (see
+   * trustedManifestList); null walks again. Each is still read from disk.
+   */
+  readManifestsAt(manifests: readonly string[] | null): void {
+    this.knownManifests = manifests;
+  }
+
+  /** The walk the workspace map was last read by (see ManifestDiscovery), or null before any. */
+  getWorkspaceDiscovery(): ManifestDiscovery | null {
+    return this.workspaceDiscovery;
   }
 
   /** The fingerprint of the workspace map this resolver resolves by (see `workspaceFingerprint`). */
@@ -1788,7 +1812,9 @@ export class ReferenceResolver {
     const winner = candidates.reduce((best, curr) => (curr.confidence > best.confidence ? curr : best));
     // The kernel's own winner already took (or declined) the alias forward
     // under the object-literal rules; the tail's regex hop would overrule it.
-    if (verdict && candidates.indexOf(winner) >= frameworkCount) return verdict;
+    // One it refused at a gate of its own stays refused: nothing here repeats
+    // the kernel's language rules (a Python `import time` names no function).
+    if (candidates.indexOf(winner) >= frameworkCount) return verdict ?? this.applyResolveTail(null, ref);
     return this.applyResolveTail(this.gateTargetKind(winner, ref), ref);
   }
 
@@ -3557,6 +3583,10 @@ export class ReferenceResolver {
     if (ref.referenceKind === 'imports') {
       const target = this.nodeById(result.targetNodeId);
       if (target?.kind === 'import' && target.filePath === ref.filePath) return null;
+      // The module a Python import statement names is a module, whatever a
+      // framework's naming says (`import router` is no FastAPI `router = …`).
+      if (target && ref.language === 'python' && target.kind !== 'file' && target.kind !== 'module' &&
+          (this.kernelResolver ?? this.liveKernel(1)).isPythonImportModule(this.pythonKernelRef(ref))) return null;
       return target && !isImportableKind(target.kind) ? null : result;
     }
 

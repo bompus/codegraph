@@ -72,6 +72,7 @@ import { seedLiteralsInQuery, seedRouteNamesInQuery } from './extraction/literal
 import { createYielder } from './resolution/cooperative-yield';
 import { createImportReader, reopenNameMatchedImports, reopenReferencesThroughAddedFiles, reopenReferencesThroughBarrels, reopenReferencesThroughChangedDefaults, reopenReferencesThroughDeclaredPackages, reopenReferencesThroughRetargetedModules } from './resolution/module-importers';
 import { ESM_IMPORT_LANGUAGES } from './resolution/import-resolver';
+import { manifestStamp, parseManifestStamp, trustedManifestList, type ManifestEvidence } from './resolution/workspace-packages';
 import { minRefsForBulkLoad } from './resolution/resolver-pool';
 import { minRefsForPool } from './resolution/resolver-pool';
 
@@ -154,6 +155,8 @@ export interface IndexOptions {
 /** project_metadata key for the Python package-root digest (see sync). */
 const PYTHON_ROOTS_METADATA_KEY = 'python_root_fingerprint';
 const WORKSPACE_METADATA_KEY = 'js_workspace_fingerprint';
+/** Metadata key: where the walk that read those packages found their manifests (see ManifestStamp); '' for none. */
+const WORKSPACE_MANIFESTS_METADATA_KEY = 'js_workspace_manifests';
 /** The tsconfig / jsconfig and go.mod files the index was resolved by, with a digest of each (#2977). */
 const MODULE_CONFIG_METADATA_KEY = 'module_config_snapshot';
 /** Metadata key: the frameworks (sorted JSON names) the last full index extracted every file with. */
@@ -207,7 +210,12 @@ export class CodeGraph {
   /** Set by the resolver's post-synthesis near-dup hook so indexAll does not repeat it. */
   private nearDuplicatesRan = false;
   private get orchestrator(): ExtractionOrchestrator {
-    return (this.lazyOrchestrator ??= new (extraction().ExtractionOrchestrator)(this.projectRoot, this.queries));
+    if (!this.lazyOrchestrator) {
+      this.lazyOrchestrator = new (extraction().ExtractionOrchestrator)(this.projectRoot, this.queries);
+      // A graph that watches detects again as files change (see watch()).
+      if (this.watcher?.isActive()) this.lazyOrchestrator.setKeepDetectionContents(true);
+    }
+    return this.lazyOrchestrator;
   }
   private get resolver(): ReferenceResolver {
     return (this.lazyResolver ??= resolution().createResolver(this.projectRoot, this.queries));
@@ -940,6 +948,7 @@ export class CodeGraph {
         // extraction stamp (the bulk would still be stale). See extraction-version.ts.
         if (result.success) this.stampPythonRootFingerprint();
         if (result.success) this.stampWorkspaceFingerprint();
+        if (result.success) this.stampWorkspaceManifests(this.orchestrator.takeManifestEvidence());
         if (result.success) this.stampModuleConfigSnapshot();
         if (result.success) this.stampIndexedFrameworks();
 
@@ -1090,6 +1099,20 @@ export class CodeGraph {
   private stampWorkspaceFingerprint(fingerprint = this.resolver.getWorkspaceFingerprint()): void {
     try {
       this.queries.setMetadata(WORKSPACE_METADATA_KEY, fingerprint);
+    } catch { /* metadata is advisory */ }
+  }
+
+  /**
+   * Record where the last walk found the package manifests, with what git's
+   * listings said then (see ManifestStamp), so a sync that sees the same can
+   * read them without walking the tree. '' when there is nothing to trust.
+   */
+  private stampWorkspaceManifests(evidence: ManifestEvidence | null): void {
+    try {
+      const discovery = this.resolver.getWorkspaceDiscovery();
+      const stamp = discovery ? manifestStamp(evidence, discovery) : null;
+      const value = stamp ? JSON.stringify(stamp) : '';
+      if (this.queries.getMetadata(WORKSPACE_MANIFESTS_METADATA_KEY) !== value) this.queries.setMetadata(WORKSPACE_MANIFESTS_METADATA_KEY, value);
     } catch { /* metadata is advisory */ }
   }
 
@@ -1324,6 +1347,18 @@ export class CodeGraph {
           this.redetectFrameworks();
           this.resolver.runPostExtract();
         }
+
+        // Finding the package manifests takes a walk of the tree. Git's
+        // listings, which this sync's scan made anyway, tell whether a walk
+        // could find any but those the last one found; when not, the resolver
+        // reads them where they are, each one again, so an edit to one is still
+        // seen. Told before anything resolves: opening the kernel reads them.
+        const manifestEvidence = this.orchestrator.takeManifestEvidence();
+        const knownManifests = fullReconcile && this.queries.getMetadata(WORKSPACE_METADATA_KEY) !== null
+          ? trustedManifestList(this.projectRoot, parseManifestStamp(this.queries.getMetadata(WORKSPACE_MANIFESTS_METADATA_KEY)), manifestEvidence)
+          : null;
+        this.resolver.readManifestsAt(knownManifests);
+
         if (routesBefore) {
           const routes = resolution().changedRoutes(routesBefore, this.queries.getNodesByKind('route'));
           this.resolver.reopenNavigationsFor(routes, result.changedFilePaths ?? []);
@@ -1779,6 +1814,11 @@ export class CodeGraph {
           try {
             const before = this.queries.getMetadata(WORKSPACE_METADATA_KEY);
             const now = this.resolver.refreshWorkspacePackages();
+            this.resolver.readManifestsAt(null);
+            if (!knownManifests) this.stampWorkspaceManifests(manifestEvidence);
+            if (process.env.CODEGRAPH_SYNTH_TIMINGS) {
+              console.error(`[phase-timing] sync-workspace-manifests: ${Date.now() - tWorkspace}ms (${knownManifests ? `${knownManifests.length} read where the last walk found them` : 'walked'})`);
+            }
             if (before !== null && before !== now) {
               let reopened = 0;
               for (const language of ESM_IMPORT_LANGUAGES) reopened += this.orchestrator.resurrectResolutionEdgesForLanguage(language);
@@ -2089,7 +2129,12 @@ export class CodeGraph {
         : undefined
     );
 
-    return this.watcher.start();
+    const started = this.watcher.start();
+    // A watching graph detects frameworks again as files change: keep what
+    // detection reads, so that reads only what changed (#2516). An extraction
+    // layer built later asks the watcher itself.
+    this.lazyOrchestrator?.setKeepDetectionContents(started);
+    return started;
   }
 
   /**
@@ -2100,6 +2145,7 @@ export class CodeGraph {
       this.watcher.stop();
       this.watcher = null;
     }
+    this.lazyOrchestrator?.setKeepDetectionContents(false);
   }
 
   /**
