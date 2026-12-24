@@ -53,6 +53,22 @@ describe('a script minified to one line, full of event listeners (#3501)', () =>
     expect(linked).toHaveLength(1);
     expect(cg.getNode(linked[0]!.source)!.name).toMatch(/^f\d+$/);
   }, 300_000);
+
+  it('is indexed in seconds where every site is on `this`, in a class of short methods', async () => {
+    const file = 'static/lib/classes.min.js';
+    const count = 400;
+    const methods = Array.from({ length: count }, (_, i) => `m${i}(e){if(e){this.on("change",this.u)}else{this.bus.on("log",this.u)}this.emit("change",e);this.bus.emit("log",e)}`);
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-large-emitters-'));
+    fs.mkdirSync(path.join(dir, path.dirname(file)), { recursive: true });
+    fs.writeFileSync(path.join(dir, file), `class E{constructor(){this.bus=new EventEmitter()}u(t){return t}${methods.join('')}}\n`);
+    const started = Date.now();
+    cg = await CodeGraph.init(dir, { index: true });
+    expect(Date.now() - started).toBeLessThan(60_000);
+    const inFile = cg.getNodesInFile(file);
+    expect(inFile.filter((n) => /^m\d+$/.test(n.name))).toHaveLength(count);
+    const linked = cg.getIncomingEdges(inFile.find((n) => n.name === 'u')!.id).filter((e) => (e.metadata as { synthesizedBy?: string } | undefined)?.synthesizedBy === 'event-emitter');
+    expect(linked).toHaveLength(1);
+  }, 300_000);
 });
 
 describe('the function, and the value, a line is in', () => {

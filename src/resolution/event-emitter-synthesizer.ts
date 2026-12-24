@@ -90,6 +90,7 @@ interface FileFacts {
    */
   declared: Map<string, HandlerDeclaration>;
   bindings: Map<string, LocalBinding | null>;
+  blocks: Map<string, Blocks>;
   /** `line:name` → the handler a registration on that line names so (see `handlerAt`). */
   handlers: Map<string, Node | null>;
   /** line → the nodes a reference on it can belong to (see `referenceSources`). */
@@ -282,7 +283,7 @@ function fileFacts(ctx: ResolutionContext, file: string, content: string): FileF
   for (let i = content.indexOf('\n'); i !== -1; i = content.indexOf('\n', i + 1)) lineStarts.push(i + 1);
   return {
     file, language, content, nodes, lineStarts,
-    declarations: new Map(), chains: new Map(), declared: new Map(), bindings: new Map(),
+    declarations: new Map(), chains: new Map(), declared: new Map(), bindings: new Map(), blocks: new Map(),
     handlers: new Map(), sources: new Map(), resolvedAtLine: new Map(), resolvedAny: new Map(),
   };
 }
@@ -650,9 +651,8 @@ function receiverPathAt(src: string, dot: number): string | null {
 function thisKeys(env: Env, facts: FileFacts, site: Site, chain: readonly Node[], tail: string, atSite: boolean): readonly string[] | null {
   const fn = thisFunction(facts, chain);
   if (!fn) return null;
-  if (atSite && insideAnonymousFunction(facts, fn, site.index)) return null;
   const owner = ownerClass(env, fn);
-  if (!owner) return null;
+  if (!owner || (atSite && insideAnonymousFunction(facts, fn, site.index))) return null;
   if (!tail) return [`obj:${owner.id}`];
   const keys = [`field:${owner.id}#${tail}`];
   if (!tail.includes('.')) {
@@ -694,29 +694,56 @@ function ownerClass(env: Env, fn: Node): Node | null {
 
 /**
  * Whether the call at `index` sits inside an anonymous `function () {…}` within
- * `fn` — a callback whose `this` is whatever calls it, not `fn`'s. Scans back
- * from the call for the blocks that enclose it; an arrow's block keeps `this`.
+ * `fn` — a callback whose `this` is whatever calls it, not `fn`'s. Asked of the
+ * blocks that enclose the call; an arrow's block keeps `this`. The blocks of
+ * `fn`'s lines are found once: on a script's one line they are the whole file's.
  */
 function insideAnonymousFunction(facts: FileFacts, fn: Node, index: number): boolean {
-  const { text, start } = textOf(facts, fn);
-  const rel = index - start;
-  const body = text.indexOf('{');
-  if (body === -1 || rel <= body) return false;
-  let depth = 0;
-  for (let i = rel - 1; i > body; i--) {
-    const c = text[i];
-    if (c === '}') depth++;
-    else if (c === '{') {
-      if (depth > 0) {
-        depth--;
-        continue;
-      }
-      // An unclosed `{` before the call: a block the call is in.
-      const head = text.slice(Math.max(0, i - 160), i);
-      if (/\bfunction\b\s*\*?\s*[\w$]*\s*\([^()]*(?:\([^()]*\)[^()]*)*\)\s*$/.test(head)) return true;
-    }
+  const { opens, inner } = blocksOf(facts, fn);
+  // The block the last brace before the call left open, and those around it.
+  let lo = 0;
+  let hi = opens.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (opens[mid]!.at < index) lo = mid + 1;
+    else hi = mid;
+  }
+  for (let block = lo > 0 ? inner[lo - 1]! : -1; block > 0; block = opens[block]!.outer) {
+    const at = opens[block]!.at;
+    opens[block]!.rebinds ??= /\bfunction\b\s*\*?\s*[\w$]*\s*\([^()]*(?:\([^()]*\)[^()]*)*\)\s*$/.test(facts.content.slice(Math.max(0, at - 160), at));
+    if (opens[block]!.rebinds) return true;
   }
   return false;
+}
+
+/** The braces of a stretch of lines, in order: where each is, for a `{` the block around it, and whether it is a `function`'s. */
+interface Blocks {
+  opens: Array<{ at: number; outer: number; rebinds?: boolean }>;
+  /** For each brace, the innermost block open after it (its place in `opens`), or -1. */
+  inner: number[];
+}
+
+/** `fn`'s blocks, its body first. */
+function blocksOf(facts: FileFacts, fn: Node): Blocks {
+  const key = linesKey(fn, '');
+  const hit = facts.blocks.get(key);
+  if (hit) return hit;
+  const { text, start } = textOf(facts, fn);
+  const blocks: Blocks = { opens: [], inner: [] };
+  let open = -1;
+  for (const m of text.matchAll(/[{}]/g)) {
+    const place = blocks.opens.length;
+    if (m[0] === '{') {
+      blocks.opens.push({ at: start + m.index, outer: open });
+      open = place;
+    } else {
+      blocks.opens.push({ at: start + m.index, outer: -1 });
+      if (open >= 0) open = blocks.opens[open]!.outer;
+    }
+    blocks.inner.push(open);
+  }
+  facts.blocks.set(key, blocks);
+  return blocks;
 }
 
 /**
