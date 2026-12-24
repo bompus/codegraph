@@ -39,10 +39,7 @@ describe('blankVarianceAnnotations', () => {
       ],
       ['interface S<out A,\r\n  in E> {}\r\n', 'interface S<    A,\r\n     E> {}\r\n'],
       // Indented in a namespace, and after `{`, `;`, `}` or a block comment on the same line.
-      [
-        'declare namespace N {\n  interface Variance<out A> {}\n}',
-        'declare namespace N {\n  interface Variance<    A> {}\n}',
-      ],
+      ['namespace N {\n  interface V<out A> {}\n}', 'namespace N {\n  interface V<    A> {}\n}'],
       ['namespace N { interface V<out A> {} }', 'namespace N { interface V<    A> {} }'],
       ['const a = 1; type T<in A> = A;', 'const a = 1; type T<   A> = A;'],
       ['/* a sink */ type T<in A> = A;', '/* a sink */ type T<   A> = A;'],
