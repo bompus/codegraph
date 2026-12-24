@@ -9921,7 +9921,7 @@ export class ToolHandler {
       const compact = (text: string) => compactExploreText(text, mode, nodeServed, named);
       if (asksOnlyForNamed(matchQuery, named)) {
         // Short bodies only when everything still fits with them.
-        const [withBodies, without] = [true, false].map((bodies) => compact(sizeToNamed(finalText, named, matchQuery, bodies)));
+        const [withBodies, without] = [true, false].map((bodies) => compact(sizeToNamed(finalText, named, pinnedSet, bodies)));
         finalText = withBodies!.includes('(compact response truncated;') ? without! : withBodies!;
       } else {
         finalText = compact(finalText);

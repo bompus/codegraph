@@ -99,7 +99,7 @@ describe('an answer sized to the names', () => {
   it('is for a query of two or more names and nothing else', () => {
     for (const query of ['getNodeById openStore', 'who calls getNodeById and openStore?', 'src/db.ts getNodeById FileStore.openStore']) expect(only(query), query).toBe(true);
     // One name; a topic beside the names; a plain word that is a symbol; a name the index does not have.
-    for (const query of ['getNodeById', 'getNodeById openStore retries', 'getNodeById openStore timeout', 'getNodeById openStore missingName']) expect(only(query), query).toBe(false);
+    for (const query of ['getNodeById', 'getNodeById openStore retries', 'getNodeById openStore timeout', 'getNodeById openStore missingName', 'getNodeById openStore 重试逻辑', 'getNodeById openStore кэш']) expect(only(query), query).toBe(false);
   });
 
   const TEXT = `**Exploration: q**
@@ -136,21 +136,28 @@ Found 9 symbols across 4 files.
   const HEAD = ['**Exploration: q**', '', 'Found 9 symbols across 4 files.', '', '**Blast radius — what depends on these**', '- `getNodeById` (src/db.ts:4) — 3 callers in `src/a.ts`',
     '**Relationships**', '**calls:**', '- loadAll → getNodeById', '**Source Code**', '**`src/db.ts`**', '- `getNodeById` (function) :4 — (id: string): Node'];
   const TAIL = ['', '> Only what you named is shown. The search also found 7 other symbols and 2 other files; add a name or a topic to the query to see more.'];
+  const NONE = new Set<string>();
   const byId = (endLine: number) => [{ name: 'getNodeById', definitions: [node('getNodeById', 'src/db.ts', 4, { endLine })] }];
 
   it('keeps their callers, links and rows, and counts what it leaves out', () => {
-    expect(sizeToNamed(TEXT, byId(6), 'getNodeById', false).split('\n')).toEqual([...HEAD, ...TAIL]);
+    expect(sizeToNamed(TEXT, byId(6), NONE, false).split('\n')).toEqual([...HEAD, ...TAIL]);
   });
 
   it('shows a short body the answer holds whole', () => {
-    expect(sizeToNamed(TEXT, byId(6), 'getNodeById', true).split('\n')).toEqual([...HEAD, '4\texport function getNodeById(id: string) {', '5\t  return db.get(id);', '6\t}', ...TAIL]);
+    expect(sizeToNamed(TEXT, byId(6), NONE, true).split('\n')).toEqual([...HEAD, '4\texport function getNodeById(id: string) {', '5\t  return db.get(id);', '6\t}', ...TAIL]);
     // Line 7 is not in the answer; the other is too long.
-    for (const end of [7, 14]) expect(sizeToNamed(TEXT, byId(end), 'getNodeById', true).split('\n')).toEqual([...HEAD, ...TAIL]);
+    for (const end of [7, 14]) expect(sizeToNamed(TEXT, byId(end), NONE, true).split('\n')).toEqual([...HEAD, ...TAIL]);
   });
 
-  it('keeps a file the query names, whatever it holds', () => {
-    expect(sizeToNamed(TEXT, byId(6), 'getNodeById x.ts', false)).toContain('**`src/x.ts`**');
-    expect(sizeToNamed(TEXT, byId(6), 'getNodeById ax.ts', false)).not.toContain('**`src/x.ts`**');
+  it('keeps what a file the query names holds, when none of the names are in it', () => {
+    expect(sizeToNamed(TEXT, byId(6), new Set(['src/x.ts']), false)).toContain('**`src/x.ts`**\n- `unrelated` (function) :1\n');
+  });
+
+  it('keeps a line the query gave, and a guessed link to a name', () => {
+    const text = TEXT.replace('- (+5 more', '- line :10\n- (+5 more').replace('- other → another', '- other → getNodeById [name match, unverified]');
+    const sized = sizeToNamed(text, byId(6), NONE, false);
+    expect(sized).toContain('- line :10\n');
+    expect(sized).toContain('- other → getNodeById [name match, unverified]');
   });
 });
 
@@ -187,6 +194,7 @@ describe('codegraph_explore', () => {
     expect(map).toContain('- `auditTrailStep7` (audit.ts:8) — 1 caller');
     expect(map).not.toMatch(/^- `auditTrailStep4`/m);
     expect(map).toMatch(/> Only what you named is shown\. The search also found \d+ other symbols/);
+    expect(await explore('wait.ts auditTrailStep3 auditTrailStep7', 'map')).toContain('**`wait.ts`**\n- `timeout` (function) :1');
     expect(map.length).toBeLessThan((await explore('auditTrailStep3 auditTrailStep7 entries', 'map')).length);
   });
 
