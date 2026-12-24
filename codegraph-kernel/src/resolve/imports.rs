@@ -1395,6 +1395,28 @@ impl KernelResolver {
             if target.is_none() {
                 target = self.find_exported_symbol(&resolved_path, &want, &r.language, &mut visited, 0)?;
             }
+            // A name the module exports as a namespace is that module, as
+            // `import * as` of it is: its member is what the module exports.
+            if target.is_none() && !imp.is_namespace && is_esm_import_language(&r.language) {
+                if let Some(module) = self.namespace_export_module(&resolved_path, &want.exported_name, &r.language, &mut HashSet::new())? {
+                    let node = if is_member {
+                        let member = &r.reference_name[imp.local_name.len() + 1..];
+                        let want = ExportWant {
+                            is_default: false,
+                            is_namespace: true,
+                            exported_name: member.split('.').next().unwrap_or("").to_string(),
+                            member_name: Some(member.to_string()),
+                        };
+                        self.find_exported_symbol(&module, &want, &r.language, &mut HashSet::new(), 0)?
+                    } else if r.reference_kind == "imports" {
+                        self.nodes_in_file(&module)?.iter().find(|n| n.kind == "file").cloned()
+                    } else {
+                        None
+                    };
+                    if let Some(node) = node { return Ok(Some(KCand { node, confidence: 0.9, resolved_by: "import" })); }
+                    continue;
+                }
+            }
             let target = if target.is_none() && r.language == "python" { self.python_module_symbol(&resolved_path,want.member_name.as_deref().unwrap_or(&want.exported_name),0,&mut HashSet::new())? } else { target };
             // `named.second()` through a default binding (`require('./m')`, a
             // default import of a CommonJS module): what the module exports as
