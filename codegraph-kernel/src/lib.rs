@@ -502,8 +502,12 @@ pub fn grammar_info(language: String) -> Option<GrammarInfo> {
 /// side answers the same way (generic extractor for that file); the crate
 /// must therefore never build with `panic = "abort"`.
 fn walk_file(file_path: &str, content: &str, language: &str) -> std::result::Result<buffers::EmitOut, String> {
+    guarded(file_path, || dispatch_walker(file_path, content, language))
+}
+
+fn guarded<T>(file_path: &str, walk: impl FnOnce() -> std::result::Result<T, String>) -> std::result::Result<T, String> {
     stack::run_guarded(|| {
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| dispatch_walker(file_path, content, language)))
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(walk))
             .unwrap_or_else(|panic| {
                 let msg = panic
                     .downcast_ref::<&str>()
@@ -579,10 +583,10 @@ pub struct RustMacroRef {
 }
 
 #[cfg_attr(feature = "addon", napi)]
-pub fn rust_macro_refs(content: String) -> Result<Vec<RustMacroRef>> {
-    let tree = langs::parse("rust", &content).map_err(Error::from_reason)?;
+pub fn rust_macro_refs(content: String, parse_budget_ms: Option<u32>) -> Result<Vec<RustMacroRef>> {
+    let read = || Ok(rustlang::macro_calls::refs(&rustlang::Walker::new(&content, ""), &langs::parse("rust", &content)?));
+    let refs = langs::with_parse_budget(parse_budget_ms, || guarded("macro arguments", read)).map_err(Error::from_reason)?;
     let cols = textutil::Cols::new(&content);
-    let refs = rustlang::macro_calls::refs(&rustlang::Walker::new(&content, ""), &tree);
     Ok(refs
         .into_iter()
         .map(|r| {

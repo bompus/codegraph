@@ -19,7 +19,7 @@ import {
 import { detectLanguage, isLanguageSupported, isFileLevelOnlyLanguage } from './grammars';
 import { parseSourceTreeSync } from './parse-tree';
 import { parseTimeoutResult, timedOutBudgetMs } from './parse-timeout';
-import { getKernel, KernelUnavailableError } from './kernel/loader';
+import { KernelUnavailableError } from './kernel/loader';
 import { NodeIdAllocator, getNodeText, getChildByField, getPrecedingDocstring, BUILTIN_TYPE_NAMES, namedArgCount } from './tree-sitter-helpers';
 import { FN_REF_SPECS, captureFnRefCandidates, goScopedFnRefScopes, type FnRefSpec, type FnRefCandidate } from './function-ref';
 import { isGeneratedFile, isMinifiedContent } from './generated-detection';
@@ -42,7 +42,7 @@ import { VueExtractor } from './vue-extractor';
 import { MyBatisExtractor } from './mybatis-extractor';
 import { MarkdownExtractor, type MarkdownExtractorContext } from './markdown-extractor';
 import { CfmlExtractor } from './cfml-extractor';
-import { tryKernelExtract, takeDeferredPreParse, tryKernelBindings, attachBindingNodeIds } from './kernel';
+import { tryKernelExtract, takeDeferredPreParse, tryKernelBindings, tryKernelRustMacroRefs, attachBindingNodeIds } from './kernel';
 import { captureLiterals } from './literal-capture';
 import { commonJsRequireRefs } from './commonjs-requires';
 import { applyFrameworkExtracts } from './framework-extracts';
@@ -7500,7 +7500,7 @@ export class TreeSitterExtractor {
     const key = (line: number, column: number): string => `${line}:${column}`;
     if (!this.rustMacroRefs) {
       this.rustMacroRefs = new Map();
-      for (const ref of getKernel()?.rustMacroRefs?.(this.source) ?? []) {
+      for (const ref of tryKernelRustMacroRefs(this.source)) {
         const at = key(ref.macroLine, ref.macroColumn);
         const refs = this.rustMacroRefs.get(at) ?? [];
         refs.push({ referenceName: ref.name, referenceKind: ref.isCall ? 'calls' : 'references', line: ref.line, column: ref.column });

@@ -357,7 +357,7 @@ export interface KernelModule {
   /** What Rust expression macros' arguments call and reference, by the macro's
    *  start, for the generic extractor (rustlang/macro_calls.rs, #3251). OPTIONAL:
    *  absent on older binaries. */
-  rustMacroRefs?(content: string): Array<{ macroLine: number; macroColumn: number; name: string; isCall: boolean; line: number; column: number }>;
+  rustMacroRefs?(content: string, parseBudgetMs?: number): Array<{ macroLine: number; macroColumn: number; name: string; isCall: boolean; line: number; column: number }>;
   /** Native batch resolver over persisted bindings — the only resolver. */
   KernelResolver?: new (config: KernelResolverConfig) => KernelResolverLike;
   /** Parse-tree service for read-time consumers (Phase 3). OPTIONAL: absent

@@ -4,12 +4,14 @@
  * outside one, and a variant path in a `matches!` pattern references its enum
  * (#3251). A macro with a syntax of its own is left alone.
  */
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { CodeGraph } from '../src';
 import { tryKernelExtract } from '../src/extraction/kernel';
+import { getKernel } from '../src/extraction/kernel/loader';
+import { TreeSitterExtractor } from '../src/extraction/tree-sitter';
 
 let root = '';
 let cg: CodeGraph | undefined;
@@ -197,7 +199,10 @@ fn shapes(f: &mut Formatter, v: &Vis, x: Option<u8>) {
       expect(calls(`assert_eq!(${call}, 1);`), call).toEqual(calls(`${call};`));
     }
     // Broken off in the middle, a macro names nothing and stops nothing.
-    expect(calls('ready(); matches!(é')).toEqual(['ready']);
+    expect(tryKernelExtract('a.rs', 'fn f() { format!("{}", ready()); matches!(é }', 'rust')!.unresolvedReferences.map((r) => r.referenceName)).toEqual(['ready']);
+    // The comma of a subject's type arguments does not start the pattern; a `<` is no bracket.
+    expect(calls('matches!(from_str::<Map<K, Vec<V>>>(text()), Ok(_));').sort()).toEqual(['from_str', 'text']);
+    expect(calls('matches!(a() < b(), Some(_) if c());')).toEqual(['a', 'b', 'c']);
     for (const call of ['foo::<{ SIZE }>()', 'Foo::<{ SIZE }>::bar()']) {
       expect(calls(`assert_eq!(${call}, 1);`), call).toEqual(calls(`${call};`));
     }
@@ -210,6 +215,20 @@ fn shapes(f: &mut Formatter, v: &Vis, x: Option<u8>) {
     // What a cast or an await ends is an operand: the `|` or `<` after it opens nothing.
     expect(calls('assert_eq!(flags as u32 | build_mask(), 9);')).toEqual(['build_mask']);
     expect(calls('assert!(ready().await < limit && limit > ::std::cmp::min(a, b));')).toEqual(['ready', '::std::cmp::min']);
+  });
+
+  it('leaves the generic extractor its own references when the kernel can\'t read the macros', () => {
+    const source = 'fn f() { ready(); println!("{}", label()); }\nfn g() { done(); }\n';
+    const refs = () => new TreeSitterExtractor('a.rs', source, 'rust').extract().unresolvedReferences.map((r) => r.referenceName);
+    expect(refs()).toEqual(['ready', 'label', 'done']);
+    const kernel = getKernel()!;
+    expect(() => kernel.rustMacroRefs!(source, 0)).toThrow(/timeout/);
+    const read = vi.spyOn(kernel, 'rustMacroRefs').mockImplementation(() => { throw new Error('timeout'); });
+    try {
+      expect(refs()).toEqual(['ready', 'done']);
+    } finally {
+      read.mockRestore();
+    }
   });
 
   it('links a macro in a trait constant to the trait', async () => {
