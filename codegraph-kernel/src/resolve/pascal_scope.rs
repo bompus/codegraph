@@ -152,6 +152,8 @@ pub(super) struct PasMemo {
     supers: HashMap<String, Rc<Vec<String>>>,
     pointees: HashMap<String, Option<String>>,
     locals: Option<Rc<pascal_locals::PascalLocals>>,
+    /// By file, `pascal_outer_headers`.
+    outer_headers: HashMap<String, Rc<Vec<(i64, bool)>>>,
 }
 
 impl KernelResolver {

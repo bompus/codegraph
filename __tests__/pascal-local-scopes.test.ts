@@ -87,9 +87,12 @@ type
     First: array of TNames;
     Split: array of TNames;
     Param: array of TNames;
+    Early: array of TNames;
+    Late: array of TWriter;
     function Take(CB: function(Item: array of TNames): TWriter): TWriter;
     procedure Types(Param: array of TWriter);
     procedure Wrapped;
+    procedure Flush(Param: array of TWriter);
     function Pick(CB: function(I: Integer): TNames): TArray<TWriter>;
     procedure Add(Two: TTwo; Wrapped: TWrapped);
     procedure Loop(Param: array of TWriter; List: TList<TNames>);
@@ -142,6 +145,24 @@ begin
       Param[0].Add('method below');
     end);
   Param[0].Add('past it');
+end;
+procedure TJob.Flush(Param: array of TWriter);
+var
+  Early: array of TWriter;
+procedure Inner;
+var
+  Late: array of TNames;
+begin
+  Param[0].Add('in a flush routine');
+  Late[0].Add('its own');
+end;
+function Second: Integer;
+begin
+end;
+begin
+  Param[0].Add('after flush routines');
+  Early[0].Add('declared above them');
+  Late[0].Add('not theirs');
 end;
 procedure TJob.Loop(Param: array of TWriter; List: TList<TNames>);
   procedure Inner;
@@ -219,6 +240,11 @@ describe('the declaration that types a Pascal receiver', () => {
     ['own class', 'TWriter'],
     ['method below', 'TWriter'],
     ['past it', 'TNames'],
+    ['in a flush routine', 'TWriter'],
+    ['its own', 'TNames'],
+    ['after flush routines', 'TWriter'],
+    ['declared above them', 'TWriter'],
+    ['not theirs', 'TWriter'],
   ])('%s: %s', (marker, owner) => {
     const file = marker === 'program' ? 'Main.dpr' : 'Jobs.pas';
     const line = FILES[file]!.split('\n').findIndex((l) => l.includes(`.Add('${marker}')`)) + 1;
