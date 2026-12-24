@@ -143,6 +143,10 @@ describe('a name taken from a dynamic import in then()', () => {
       'await.ts':
         "const fallback = () => 0;\nexport async function named() {\n  const { encode = fallback } = await import('./lib/a');\n  return encode();\n}\n" +
         "export async function renamed() {\n  const { encode: enc = fallback } = await import('./lib/a');\n  return enc();\n}\n",
+      // Without the export the name is the default or nothing, never a namesake, the file's own included.
+      'missing.ts':
+        "const fallback = () => 0;\nexport function named() { return import('./lib/a').then(({ enc = fallback }) => enc()); }\n" +
+        "export async function awaited() {\n  const { enc = fallback } = await import('./lib/a');\n  return enc();\n}\nfunction enc() { return 4; }\n",
       // Inside a value of the module, or among the rest, a name is no export of it.
       'nested.ts': "export function run() { return import('./lib/a').then(({ inner: { encode }, ...enc }) => encode(enc())); }\n",
     });
@@ -150,6 +154,7 @@ describe('a name taken from a dynamic import in then()', () => {
       expect(linksFrom(graph, file), file).toEqual(['named -calls-> lib/a.ts:encode', 'renamed -calls-> lib/a.ts:encode']);
     }
     expect(linksFrom(graph, 'nested.ts')).toEqual([]);
+    expect(linksFrom(graph, 'missing.ts')).toEqual([]);
   }, 120_000);
 
   it('is nothing without the export, whatever else has the name', async () => {
