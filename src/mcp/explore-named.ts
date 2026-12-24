@@ -4,6 +4,8 @@
  * could fall below the cut. One that does gets a row at the top instead.
  */
 import type { Node } from '../types';
+import type { GoPackageOf } from '../graph/go-package';
+import { matchesSymbol } from '../graph/symbol-lookup';
 import { isTestFile } from '../search/query-utils';
 import { isConfigLeafNode } from '../utils';
 
@@ -31,26 +33,36 @@ function placeRank(n: Node): number {
  * `FTS_LIMIT`, `col16`, `Store.open`), each looked up exactly as written. A plain word
  * that is also a symbol (`timeout`, `exact`) is left to the search: nothing
  * says the query means the symbol, unless its owner stands before it, as in
- * `Store.open`. A definition in a test counts only when
- * the name has no other, a heading in a document never.
+ * `Store.open`, or its module, as in `helpers.slugify`. Each owner the query
+ * gives adds its own. A definition in a test counts only when the name has no
+ * other, a heading in a document never.
  */
-export function namedSymbols(query: string, lookup: (name: string) => Node[]): NamedSymbol[] {
-  const out = new Map<string, NamedSymbol>();
+export function namedSymbols(query: string, lookup: (name: string) => Node[], goPackageOf?: GoPackageOf): NamedSymbol[] {
+  const asked = new Map<string, Set<string>>();
   for (const token of query.replace(PATHS, ' ').match(CODE_TOKENS) ?? []) {
     const parts = token.split(/\.|::/);
     parts.forEach((name, i) => {
-      const owner = parts[i - 1];
-      const asCode = /[a-z0-9][A-Z]|[A-Za-z0-9]_[A-Za-z0-9]|[A-Z]{2,}[a-z]|[A-Za-z]{2}\d/.test(name);
-      if (out.has(name) || (!asCode && !owner)) return;
-      const found = lookup(name).filter((n) => !['import', 'export', 'file', 'parameter'].includes(n.kind) && n.language !== 'markdown' && !isConfigLeafNode(n));
-      const owned = owner ? found.filter((n) => n.qualifiedName.split(/\.|::/).slice(0, -1).includes(owner)) : [];
-      const meant = owned.length > 0 || !asCode ? owned : found;
-      const inCode = meant.filter((n) => !isTestFile(n.filePath));
-      const definitions = [...new Map((inCode.length > 0 ? inCode : meant).map((n) => [`${n.filePath}:${n.startLine}`, n])).values()];
-      if (definitions.length > 0) out.set(name, { name, definitions: definitions.sort((a, b) => placeRank(a) - placeRank(b)) });
+      const owners = asked.get(name) ?? new Set<string>();
+      if (i > 0) owners.add(parts[i - 1]!);
+      asked.set(name, owners);
     });
   }
-  return [...out.values()];
+  const out: NamedSymbol[] = [];
+  for (const [name, owners] of asked) {
+    const asCode = /[a-z0-9][A-Z]|[A-Za-z0-9]_[A-Za-z0-9]|[A-Z]{2,}[a-z]|[A-Za-z]{2}\d/.test(name);
+    if (!asCode && owners.size === 0) continue;
+    const found = lookup(name).filter((n) => !['import', 'export', 'file', 'parameter'].includes(n.kind) && n.language !== 'markdown' && !isConfigLeafNode(n));
+    const inCode = (nodes: Node[]) => {
+      const code = nodes.filter((n) => !isTestFile(n.filePath));
+      return code.length > 0 ? code : nodes;
+    };
+    const owned = [...owners].flatMap((owner) => inCode(found.filter((n) =>
+      n.qualifiedName.split(/\.|::/).slice(0, -1).includes(owner) || matchesSymbol(n, `${owner}.${name}`, goPackageOf))));
+    const meant = owned.length > 0 || !asCode ? owned : inCode(found);
+    const definitions = [...new Map(meant.map((n) => [`${n.filePath}:${n.startLine}`, n])).values()];
+    if (definitions.length > 0) out.push({ name, definitions: definitions.sort((a, b) => placeRank(a) - placeRank(b)) });
+  }
+  return out;
 }
 
 /** Whether `text` holds `path` whole: `a.ts` is in `(a.ts:2)`, not in `data.ts` or `src/a.ts`. */

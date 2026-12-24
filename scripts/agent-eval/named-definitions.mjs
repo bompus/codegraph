@@ -35,23 +35,34 @@ function ownedNames(query) {
   return [...query.replace(PATHS, ' ').matchAll(/([A-Za-z_$][\w$]*)(?:\.|::)(?=([A-Za-z_$][\w$]*))/g)].map(([, owner, name]) => ({ owner, name }));
 }
 
+/** Whether `owner` holds a definition: as its class, or as the module its path names. */
+function isOwner(owner, { qualified, file, language, kind }) {
+  const scope = qualified.split(/\.|::/).slice(0, -1);
+  if (scope.includes(owner)) return true;
+  const pathIsModule = scope.length === 0 || ['rust', 'python', 'go'].includes(language) || !['method', 'property', 'field', 'enum_member'].includes(kind);
+  return pathIsModule && file.split('/').some((part) => part === owner || part.replace(/\.[^.]+$/, '') === owner);
+}
+
 /** Each definition of those names as `{ name, file, line }`; one in a test only when there is no other, one of another owner not when the query gives the owner. */
 export function namedDefinitions(dbPath, queries) {
   // (Opening a missing file creates it.)
   if (!existsSync(dbPath)) throw new Error(`no index at ${dbPath}`);
   const db = new DatabaseSync(dbPath, { readOnly: true });
   try {
-    const find = db.prepare("SELECT DISTINCT name, qualified_name AS qualified, file_path AS file, start_line AS line FROM nodes WHERE name = ? AND kind NOT IN ('import', 'export', 'file', 'parameter') AND language != 'markdown' ORDER BY file, line");
+    const find = db.prepare("SELECT DISTINCT name, qualified_name AS qualified, file_path AS file, start_line AS line, language, kind FROM nodes WHERE name = ? AND kind NOT IN ('import', 'export', 'file', 'parameter') AND language != 'markdown' ORDER BY file, line");
     return queries.map((query) => {
       const owned = ownedNames(query);
       const names = codeNames(query);
       return [...new Set([...names, ...owned.map((o) => o.name)])].flatMap((name) => {
         const all = find.all(name);
         const owners = owned.filter((o) => o.name === name).map((o) => o.owner);
-        const own = all.filter((d) => d.qualified.split(/\.|::/).slice(0, -1).some((part) => owners.includes(part)));
-        const found = own.length || !names.includes(name) ? own : all;
-        const inCode = found.filter((d) => !TEST_FILE.test(d.file));
-        return [...new Map((inCode.length ? inCode : found).map(({ file, line }) => [`${file}:${line}`, { name, file, line }])).values()];
+        const inCode = (found) => {
+          const code = found.filter((d) => !TEST_FILE.test(d.file));
+          return code.length ? code : found;
+        };
+        const own = owners.flatMap((owner) => inCode(all.filter((d) => isOwner(owner, d))));
+        const found = own.length || !names.includes(name) ? own : inCode(all);
+        return [...new Map(found.map(({ file, line }) => [`${file}:${line}`, { name, file, line }])).values()];
       });
     });
   } finally {

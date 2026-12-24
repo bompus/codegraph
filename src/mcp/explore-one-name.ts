@@ -7,6 +7,7 @@
  */
 import type CodeGraph from '../codegraph';
 import type { Edge, Node } from '../types';
+import type { GoPackageOf } from '../graph/go-package';
 import { isTestFile } from '../search/query-utils';
 import { callSiteLines, formatCallSiteLines } from '../graph/call-sites';
 import { asksOnlyForNamed, namedSymbols, SHORT_BODY, type NamedSymbol } from './explore-named';
@@ -23,8 +24,8 @@ const USES = ['calls', 'imports', 'exports', 'extends', 'implements', 'reference
  * name (`res.send`, a mock's member beside the project's own `send`): the
  * general map then shows both.
  */
-export function onlyNamed(query: string, lookup: (name: string) => Node[]): NamedSymbol | null {
-  const named = namedSymbols(query, lookup);
+export function onlyNamed(query: string, lookup: (name: string) => Node[], goPackageOf?: GoPackageOf): NamedSymbol | null {
+  const named = namedSymbols(query, lookup, goPackageOf);
   const one = named.length === 1 ? named[0]! : null;
   if (!one || one.definitions.length > MAX_DEFINITIONS || !asksOnlyForNamed(query, named)) return null;
   const mocked = one.definitions.every((n) => isTestFile(n.filePath)) && lookup(one.name).some((n) => n.kind !== 'import' && !isTestFile(n.filePath));
