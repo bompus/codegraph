@@ -100,10 +100,10 @@ struct PasHead {
 
 /// A routine header or scope boundary found while scanning a file once
 /// (headerClassAt's per-file table).
-struct PasHeader {
-    line: i64,
+pub(super) struct PasHeader {
+    pub(super) line: i64,
     class_qn: Option<String>,
-    routine: bool,
+    pub(super) routine: bool,
 }
 
 /// What scope lookups need of a file's nodes, read once: its classes, its
@@ -152,8 +152,6 @@ pub(super) struct PasMemo {
     supers: HashMap<String, Rc<Vec<String>>>,
     pointees: HashMap<String, Option<String>>,
     locals: Option<Rc<pascal_locals::PascalLocals>>,
-    /// By file, `pascal_outer_headers`.
-    outer_headers: HashMap<String, Rc<Vec<(i64, bool)>>>,
 }
 
 impl KernelResolver {
@@ -858,8 +856,10 @@ impl KernelResolver {
         Ok(hit)
     }
 
-    /// The per-file table of routine headers and scope boundaries.
-    fn pascal_header_classes(
+    /// The per-file table of routine headers and scope boundaries, but for
+    /// those of a nested routine, which can stand at the margin like the
+    /// routine around it.
+    pub(super) fn pascal_header_classes(
         &mut self,
         file_path: &str,
     ) -> Res<Rc<Vec<PasHeader>>> {
@@ -909,6 +909,22 @@ impl KernelResolver {
                 });
             }
         }
+        let mut nested = Vec::new();
+        for n in self.nodes_in_file(file_path)?.iter() {
+            if self.pascal_is_nested_routine(n)? {
+                nested.push((n.start_line, n.end_line));
+            }
+        }
+        nested.sort_unstable();
+        // (One may hold others: by start, the furthest end so far decides.)
+        let (mut next, mut until) = (0, 0);
+        headers.retain(|h: &PasHeader| {
+            while nested.get(next).is_some_and(|(start, _)| *start <= h.line) {
+                until = until.max(nested[next].1);
+                next += 1;
+            }
+            h.line > until
+        });
         let rc = Rc::new(headers);
         self.pascal
             .header_classes
