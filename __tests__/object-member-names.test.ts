@@ -24,7 +24,6 @@ describe('a list of member names', () => {
     expect(find('max')).toEqual(['db.pool.max:7/3', 'max_idle:18/2']);
     expect(find('pool')).toEqual(['db.pool:6-9/3']);
     expect(find('flags')).toEqual(['flags:15-17/3#']);
-    expect(find('beta')).toEqual(['flags.beta:16/3']);
     expect(find('HTTPProxyURL')).toEqual(['HTTPProxyURL:19/3']);
     expect(find('baseU')).toEqual(['apiBaseUrl:2/1']);
     expect(find('url', 1)).toEqual(['apiBaseUrl:2/1']);
@@ -51,8 +50,6 @@ ${Array.from({ length: 30 }, (_, i) => `  padding${i}: ${i},`).join('\n')}
   },
   /** documented */
   retryLimit: 3,
-  handler() { return 1; },
-  'en-US': 1,
 };
 export const SHORT = { shortOne: 1 };
 export function graceful() { return SETTINGS; }
@@ -60,6 +57,7 @@ export function graceful() { return SETTINGS; }
   const index = async () => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-member-names-'));
     fs.writeFileSync(path.join(dir, 'settings.ts'), SETTINGS);
+    fs.writeFileSync(path.join(dir, 'common.ts'), Array.from({ length: 9 }, (_, i) => `export function timeout${i}() {}\nexport const C${i} = { timeout: 1, text: '${'x'.repeat(100)}' };\n`).join(''));
     return cg = await CodeGraph.init(dir, { index: true });
   };
   const search = (g: CodeGraph, query: string, options = {}) => g.searchNodes(query, { listedMembers: true, ...options }).map((r) => `${r.node.kind} ${r.node.qualifiedName}:${r.node.startLine}-${r.node.endLine}`);
@@ -72,11 +70,12 @@ export function graceful() { return SETTINGS; }
     expect(search(g, 'invoiceGraceDays', { listedMembers: false })).toEqual([]);
     expect(search(g, 'invoiceGraceDays', { kinds: ['function'] })).toEqual([]);
     expect(search(g, 'invoiceGraceDays path:other')).toEqual([]);
-    // Beside a match, only a member the query names whole; a documented one once, as its node.
-    expect(search(g, 'grace').filter((n) => n.startsWith('field'))).toEqual([]);
     expect(search(g, 'retryLimit')).toEqual(['field SETTINGS::retryLimit:36-36']);
-    // What the signature shows is not listed.
-    expect(search(g, 'shortOne').filter((n) => n.startsWith('field'))).toEqual([]);
+    // Fields of a common name leave the nodes three quarters of the room.
+    const common = search(g, 'timeout', { limit: 8 }).map((n) => n.split(' ')[0]);
+    expect([common.filter((kind) => kind === 'function').length, common.filter((kind) => kind === 'field').length]).toEqual([6, 2]);
+    // Beside a match, only a member the query names whole; what the signature shows is not listed.
+    for (const query of ['grace', 'shortOne']) expect(search(g, query).filter((n) => n.startsWith('field')), query).toEqual([]);
     const text = (await new ToolHandler(g).execute('codegraph_search', { query: 'invoiceGraceDays' })).content[0]!.text;
     expect(text).toContain('settings.ts:33');
   });

@@ -2216,7 +2216,9 @@ export class QueryBuilder {
 
     // path: and name: already narrowed every candidate query (appendHardFilters),
     // so the cut to `limit` cannot drop an in-scope match for an out-of-scope one.
-    return results.slice(0, Math.max(1, limit - listed.length)).concat(listed).slice(0, limit);
+    // Listed members fill the room the nodes leave, or a quarter of it all.
+    const members = listed.slice(0, Math.max(limit - results.length, Math.floor(limit / 4)));
+    return results.slice(0, limit - members.length).concat(members);
   }
 
   /**
