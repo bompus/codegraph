@@ -95,7 +95,7 @@ impl<'t> Walker<'t> {
             Some(arguments) => crate::walker::named_kids(arguments).filter_map(|a| object_literal_of(Some(a))).collect(),
             None => object_literal_of(Some(value)).into_iter().collect(),
         };
-        let listed = !literals.is_empty() && self.text(value).chars().nth(shown).is_some();
+        let listed = !literals.is_empty() && util::utf16_len(self.text(value)) > shown;
         let mut list = listed.then(|| if row == 0 { std::mem::take(&mut self.file_members) } else { MemberList::default() });
         if row > 0 {
             self.stack.push(Scope { row, kind, name: name.to_string() });

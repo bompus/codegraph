@@ -548,6 +548,7 @@ export class QueryBuilder {
     existingNodeIdsFull?: SqliteStatement;
     getNodeIdentitiesByFile?: SqliteStatement;
     getFileNodesByNamePrefix?: SqliteStatement;
+    getPhpDocumentRootIncludes?: SqliteStatement;
     getNodesByQualifiedNameExact?: NodeStatement;
     getNodesByLowerName?: NodeStatement;
     hasFilesOfLanguage?: SqliteStatement;
@@ -1972,6 +1973,20 @@ export class QueryBuilder {
     return rows.map(rowToNode);
   }
 
+  /**
+   * The PHP includes built from `$_SERVER['DOCUMENT_ROOT']` (#3298): the import
+   * nodes the extractors name `prefix` + the path appended to the web root,
+   * each with its file. By index range scan, ordered for a stable reading.
+   */
+  getPhpDocumentRootIncludes(prefix: string): Array<{ filePath: string; name: string }> {
+    if (!this.stmts.getPhpDocumentRootIncludes) {
+      this.stmts.getPhpDocumentRootIncludes = this.db.prepare(
+        "SELECT file_path AS filePath, name FROM nodes WHERE name >= ? AND name < ? AND kind = 'import' AND language = 'php' ORDER BY name, file_path"
+      );
+    }
+    return this.stmts.getPhpDocumentRootIncludes.all(prefix, prefix + '￿') as Array<{ filePath: string; name: string }>;
+  }
+
   /** File nodes whose basename starts with `prefix`, without a result cap. */
   getFileNodesByNamePrefix(prefix: string): Node[] {
     if (!this.stmts.getFileNodesByNamePrefix) {
@@ -2120,8 +2135,7 @@ export class QueryBuilder {
     // those the query names whole; when nothing did, any it finds, before the
     // guess below.
     const listed = options.listedMembers && text && offset === 0 && (!kinds?.length || kinds.includes('field'))
-      ? this.findObjectMembers(text, limit, hard)
-        .filter(({ node, score }) => (results.length === 0 || score === LISTED_WHOLE_NAME) && (!languages?.length || languages.includes(node.language)))
+      ? this.findObjectMembers(text, limit, hard, languages).filter(({ score }) => results.length === 0 || score === LISTED_WHOLE_NAME)
       : [];
 
     // Final fuzzy fallback: scan all known names and keep those within
@@ -2227,14 +2241,15 @@ export class QueryBuilder {
    * Each is a `field` node made from the list: no row of `nodes`, no edge. One
    * that has a row is left to the search of nodes.
    */
-  findObjectMembers(text: string, limit: number, hard: HardFilters = { paths: [], names: [] }): SearchResult[] {
+  findObjectMembers(text: string, limit: number, hard: HardFilters = { paths: [], names: [] }, languages: Language[] = []): SearchResult[] {
     const words = memberNameWords(text);
     if (words.length === 0 || !this.hasSchema('object_members')) return [];
     const params: (string | number)[] = [];
     // A scan: every list of a 28,000-file project is under half a megabyte.
     const holds = words.map((word) => { params.push(word); return 'AND instr(lower(m.names), ?) > 0'; }).join(' ');
+    const inLanguages = languages.length > 0 ? ` AND nodes.language IN (${languages.map((language) => { params.push(language); return '?'; }).join(',')})` : '';
     const rows = this.shapeStmt(`SELECT nodes.*, m.names AS member_names, m.lines AS member_lines FROM object_members m JOIN nodes ON nodes.id = m.owner
-      WHERE 1=1 ${holds}${appendHardFilters({ paths: hard.paths, names: [] }, params)} ORDER BY m.id`).iterate(...params) as Iterable<NodeRow & { member_names: string; member_lines: string }>;
+      WHERE 1=1 ${holds}${inLanguages}${appendHardFilters({ paths: hard.paths, names: [] }, params)} ORDER BY m.id`).iterate(...params) as Iterable<NodeRow & { member_names: string; member_lines: string }>;
     const found: SearchResult[] = [];
     for (const row of rows) {
       for (const member of findListedMembers(row.member_names, row.member_lines, words, limit)) {

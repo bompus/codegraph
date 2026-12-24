@@ -5,6 +5,8 @@
  */
 
 import { loadWebRoot, PROJECT_CONFIG_FILENAME } from '../project-config';
+import { inferPhpWebRoots, phpWebRootSnapshot } from './php-web-root';
+import { PHP_DOCUMENT_ROOT } from '../extraction/languages/php';
 import * as fs from 'fs';
 import * as path from 'path';
 import { createHash } from 'node:crypto';
@@ -324,6 +326,12 @@ export class ReferenceResolver {
   // go.mod module path. Same lazy/immutable convention as projectAliases.
   private goModuleByDir = new Map<string, GoModule | null>();
   private goModules: GoModule[] | null = null;
+  /**
+   * Per folder holding a `$_SERVER['DOCUMENT_ROOT']` include: the PHP web root the
+   * project's includes agree on, or null. Read from the graph, so it lives for
+   * one pass: clearCaches drops it.
+   */
+  private phpWebRoots: Map<string, string | null> | null = null;
   private goPackageDirs = new Map<string, string | null>();
   // Monorepo workspace member packages. Same lazy/immutable convention.
   private workspacePackages: WorkspacePackages | null | undefined = undefined;
@@ -604,6 +612,7 @@ export class ReferenceResolver {
    * Clear internal caches
    */
   clearCaches(): void {
+    this.phpWebRoots = null;
     this.kernelResolver?.clearPythonModuleCaches();
     this.nodeCache.clear();
     this.fileCache.clear();
@@ -1231,6 +1240,30 @@ export class ReferenceResolver {
     });
   }
 
+  /** Every folder holding a `$_SERVER['DOCUMENT_ROOT']` include → the web root inferred for it (php-web-root.ts), read once a pass. */
+  private inferredPhpWebRoots(): Map<string, string | null> {
+    if (this.phpWebRoots === null) {
+      const prefix = `${PHP_DOCUMENT_ROOT}/`;
+      const includes = this.queries.getPhpDocumentRootIncludes(prefix)
+        .map((row) => ({ filePath: row.filePath, written: row.name.slice(prefix.length) }));
+      this.phpWebRoots = includes.length === 0
+        ? new Map()
+        : inferPhpWebRoots(includes, (relPath) => this.context.fileExists(relPath));
+    }
+    return this.phpWebRoots;
+  }
+
+  /**
+   * The web roots PHP's `$_SERVER['DOCUMENT_ROOT']` includes go under now,
+   * for a sync to compare with the index's (#3298; see phpWebRootSnapshot).
+   * Read again: `indexFiles` can have stored files since the last reading.
+   */
+  getPhpWebRootSnapshot(): string {
+    this.phpWebRoots = null;
+    this.fileExistsMemo.clear();
+    return phpWebRootSnapshot(loadWebRoot(this.projectRoot), this.inferredPhpWebRoots());
+  }
+
   /**
    * The module-config files the index was resolved by, with a digest of each
    * (see `moduleConfigSnapshot`): every tsconfig / jsconfig this resolver read
@@ -1722,6 +1755,7 @@ export class ReferenceResolver {
         : undefined,
       goModules: this.getGoModules().map(m => ({ modulePath: m.modulePath, dir: path.relative(this.projectRoot, m.rootDir).split(path.sep).join('/') })),
       phpWebRoot: loadWebRoot(this.projectRoot) ?? undefined,
+      phpWebRoots: [...this.inferredPhpWebRoots()].flatMap(([folder, root]) => (root === null ? [] : [{ folder, root }])),
       cppIncludeDirs: this.context.getCppIncludeDirs?.() ?? [],
       nodeBuiltinSpecifiers: [...builtinModules],
       frameworksActive: this.frameworks.length > 0,
