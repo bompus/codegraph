@@ -6,33 +6,16 @@
  *   export type Sink<const in T> = (value: T) => void;
  *
  * The grammar has no rule for `in` and `out` on a type parameter (upstream
- * tree-sitter-typescript#370, open): the modifier parsed as an error. The
- * declaration was still read, but a library that writes them on most of its
- * types (Effect, and code after its pattern) had an error in every such file,
- * the native kernel handed each one to the wasm parser, and references later
- * in a large file were lost. The TypeScript extractor's preParse now blanks
- * each modifier to spaces, offsets kept, in the type parameter list of a
- * declaration that starts a statement, so both engines parse the same bytes
- * without an error. Variance changes nothing the graph records.
+ * tree-sitter-typescript#370, open), so each was an error in its file. The
+ * TypeScript extractor's preParse blanks them to spaces, offsets kept, in the
+ * type parameter list of a declaration.
  */
 import { describe, it, expect, beforeAll, beforeEach, afterEach } from 'vitest';
-import * as fs from 'fs';
-import * as path from 'path';
 import { extractFromSource } from '../src/extraction';
 import { getParser, initGrammars, loadGrammarsForLanguages } from '../src/extraction/grammars';
 import { tryKernelExtract, resetKernelForTests } from '../src/extraction/kernel';
 import { blankVarianceAnnotations, typescriptExtractor } from '../src/extraction/languages/typescript';
 import type { ExtractionResult, Language } from '../src/types';
-
-const KERNEL_PATH = path.join(
-  __dirname,
-  '..',
-  'codegraph-kernel',
-  'prebuilds',
-  `${process.platform}-${process.arch}`,
-  'codegraph-kernel.node'
-);
-const kernelAvailable = fs.existsSync(KERNEL_PATH) || process.env.CODEGRAPH_KERNEL_EXPECT === '1';
 
 describe('blankVarianceAnnotations', () => {
   it('blanks `in` and `out` on a type parameter, keeping every offset', () => {
@@ -154,7 +137,7 @@ const DECLARATIONS: Array<[string, string]> = [
 
 const ENV_KEYS = ['CODEGRAPH_KERNEL', 'CODEGRAPH_KERNEL_LANGS'] as const;
 
-describe('a declaration with variance annotations parses in both engines', () => {
+describe('a declaration with variance annotations parses in both walkers', () => {
   let savedEnv: Record<string, string | undefined> = {};
 
   beforeAll(async () => {
@@ -176,14 +159,13 @@ describe('a declaration with variance annotations parses in both engines', () =>
   });
 
   const preParsed = (file: string, source: string): string => typescriptExtractor.preParse!(source, file);
-  const wasm = (file: string, source: string, language: Language): ExtractionResult => {
+  const generic = (file: string, source: string, language: Language): ExtractionResult => {
     process.env.CODEGRAPH_KERNEL = '0';
     return extractFromSource(file, source, language);
   };
   const kernel = (file: string, source: string, language: Language): ExtractionResult | null => {
     delete process.env.CODEGRAPH_KERNEL;
     process.env.CODEGRAPH_KERNEL_LANGS = 'all';
-    // Null when the kernel defers the file to the wasm parser, as it does every file with a parse error.
     return tryKernelExtract(file, source, language);
   };
   const canon = (r: ExtractionResult): string[] => [
@@ -201,12 +183,12 @@ describe('a declaration with variance annotations parses in both engines', () =>
       expect(getParser(language)!.parse(preParsed(file, source))!.rootNode.hasError).toBe(false);
     });
 
-    it.runIf(kernelAvailable).each(DECLARATIONS)(`${file}: the kernel reads %s itself`, (_name, source) => {
+    it.each(DECLARATIONS)(`${file}: the kernel reads %s itself`, (_name, source) => {
       expect(kernel(file, source, language), 'the kernel deferred the file: it saw a parse error').not.toBeNull();
     });
 
-    it.runIf(kernelAvailable).each(DECLARATIONS)(`${file}: the kernel and the wasm extractor agree on %s`, (_name, source) => {
-      expect(canon(kernel(file, source, language)!)).toEqual(canon(wasm(file, source, language)));
+    it.each(DECLARATIONS)(`${file}: the kernel and the generic walker agree on %s`, (_name, source) => {
+      expect(canon(kernel(file, source, language)!)).toEqual(canon(generic(file, source, language)));
     });
   }
 
@@ -215,13 +197,13 @@ describe('a declaration with variance annotations parses in both engines', () =>
       // The same code with the modifiers already blanked: nothing the graph keeps depends on them.
       const plain = blankVarianceAnnotations(source);
       expect(plain).not.toBe(source);
-      expect(canon(wasm('src/types.ts', source, 'typescript'))).toEqual(canon(wasm('src/types.ts', plain, 'typescript')));
+      expect(canon(generic('src/types.ts', source, 'typescript'))).toEqual(canon(generic('src/types.ts', plain, 'typescript')));
     }
   });
 
   it('keeps the declaration and what follows it', () => {
     const [, source] = DECLARATIONS[9]!;
-    const result = wasm('src/types.ts', source, 'typescript');
+    const result = generic('src/types.ts', source, 'typescript');
     expect(result.nodes.filter((n) => n.kind !== 'file').map((n) => `${n.kind} ${n.name}@${n.startLine}`)).toEqual([
       'interface Chan@1',
       'method pipe@6',
