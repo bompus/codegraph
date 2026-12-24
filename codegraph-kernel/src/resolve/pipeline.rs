@@ -320,6 +320,13 @@ if super::lang_scope::is_dart_member_read(r) {
                 };
             }
         }
+        // `(new Foo())->bar()`: a method of the class built there, or nothing.
+        if let Some(constructed) = self.match_php_new_receiver_call(r)? {
+            return match self.gate_language(constructed, r) {
+                Some(c) => self.finish_pre_framework(r, c),
+                None => Ok(ResolveOutcome::unresolved()),
+            };
+        }
         // A PHP class written with a namespace in it answers ahead of the
         // prefilter, which would drop most of them (#2256).
         if let Some(outcome) = self.resolve_php_qualified_class(r)? {
@@ -1123,6 +1130,9 @@ if super::lang_scope::is_dart_member_read(r) {
             && self.is_go_bare_name(r)? && self.is_go_locally_bound(r)?
         {
             return Ok(ResolveOutcome::unresolved());
+        }
+        if let Some(result) = self.match_go_builtin_receiver_call(r)? {
+            return match result { Some(candidate) => self.finish_pre_framework(r, candidate), None => Ok(ResolveOutcome::unresolved()) };
         }
         if self.python_receiver_uncertain(r)? { return Ok(ResolveOutcome::unresolved()); }
         if let Some(outcome) = self.resolve_dart_written(r)? { return Ok(outcome); }
