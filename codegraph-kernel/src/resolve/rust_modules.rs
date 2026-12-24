@@ -136,7 +136,7 @@ impl KernelResolver {
         at.reference_name = head.to_string();
         let RustBound::Use { path, use_line, use_col } = self.rust_binding_at(&at)? else { return None };
         let (source, tree) = self.rust_tree_for(&r.file_path)?;
-        rust_ancestor(rust_at(&tree, source.text(), use_line, use_col), &["block"])?;
+        rust_ancestor(rust_at(&tree, &source, use_line, use_col), &["block"])?;
         Some((path, self.rust_module_at(&r.file_path, use_line, use_col)))
     }
 
