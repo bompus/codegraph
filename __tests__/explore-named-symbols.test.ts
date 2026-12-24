@@ -60,6 +60,10 @@ describe('the cut', () => {
     ]);
   });
 
+  it('puts the rows after a body of one line', () => {
+    expect(cutKeepingNamed('**Exploration: q**', symbols('getNodeById'), (t) => t)).toBe('**Exploration: q**\n\n**Named in the query**\n- `getNodeById` (function) src/db.ts:4');
+  });
+
   it('lists five places for a name and counts the rest', () => {
     const many = Array.from({ length: 7 }, (_, i) => node('runAll', `src/f${i}.ts`, 3));
     expect(cutKeepingNamed('head\n\nbody', namedSymbols('runAll', () => many), (t) => t)).toContain('- `runAll` (function) src/f0.ts:3, src/f1.ts:3, src/f2.ts:3, src/f3.ts:3, src/f4.ts:3 (+2 more)');

@@ -80,7 +80,7 @@ function row({ name, definitions }: NamedSymbol): string {
  */
 export function cutKeepingNamed(body: string, named: readonly NamedSymbol[], cut: (body: string) => string): string {
   const lost: NamedSymbol[] = [];
-  const headline = body.indexOf('\n');
+  const headline = /^[^\n]*/.exec(body)![0].length;
   for (;;) {
     const text = cut(lost.length === 0 ? body
       : `${body.slice(0, headline)}\n\n**Named in the query**\n${named.filter((s) => lost.includes(s)).map(row).join('\n')}${body.slice(headline)}`);
