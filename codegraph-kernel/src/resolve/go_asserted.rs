@@ -260,9 +260,39 @@ impl KernelResolver {
     }
 }
 
+/// A block with more statements than this is read once, not for each name looked up.
+const LARGE_BLOCK: usize = 64;
+
+/// For each large block of one file, by its bytes: the statements that declare
+/// a name, in source order.
+#[derive(Default)]
+pub(super) struct GoBlocks(HashMap<std::ops::Range<usize>, HashMap<String, Vec<std::ops::Range<usize>>>>);
+
+fn declaring_statements(block: TsNode, text: &str) -> HashMap<String, Vec<std::ops::Range<usize>>> {
+    fn names<'a>(stmt: TsNode<'a>, out: &mut Vec<TsNode<'a>>) {
+        let mut c = stmt.walk();
+        match stmt.kind() {
+            "short_var_declaration" | "range_clause" => out.extend(stmt.child_by_field_name("left").map(identifiers).unwrap_or_default()),
+            "var_spec" | "const_spec" => out.extend(stmt.children_by_field_name("name", &mut c)),
+            "var_declaration" | "const_declaration" | "var_spec_list" => stmt.named_children(&mut c).for_each(|s| names(s, out)),
+            _ => {}
+        }
+    }
+    let mut declaring: HashMap<String, Vec<std::ops::Range<usize>>> = HashMap::new();
+    let mut c = block.walk();
+    for stmt in block.named_children(&mut c) {
+        let mut declared = Vec::new();
+        names(stmt, &mut declared);
+        for name in declared {
+            declaring.entry(text_of(name, text).to_string()).or_default().push(stmt.byte_range());
+        }
+    }
+    declaring
+}
+
 /// An actual lexical declaration, including the name's position for reading
 /// its initializer. Used by func-field synthesis through the native bridge.
-pub(super) fn local_declaration_in<'a>(scope: TsNode<'a>, name: &str, site: usize, text: &str) -> Option<(TsNode<'a>, Option<String>)> {
+pub(super) fn local_declaration_in<'a>(scope: TsNode<'a>, name: &str, site: usize, text: &str, blocks: &mut GoBlocks) -> Option<(TsNode<'a>, Option<String>)> {
     /// `x := &pkg.T{…}`, `x := T{…}`, `x := new(T)` and `var x = &T{…}`
     /// write their type in the value; other right-hand sides say nothing.
     /// `k` is the name's place among the declaration's names — the value
@@ -318,6 +348,12 @@ pub(super) fn local_declaration_in<'a>(scope: TsNode<'a>, name: &str, site: usiz
     }
     match scope.kind() {
         "block" | "expression_case" | "default_case" | "type_case" | "communication_case" => {
+            if scope.named_child_count() > LARGE_BLOCK {
+                let declaring = blocks.0.entry(scope.byte_range()).or_insert_with(|| declaring_statements(scope, text)).get(name)?;
+                let before = declaring.partition_point(|s| s.end <= site);
+                let last = declaring.get(before.checked_sub(1)?)?;
+                return statement(scope.descendant_for_byte_range(last.start, last.end)?, name, text);
+            }
             let mut c=scope.walk();
             scope.named_children(&mut c).filter(|s| s.end_byte() <= site).filter_map(|s| statement(s, name, text)).last()
         }
@@ -364,6 +400,7 @@ pub(super) type GoDeclHit = Option<(usize, usize, GoLocalDeclaration)>;
 pub struct GoSourceScope {
     source: String,
     tree: tree_sitter::Tree,
+    blocks: std::cell::RefCell<GoBlocks>,
 }
 
 #[cfg_attr(feature = "addon", napi)]
@@ -371,21 +408,21 @@ impl GoSourceScope {
     #[cfg_attr(feature = "addon", napi(constructor))]
     pub fn new(source: String) -> Result<Self> {
         let tree = crate::tree::parse_with_cached_parser(&source, "go")?;
-        Ok(Self { source, tree })
+        Ok(Self { source, tree, blocks: Default::default() })
     }
 
     #[cfg_attr(feature = "addon", napi)]
     pub fn declaration_at(&self, name: String, line: i64, column: i64) -> Option<GoLocalDeclaration> {
-        local_at(&self.tree, &self.source, &name, line, column)
+        local_at(&self.tree, &self.source, &name, line, column, &mut self.blocks.borrow_mut())
     }
 }
 
 /// The ancestor walk shared by `local_at`, the resolver's decl memo and
 /// `go_named_local_written`: the target identifier node plus its declaration.
-pub(super) fn local_decl_at<'a>(source: &str, name: &str, site: TsNode<'a>) -> Option<(TsNode<'a>, GoLocalDeclaration)> {
+pub(super) fn local_decl_at<'a>(source: &str, name: &str, site: TsNode<'a>, blocks: &mut GoBlocks) -> Option<(TsNode<'a>, GoLocalDeclaration)> {
         let mut scope = Some(site);
         while let Some(node) = scope {
-            if let Some((target, ty)) = local_declaration_in(node, name, site.start_byte(), source) {
+            if let Some((target, ty)) = local_declaration_in(node, name, site.start_byte(), source, blocks) {
                 return Some((target, GoLocalDeclaration { line: target.start_position().row as i64 + 1,
                     column: target.start_position().column as i64, declared_type: ty }));
             }
@@ -395,10 +432,10 @@ pub(super) fn local_decl_at<'a>(source: &str, name: &str, site: TsNode<'a>) -> O
         None
 }
 
-fn local_at(tree: &tree_sitter::Tree, source: &str, name: &str, line: i64, column: i64) -> Option<GoLocalDeclaration> {
+fn local_at(tree: &tree_sitter::Tree, source: &str, name: &str, line: i64, column: i64, blocks: &mut GoBlocks) -> Option<GoLocalDeclaration> {
         let site = super::iteration::descendant_for_position(tree.root_node(), source,
             ((line - 1).max(0) as usize, column.max(0) as usize));
-        local_decl_at(source, name, site).map(|(_, decl)| decl)
+        local_decl_at(source, name, site, blocks).map(|(_, decl)| decl)
 }
 
 impl KernelResolver {
@@ -410,7 +447,7 @@ impl KernelResolver {
                 ((line - 1).max(0) as usize, column.max(0) as usize));
             let key = (file_path.clone(), name.clone(), site.start_byte());
             if let Some(hit) = self.go_local_decl_memo.get(&key) { return hit.clone(); }
-            let hit = local_decl_at(file.text(), &name, site)
+            let hit = local_decl_at(file.text(), &name, site, self.go_blocks.entry(file_path.clone()).or_default())
                 .map(|(t, decl)| (t.start_byte(), t.end_byte(), decl));
             self.go_local_decl_memo.insert(key, hit.clone());
             hit
@@ -428,7 +465,7 @@ mod declaration_tests {
         let tree=parser.parse(source,None).unwrap(); let offset=source.find(needle).unwrap();
         let mut scope=tree.root_node().descendant_for_byte_range(offset,offset);
         while let Some(node)=scope {
-            if let Some((target,ty))=local_declaration_in(node,name,offset,source) { return Some((target.start_position().row+1,ty)); }
+            if let Some((target,ty))=local_declaration_in(node,name,offset,source,&mut GoBlocks::default()) { return Some((target.start_position().row+1,ty)); }
             scope=node.parent();
         }
         None

@@ -676,7 +676,7 @@ fn js_object_may_have_key(text: &str, name: &str) -> bool {
 }
 
 pub(super) fn innermost_binding<'a>(
-    rows: &'a [KBinding],
+    rows: &'a Bindings,
     name: &str,
     line: Option<i64>,
 ) -> Option<&'a KBinding> {
@@ -689,29 +689,19 @@ pub(super) fn innermost_binding<'a>(
 /// `:=` still sees what the name meant before: `log := log.G(ctx)` calls the
 /// imported package's `G`.
 pub(super) fn innermost_binding_unless<'a>(
-    rows: &'a [KBinding],
+    rows: &'a Bindings,
     name: &str,
     line: Option<i64>,
     before_declaration: bool,
 ) -> Option<&'a KBinding> {
-    let mut best: Option<&KBinding> = None;
-    for r in rows {
-        if r.name != name {
-            continue;
-        }
-        if before_declaration && r.kind == "local" && Some(r.line) == line {
-            continue;
-        }
-        if let Some(l) = line {
-            if l < r.scope_start || l > r.scope_end {
-                continue;
-            }
-        }
-        if best.is_none_or(|b| r.scope_end - r.scope_start < b.scope_end - b.scope_start) {
-            best = Some(r);
-        }
-    }
-    best
+    let named = match line {
+        Some(line) => rows.around(name, line),
+        None => rows.iter().filter(|r| r.name == name).collect(),
+    };
+    named
+        .into_iter()
+        .filter(|r| !(before_declaration && r.kind == "local" && Some(r.line) == line))
+        .min_by_key(|r| r.scope_end - r.scope_start)
 }
 
 impl KernelResolver {

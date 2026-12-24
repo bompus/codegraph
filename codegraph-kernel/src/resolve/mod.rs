@@ -757,7 +757,7 @@ pub struct KernelResolver {
     class_expr_only: OnceCell<Rc<HashSet<String>>>,
     /// A file's bindings rows. Lookups cluster by file, so 128 files keep
     /// nearly every hit: unbounded, n8n's workers held 86-140 MB each.
-    bindings_cache: Lru<Rc<Vec<KBinding>>>,
+    bindings_cache: Lru<Rc<Bindings>>,
     import_map_cache: HashMap<String, Rc<Vec<KImport>>>,
     reexport_cache: HashMap<String, Rc<Vec<KReExport>>>,
     lua_declaration_memo: HashMap<String, Arc<Vec<Arc<KNode>>>>,
@@ -937,6 +937,7 @@ pub struct KernelResolver {
     /// The value keeps the target identifier's byte range so a caller that
     /// needs the node itself can re-derive it from the tree.
     go_local_decl_memo: HashMap<(String, String, usize), go_asserted::GoDeclHit>,
+    go_blocks: HashMap<String, go_asserted::GoBlocks>,
     /// go_asserted_local_type, by (file, name, line, column) — the asserted
     /// receiver check runs again inside go_named_local_written.
     go_asserted_type_memo: HashMap<(String, String, i64, i64), Option<String>>,
@@ -1244,6 +1245,7 @@ impl KernelResolver {
             gen_path_memo: HashMap::new(),
             local_decl_scope_memo: HashMap::new(),
             go_local_decl_memo: HashMap::new(),
+            go_blocks: HashMap::new(),
             go_asserted_type_memo: HashMap::new(),
             language_type_scope_memo: HashMap::new(),
             scala_package_object_membership_memo: HashMap::new(),
