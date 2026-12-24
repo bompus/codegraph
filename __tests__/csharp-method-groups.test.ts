@@ -115,3 +115,85 @@ describe('C# method groups link the method of the receiver\'s type', () => {
     ]);
   });
 });
+
+const PATHS = `using System;
+using System.Threading.Tasks;
+using W = App.Worker;
+using Inner = App.Outer.Worker;
+
+namespace App;
+
+public class Worker { public static void Tick() { } public void Run() { } }
+
+public class Outer { public class Worker { public static void Tick() { } } }
+
+public class Factory { public Worker Worker { get; set; } }
+
+public interface IRun { void Close(); }
+
+public class Base { public virtual void Run() { } }
+
+public class Middle : Base { }
+
+public class Child : Middle, IRun
+{
+    public override void Run() { }
+    public void Nested() { Task.Run(Outer.Worker.Tick); }
+    public void Namespaced() { Task.Run(App.Worker.Tick); }
+    public void Alias() { Task.Run(W.Tick); }
+    public void NestedAlias() { Task.Run(Inner.Tick); }
+    public void AliasTyped(W w) { Task.Run(w.Run); }
+    public void Unknown(Factory factory) { Task.Run(factory.Worker.Missing); Task.Run(Other.Worker.Tick); }
+    public void OnBase() { Action a = base.Run; }
+    public void Close() { }
+}
+
+namespace One { public class Twin : Base { public override void Run() { } public void Wire() { Action a = base.Run; } } }
+namespace Two { public class Twin : Worker { public void Wire() { Action a = base.Run; } } }
+
+public class Outside : System.IO.Stream, IRun
+{
+    public override void Close() { Action a = base.Close; }
+}
+`;
+
+describe('C# method groups through a type path, an alias or base', () => {
+  let root = '';
+  let cg: CodeGraph | undefined;
+
+  beforeAll(async () => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-cs-group-paths-'));
+    fs.writeFileSync(path.join(root, 'Paths.cs'), PATHS);
+    cg = await CodeGraph.init(root, { index: true });
+  }, 60_000);
+
+  afterAll(() => {
+    cg?.close();
+    if (root) fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it.each([
+    ['Nested', ['App::Outer::Worker::Tick']],
+    ['Namespaced', ['App::Worker::Tick']],
+    ['Alias', ['App::Worker::Tick']],
+    ['NestedAlias', ['App::Outer::Worker::Tick']],
+    ['AliasTyped', ['App::Worker::Run']],
+    ['Unknown', []],
+    ['OnBase', ['App::Base::Run']],
+  ])('%s links %j', (name, expected) => {
+    const from = cg!.getNodesInFile('Paths.cs').find((n) => n.qualifiedName === `App::Child::${name}`)!;
+    const methods = cg!.getOutgoingEdges(from.id).filter((e) => e.kind === 'references').map((e) => cg!.getNode(e.target)!).filter((t) => t.kind === 'method');
+    expect(methods.map((t) => t.qualifiedName)).toEqual(expected);
+  });
+
+  it('never takes an interface\'s method for a base class outside the project', () => {
+    const from = cg!.getNodesInFile('Paths.cs').find((n) => n.qualifiedName === 'App::Outside::Close')!;
+    expect(cg!.getOutgoingEdges(from.id).filter((e) => e.kind === 'references').map((e) => cg!.getNode(e.target)!.qualifiedName)).toEqual([]);
+  });
+
+  it('links no base method of a class whose name another class with other bases shares', () => {
+    const wires = cg!.getNodesInFile('Paths.cs').filter((n) => n.name === 'Wire');
+    expect(wires).toHaveLength(2);
+    expect(wires.flatMap((n) => cg!.getOutgoingEdges(n.id)).filter((e) => e.kind === 'references' && cg!.getNode(e.target)!.kind === 'method')).toEqual([]);
+  });
+});

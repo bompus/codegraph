@@ -17,24 +17,73 @@ const UNKNOWN_TYPE: &str = "<unknown>";
 impl KernelResolver {
     /// A C# method group through a receiver (`Task.Run(worker.Run)`, `Action
     /// later = worker.Run;`): the method of the type the receiver's
-    /// declaration gives it, or of the type the receiver names (`Worker.Run`).
+    /// declaration gives it, of the type the receiver names (`Worker.Run`,
+    /// `Outer.Worker.Run`, a using alias), or of the base class for `base`.
     /// None when the receiver can't be typed, holds a keyword type, or its
     /// type has no such method: a property read (`person.Name`) is captured
     /// the same way.
     fn csharp_method_group(&mut self, receiver: &str, member: &str, r: &ResolveRefIn) -> Res<Option<KCand>> {
-        if receiver.contains('.') || !self.nodes_by_name(member)?.iter().any(|n| n.kind == "method" && n.language == "csharp") {
+        if !self.nodes_by_name(member)?.iter().any(|n| n.kind == "method" && n.language == "csharp") {
             return Ok(None);
         }
-        let mut ty = self.infer_local_receiver_type(receiver, r, false)?;
-        if ty.is_none() {
-            ty = self.infer_declared_member_receiver_type(receiver, r)?;
+        let mut ty = None;
+        if receiver == "base" {
+            ty = self.csharp_base_class(r)?;
+        } else if !receiver.contains('.') {
+            ty = self.infer_local_receiver_type(receiver, r, false)?;
+            if ty.is_none() {
+                ty = self.infer_declared_member_receiver_type(receiver, r)?;
+            }
         }
-        if ty.is_none() && self.nodes_by_name(receiver)?.iter().any(|n| n.language == "csharp" && super::member_scope::is_csharp_type_kind(&n.kind)) {
-            ty = Some(receiver.to_string());
-        }
-        let Some(ty) = ty.filter(|t| t.starts_with(|c: char| c.is_ascii_uppercase())) else { return Ok(None) };
-        let found = self.resolve_method_on_type(&ty, member, r, 0.9, "function-ref", None)?;
+        let named = ty.is_none() && receiver != "base";
+        let path = if named { receiver } else { ty.as_deref().unwrap_or("") };
+        let (first, rest) = path.split_once('.').map_or((path, None), |(first, rest)| (first, Some(rest)));
+        let alias = self.csharp_alias_at(first, r).map(|to| rest.map_or(to.clone(), |rest| format!("{to}.{rest}")));
+        let found = if alias.is_some() || (named && rest.is_some()) {
+            let Some(owner) = self.csharp_type_at_path(alias.as_deref().unwrap_or(path), alias.is_some())? else { return Ok(None) };
+            self.resolve_method_on_qualified_type(&owner, member, r, 0.9, "function-ref")?
+        } else {
+            if named && !self.nodes_by_name(receiver)?.iter().any(|n| n.language == "csharp" && super::member_scope::is_csharp_type_kind(&n.kind)) {
+                return Ok(None);
+            }
+            if !path.starts_with(|c: char| c.is_ascii_uppercase()) {
+                return Ok(None);
+            }
+            self.resolve_method_on_type(path, member, r, 0.9, "function-ref", None)?
+        };
         Ok(found.filter(|c| c.node.kind == "method" && c.node.id != r.from_node_id))
+    }
+
+    /// The qualified name of the one C# type a dotted path names: all of it
+    /// when `whole`, else its last names.
+    fn csharp_type_at_path(&mut self, path: &str, whole: bool) -> Res<Option<String>> {
+        let want = path.replace('.', "::");
+        let tail = format!("::{want}");
+        let leaf = path.rsplit('.').next().unwrap_or(path);
+        let types = self.nodes_by_name(leaf)?;
+        let mut names = types
+            .iter()
+            .filter(|n| n.language == "csharp" && super::member_scope::is_csharp_type_kind(&n.kind))
+            .map(|n| &n.qualified_name)
+            .filter(|q| **q == want || (!whole && q.ends_with(&tail)));
+        let only = names.next();
+        Ok(only.filter(|only| names.all(|q| q == *only)).cloned())
+    }
+
+    /// The class `base` stands for at `r`: the first type the innermost type
+    /// around it derives from. None for an interface or an outside class.
+    fn csharp_base_class(&mut self, r: &ResolveRefIn) -> Res<Option<String>> {
+        let nodes = self.nodes_in_file(&r.file_path)?;
+        let around = nodes.iter()
+            .filter(|t| super::member_scope::is_csharp_type_kind(&t.kind) && t.start_line <= r.line && t.end_line >= r.line)
+            .min_by_key(|t| t.end_line - t.start_line);
+        let Some(around) = around else { return Ok(None) };
+        // (Bases are read by simple name, so a name two types share says nothing.)
+        if self.nodes_by_name(&around.name)?.iter().any(|n| n.language == "csharp" && super::member_scope::is_csharp_type_kind(&n.kind) && n.qualified_name != around.qualified_name) {
+            return Ok(None);
+        }
+        let Some(base) = self.csharp_supertypes_of(&around.name)?.first().cloned() else { return Ok(None) };
+        Ok(self.nodes_by_name(&base)?.iter().any(|n| n.language == "csharp" && n.kind == "class").then_some(base))
     }
 
     /// matchMemberFunctionRef — `recv.member` for a Python/Go function_ref.
