@@ -265,6 +265,84 @@ int Tracker::total() const { return n_; }
 @end
 `;
 
+/** Overloads a C++ file defines, called from an Objective-C method. */
+const OVERLOADS: Record<string, string> = {
+  'Tracker.h': '#pragma once\nnamespace app {\nclass Tracker {\n public:\n  int bump();\n  int bump(int by);\n};\n}\n',
+  'Tracker.cpp': '#include "Tracker.h"\nnamespace app {\nint Tracker::bump() { return 1; }\nint Tracker::bump(int by) { return by; }\n}\n',
+  'Greeter.mm': '#import <Foundation/Foundation.h>\n#include "Tracker.h"\n@interface Greeter : NSObject\n@end\n@implementation Greeter\n- (int)one:(app::Tracker *)tracker { return tracker->bump(1); }\n- (int)none:(app::Tracker *)tracker { return tracker->bump(); }\n@end\n',
+};
+
+/** The same in one file, the overloads defined in the class. */
+const OVERLOADS_HERE = `#import <Foundation/Foundation.h>
+namespace app {
+class Tracker {
+ public:
+  int bump() { return 1; }
+  int bump(int by) { return by; }
+};
+}
+@interface Greeter : NSObject
+@end
+@implementation Greeter
+- (int)one:(app::Tracker *)tracker { return tracker->bump(1); }
+- (int)none:(app::Tracker *)tracker { return tracker->bump(); }
+@end
+`;
+
+/** The same class name declared in two headers; Greeter.mm includes one of them. */
+const NAMESAKES: Record<string, string> = {
+  'a/Tracker.h': '#pragma once\nnamespace app {\nclass Tracker {\n public:\n  int bump(int by);\n};\n}\n',
+  'a/Tracker.cpp': '#include "Tracker.h"\nnamespace app {\nint Tracker::bump(int by) { return by; }\n}\n',
+  'z/Tracker.h': '#pragma once\nnamespace app {\nclass Tracker {\n public:\n  int bump(int by);\n};\n}\n',
+  'z/Tracker.cpp': '#include "Tracker.h"\nnamespace app {\nint Tracker::bump(int by) { return by; }\n}\n',
+  'z/Greeter.mm': '#import <Foundation/Foundation.h>\n#include "Tracker.h"\n@interface Greeter : NSObject\n@end\n@implementation Greeter\n- (int)one:(app::Tracker *)tracker { return tracker->bump(1); }\n@end\n',
+  'z/Plain.cpp': '#include "Tracker.h"\nint plain(app::Tracker *tracker) { return tracker->bump(1); }\n',
+};
+
+/** What picks a C++ overload besides its arguments. Each body is also compiled as plain C++, in Plain.cpp. */
+const PICKS: Record<string, string> = {
+  ordinary: 'return tracker->bump(1);',
+  unseen: 'return own->bump(1L);',
+  bare: 'return app::twice(1);',
+  inherited: 'return derived->grow(1);',
+};
+const pickMethods = (body: (name: string, code: string) => string) => Object.entries(PICKS).map(([name, code]) => body(name, code)).join('\n');
+const PICK_FILES: Record<string, string> = {
+  'Tracker.h': `#pragma once
+namespace app {
+class Tracker {
+ public:
+  template <class T> int bump(T by);
+  template <> int bump<int>(int by) { return by + 1; }
+  int bump(int by) { return by; }
+};
+class Own {
+ public:
+  int bump(int by);
+};
+class Base {
+ public:
+  int grow() { return 0; }
+  int grow(int by) { return by; }
+};
+class Derived : public Base {};
+int twice(const char *by);
+int twice(int by);
+}
+`,
+  'Tracker.cpp': '#include "Tracker.h"\nnamespace app {\nint Own::bump(int by) { return by; }\nint twice(const char *by) { return 0; }\nint twice(int by) { return by; }\n}\n',
+  'Other.cpp': 'namespace app {\nclass Own {\n public:\n  int bump(long by) { return 1; }\n  int bump(char by) { return 2; }\n};\n}\n',
+  'Greeter.mm': `#import <Foundation/Foundation.h>
+#include "Tracker.h"
+@interface Greeter : NSObject
+@end
+@implementation Greeter
+${pickMethods((name, code) => `- (int)${name}:(app::Tracker *)tracker own:(app::Own *)own derived:(app::Derived *)derived { ${code} }`)}
+@end
+`,
+  'Plain.cpp': `#include "Tracker.h"\n${pickMethods((name, code) => `int ${name}(app::Tracker *tracker, app::Own *own, app::Derived *derived) { ${code} }`)}\n`,
+};
+
 /** Namespaces opened or closed in the branches of an `#if`, and plain C after them. */
 const BRANCHES = `#import <Foundation/Foundation.h>
 #if NEW
@@ -314,6 +392,10 @@ describe('C++ in an Objective-C++ file', () => {
     await project('plain.m', { 'Plain.m': OBJC_ONLY });
     await project('blocks', BLOCKS);
     await project('receivers', { 'Greeter.mm': RECEIVERS });
+    await project('overloads', OVERLOADS);
+    await project('namesakes', NAMESAKES);
+    await project('overloads.here', { 'Greeter.mm': OVERLOADS_HERE });
+    await project('picks', PICK_FILES);
     await project('branches', { 'Branches.mm': BRANCHES });
     await project('conditional', { 'Conditional.mm': CONDITIONAL });
   }, 120_000);
@@ -505,6 +587,35 @@ describe('C++ in an Objective-C++ file', () => {
       'Greeter::reference: -calls-> app::Tracker::total',
       'Greeter::value -calls-> app::Tracker::total',
     ]);
+  });
+
+  it('takes the C++ overload the arguments fit, in an Objective-C method too', () => {
+    const called = (name: string) => {
+      const cg = graphs.get(name)!;
+      return Object.fromEntries(cg.getNodesInFile('Greeter.mm').filter((n) => n.kind === 'method' && n.language === 'objc').map((n) =>
+        [n.name, cg.getOutgoingEdges(n.id).filter((e) => e.kind === 'calls').map((e) => cg.getNode(e.target)!).map((t) => `${t.filePath}:${t.startLine}`)]));
+    };
+    expect(called('overloads')).toEqual({ 'one:': ['Tracker.cpp:4'], 'none:': ['Tracker.cpp:3'] });
+    expect(called('overloads.here')).toEqual({ 'one:': ['Greeter.mm:6'], 'none:': ['Greeter.mm:5'] });
+  });
+
+  it('takes the class its file includes, as the same call in a .cpp file does', () => {
+    const cg = graphs.get('namesakes')!;
+    const target = (file: string, name: string) => {
+      const from = cg.getNodesInFile(file).find((n) => n.name === name)!;
+      return cg.getOutgoingEdges(from.id).filter((e) => e.kind === 'calls').map((e) => cg.getNode(e.target)!.filePath);
+    };
+    expect(target('z/Plain.cpp', 'plain')).toEqual(['z/Tracker.cpp']);
+    expect(target('z/Greeter.mm', 'one:')).toEqual(['z/Tracker.cpp']);
+  });
+
+  it.each(Object.keys(PICKS))('links as the same call in a .cpp file does: %s', (name) => {
+    const cg = graphs.get('picks')!;
+    const targets = (file: string, from: string) => cg.getNodesInFile(file).filter((n) => n.name === from).flatMap((n) =>
+      cg.getOutgoingEdges(n.id).filter((e) => e.kind === 'calls').map((e) => cg.getNode(e.target)!).map((t) => `${t.filePath}:${t.startLine}`));
+    const plain = targets('Plain.cpp', name);
+    expect(plain).toEqual({ ordinary: ['Tracker.h:7'], unseen: ['Tracker.cpp:3'], bare: ['Tracker.cpp:5'], inherited: ['Tracker.h:16'] }[name]);
+    expect(targets('Greeter.mm', `${name}:own:derived:`)).toEqual(plain);
   });
 
   describe('conditional compilation', () => {

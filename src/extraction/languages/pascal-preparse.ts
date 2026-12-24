@@ -616,11 +616,29 @@ function blankConditionalsAfterHeader(s: string, i: number, groupAt: ReadonlyMap
   }
 }
 
-/** The end of the furthest-reaching `[from, to)` span in `ranges` that holds `i`, or -1 when none does. */
-function blankedEnd(ranges: readonly number[], i: number): number {
-  let end = -1;
-  for (let r = 0; r < ranges.length; r += 2) if (ranges[r]! <= i && ranges[r + 1]! > i && ranges[r + 1]! > end) end = ranges[r + 1]!;
-  return end;
+/** The `[from, to)` spans in `ranges`, sorted and with overlapping ones joined, for `spanEnd`. */
+function joinSpans(ranges: readonly number[]): number[] {
+  const pairs: Array<[number, number]> = [];
+  for (let r = 0; r < ranges.length; r += 2) pairs.push([ranges[r]!, ranges[r + 1]!]);
+  pairs.sort((a, b) => a[0] - b[0]);
+  const spans: number[] = [];
+  for (const [from, to] of pairs) {
+    if (spans.length > 0 && from < spans[spans.length - 1]!) spans[spans.length - 1] = Math.max(spans[spans.length - 1]!, to);
+    else spans.push(from, to);
+  }
+  return spans;
+}
+
+/** The end of the last span in `spans` (from `joinSpans`) that overlaps `[from, to)`, or -1 when none does. */
+function spanEnd(spans: readonly number[], from: number, to = from + 1): number {
+  let low = 0;
+  let high = spans.length / 2;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (spans[2 * middle]! < to) low = middle + 1;
+    else high = middle;
+  }
+  return low > 0 && spans[2 * low - 1]! > from ? spans[2 * low - 1]! : -1;
 }
 
 /**
@@ -642,13 +660,14 @@ function blankConditionalsLeftAfterHeader(
   i: number,
   groupAt: ReadonlyMap<number, ConditionalGroup>,
   resolved: ReadonlySet<ConditionalGroup>,
+  spans: readonly number[],
   ranges: number[],
 ): void {
+  let at = i;
   for (;;) {
-    let at = i;
     for (;;) {
       at = skipTriviaToGroup(s, at, groupAt);
-      const end = blankedEnd(ranges, at);
+      const end = spanEnd(spans, at);
       if (end >= 0) at = end;
       else if (groupAt.has(at) || !ROUTINE_HINTS.has(lowerWordAt(s, at))) break;
       else if ((at = semicolonEnd(s, at, MAX_HEADER_PART_LENGTH)) < 0) return;
@@ -656,6 +675,7 @@ function blankConditionalsLeftAfterHeader(
     const group = groupAt.get(at);
     if (!group || (!resolved.has(group) && holdsBlock(s, group.bounds[1]!, group.bounds[group.bounds.length - 2]!))) return;
     ranges.push(...group.bounds);
+    at = group.bounds[1]!;
   }
 }
 
@@ -665,7 +685,7 @@ const OPEN_BEGIN = 0, OPEN_ASM = 1, OPEN_OTHER = 2;
  * The blocks the code from `from` to `to` leaves open, in order, each as its
  * opener's offset and kind (OPEN_BEGIN, OPEN_ASM, or OPEN_OTHER for `try`,
  * `case` and `record`), or null when it closes a block it didn't open. A
- * word starting in one of the `[from, to)` spans in `blanked` doesn't count.
+ * word starting in one of the spans in `blanked` (from `joinSpans`) doesn't count.
  */
 function openBlocks(s: string, from: number, to: number, blanked: readonly number[] = []): Array<[number, number]> | null {
   const open: Array<[number, number]> = [];
@@ -678,7 +698,7 @@ function openBlocks(s: string, from: number, to: number, blanked: readonly numbe
     }
     if (isIdentStart(s.charCodeAt(i))) {
       const e = wordEnd(s, i + 1);
-      if (e - i >= 3 && e - i <= 6 && !(blanked.length > 0 && overlapsRange(blanked, i, i + 1))) {
+      if (e - i >= 3 && e - i <= 6 && !(blanked.length > 0 && spanEnd(blanked, i) >= 0)) {
         const word = s.slice(i, e).toLowerCase();
         if (word === 'end') {
           if (open.pop() === undefined) return null;
@@ -721,11 +741,12 @@ function blankDuplicateBegins(s: string, groups: readonly ConditionalGroup[], ra
   for (const group of groups) {
     const { bounds, nested } = group;
     if (nested.length < 2) continue;
-    const inside: number[] = [];
+    let inside: number[] = [];
     if (nested.includes(true)) {
       for (let r = 0; r < blanked.length; r += 2) {
         if (blanked[r]! >= bounds[0]! && blanked[r + 1]! <= bounds[bounds.length - 1]!) inside.push(blanked[r]!, blanked[r + 1]!);
       }
+      inside = joinSpans(inside);
     }
     const open: Array<Array<[number, number]>> = [];
     for (let b = 0; b < nested.length; b++) {
@@ -845,12 +866,6 @@ function statementsShape(s: string, from: number, to: number, bare: boolean): nu
   return last === ';' ? SHAPE_STATEMENTS_SEMI : SHAPE_STATEMENTS;
 }
 
-/** Whether a blank range in `ranges` overlaps `[from, to)`. */
-function overlapsRange(ranges: readonly number[], from: number, to: number): boolean {
-  for (let r = 0; r < ranges.length; r += 2) if (ranges[r]! < to && ranges[r + 1]! > from) return true;
-  return false;
-}
-
 /** Whether `[at, at + length)` holds no line break, so a word written there keeps every line where it is. */
 function onOneLine(s: string, at: number, length: number): boolean {
   for (let i = at; i < at + length; i++) {
@@ -877,6 +892,7 @@ function wrapAlternativeStatements(
   ranges: readonly number[],
   words: Array<[number, number, string]>,
 ): void {
+  const spans = joinSpans(ranges);
   for (const { bounds, nested } of groups) {
     const afterLabel = label.get(bounds[0]!);
     if (afterLabel === undefined || nested.length < 2 || nested.includes(true)) continue;
@@ -894,7 +910,7 @@ function wrapAlternativeStatements(
     }
     if (!ok || filled < 2 || !breaks || !onOneLine(s, bounds[0]!, 5)) continue;
     let clear = true;
-    for (let d = 0; d < bounds.length && clear; d += 2) clear = !overlapsRange(ranges, bounds[d]!, bounds[d + 1]!);
+    for (let d = 0; d < bounds.length && clear; d += 2) clear = spanEnd(spans, bounds[d]!, bounds[d + 1]!) < 0;
     if (!clear) continue;
     words.push([bounds[0]!, bounds[1]!, 'begin']);
     for (let d = 2; d < bounds.length - 2; d += 2) words.push([bounds[d]!, bounds[d + 1]!, ';']);
@@ -1157,7 +1173,8 @@ export function preParsePascal(source: string): string {
   if (groups.length > 0) {
     const resolved = blankDuplicateBegins(source, groups, ranges);
     if (resolved.size > 0) {
-      for (const headerEnd of blankedAfterHeader) blankConditionalsLeftAfterHeader(source, headerEnd, groupAt, resolved, ranges);
+      const spans = joinSpans(ranges);
+      for (const headerEnd of blankedAfterHeader) blankConditionalsLeftAfterHeader(source, headerEnd, groupAt, resolved, spans, ranges);
     }
     if (label.size > 0) wrapAlternativeStatements(source, groups, label, ranges, words);
   }

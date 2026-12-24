@@ -1077,7 +1077,7 @@ if inferred.is_none() && r.language == "dart" {
             && !object_or_class.contains('.')
             && !local_inferred
         {
-            match self.kotlin_receiver_declared_type(&object_or_class, r, 0)? {
+            match self.kotlin_receiver_declared_type(&object_or_class, r)? {
                 Some(super::kotlin_property_type::KotlinDeclared::External) => return Ok(None),
                 Some(super::kotlin_property_type::KotlinDeclared::Type(declared)) => {
                     if let Some(hit) = self.resolve_method_on_type(
@@ -1646,7 +1646,7 @@ if inferred.is_none() && r.language == "dart" {
             && !object_or_class.contains('.')
             && !local_inferred
         {
-            match self.kotlin_receiver_declared_type(&object_or_class, r, 0)? {
+            match self.kotlin_receiver_declared_type(&object_or_class, r)? {
                 Some(super::kotlin_property_type::KotlinDeclared::External) => return Ok(None),
                 Some(super::kotlin_property_type::KotlinDeclared::Type(declared)) => {
                     if let Some(hit) = self.resolve_method_on_type(
