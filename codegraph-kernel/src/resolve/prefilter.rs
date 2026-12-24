@@ -460,7 +460,9 @@ impl KernelResolver {
         if self.js_loop_binding(r, root) { return Ok(true); }
         let Some(b) = innermost_binding(&rows, root, Some(r.line)) else { return Ok(false) };
         match b.kind.as_str() {
-            "param" => Ok(true),
+            // On the parameter's own line, by position: in `stream(c, async
+            // (stream) => …)` the outer call is the import's.
+            "param" => Ok(b.line != r.line || !is_js_family(&r.language) || self.js_parameter_binds(r, root)),
             "local" => Ok(match self.node_by_opt_id(b.node_id.as_deref())? {
                 Some(n) => !matches!(n.kind.as_str(), "method" | "property" | "field"),
                 None => true,
