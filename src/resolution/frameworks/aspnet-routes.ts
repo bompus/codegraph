@@ -34,9 +34,18 @@ export interface AspnetRoute {
   /**
    * Set when the controller declares no template of its own but derives from
    * a class: that base's name, and what the route needs to be named again
-   * once the base's templates are known.
+   * once the base's templates are known. `area` is null when neither the
+   * controller nor a base in its file declares one.
    */
-  inherit?: { base: string; controller: string; action: string; template: string | null };
+  inherit?: AspnetInherit;
+}
+
+export interface AspnetInherit {
+  base: string;
+  controller: string;
+  action: string;
+  template: string | null;
+  area: string | null;
 }
 
 const VERB_ATTRIBUTES: ReadonlyMap<string, string> = new Map([
@@ -50,14 +59,14 @@ const VERB_ATTRIBUTES: ReadonlyMap<string, string> = new Map([
 ]);
 
 /** Whether a file can hold an attribute route at all: a cheap gate before the scan. */
-const ROUTING_ATTRIBUTE = /\[\s*(?:[A-Za-z_][\w.]*\.)?(?:Http(?:Get|Post|Put|Patch|Delete|Head|Options)|Route|AcceptVerbs)\b/;
+const ROUTING_ATTRIBUTE = /\b(?:Http(?:Get|Post|Put|Patch|Delete|Head|Options)|Route|AcceptVerbs)(?:Attribute)?\b/;
 
 interface CsAttribute {
   /** The attribute's last name segment without an `Attribute` suffix: `HttpGet`, `Route`. */
   name: string;
   /** Positional string-literal arguments, unquoted; `undefined` for a positional argument that is not one. */
   positional: Array<string | undefined>;
-  /** Named arguments (`Name = …`, `template: …`), string literals unquoted, other values as written. */
+  /** Named arguments (`Name = …`, `template: …`), string literals unquoted; `undefined` for a value that is not one. */
   named: Map<string, string | undefined>;
   line: number;
   /** The source length of the `[…]` section it is written in. */
@@ -176,7 +185,7 @@ function parseSection(inside: string, firstLine: number, lineOf: (offset: number
     const named = new Map<string, string | undefined>();
     for (const arg of head[3] !== undefined ? splitTopLevel(head[3]) : []) {
       const assigned = /^([A-Za-z_]\w*)\s*(?:=(?![=>])|:(?!:))\s*([\s\S]*)$/.exec(arg);
-      if (assigned) named.set(assigned[1]!, stringValue(assigned[2]!) ?? assigned[2]!.trim());
+      if (assigned) named.set(assigned[1]!, stringValue(assigned[2]!));
       else positional.push(stringValue(arg));
     }
     out.push({ name, positional, named, line: where >= 0 ? lineOf(at + where) : firstLine, length });
@@ -335,7 +344,7 @@ function templateOf(a: CsAttribute): string | null | undefined {
  * The selectors ASP.NET Core makes of an action's attributes
  * (DefaultApplicationModelProvider.CreateSelectors): each its verbs and its
  * template (null: the controller's). Undefined for a template that is not a
- * literal, which gives no route.
+ * literal, which gives no route; nor does a verb that is not one.
  */
 function selectorsOf(attributes: CsAttribute[]): Array<{ verbs: string[]; template: string | null | undefined; line: number; length: number }> {
   type Provider = { http: boolean; verbs: string[]; template: string | null | undefined; silent: boolean; line: number; length: number };
@@ -358,13 +367,13 @@ function selectorsOf(attributes: CsAttribute[]): Array<{ verbs: string[]; templa
   const silentVerbs = [...new Set(silent.flatMap((p) => p.verbs))];
   const selectors: Array<{ verbs: string[]; template: string | null | undefined; line: number; length: number }> = [];
   for (const p of routed) {
-    const verbs = p.http ? p.verbs : silentVerbs;
-    selectors.push({ verbs: verbs.length > 0 ? verbs : ['ANY'], template: p.template, line: p.line, length: p.length });
+    const verbs = p.http ? p.verbs : silent.length > 0 ? silentVerbs : ['ANY'];
+    selectors.push({ verbs, template: p.template, line: p.line, length: p.length });
   }
   // Verb attributes with no template take the controller's — unless a
   // `[Route]` took them.
   if (silent.length > 0 && routed.every((p) => p.http)) {
-    selectors.push({ verbs: silentVerbs.length > 0 ? silentVerbs : ['ANY'], template: null, line: silent[0]!.line, length: silent[0]!.length });
+    selectors.push({ verbs: silentVerbs, template: null, line: silent[0]!.line, length: silent[0]!.length });
   }
   return selectors;
 }
@@ -412,21 +421,26 @@ function classAt(scan: CsScan, at: number): CsClass | null {
   return found;
 }
 
-/** The templates a class's routes start from: its own, or the nearest base's in the same file; null when neither declares any. */
-function classTemplates(cls: CsClass, scan: CsScan): { templates: Array<string | undefined>; inheritFrom: string | null } {
-  let current: CsClass | undefined = cls;
+/**
+ * What a class's routes start from, read up its bases in the same file: the
+ * nearest templates, and the nearest `[Area]` (a base's holds for the classes
+ * that derive from it). `next` is the first base declared in another file.
+ */
+function classTemplates(cls: CsClass, scan: CsScan): { templates: Array<string | undefined>; area: string | null; next: string | null } {
+  let templates: Array<string | undefined> = [];
+  let area: string | null = null;
   const seen = new Set<string>();
-  while (current && !seen.has(current.name)) {
+  for (let current = cls; !seen.has(current.name); ) {
     seen.add(current.name);
-    const own = ownTemplates(current);
-    if (own.length > 0) return { templates: own, inheritFrom: null };
-    if (!current.base) return { templates: [], inheritFrom: null };
-    const base: string = current.base;
+    if (templates.length === 0) templates = ownTemplates(current);
+    area ??= current.attributes.find((a) => a.name === 'Area')?.positional[0] ?? null;
+    if (!current.base) break;
+    const base = current.base;
     const next = scan.classes.find((c) => c.name === base);
-    if (!next) return { templates: [], inheritFrom: base };
+    if (!next) return { templates, area, next: base };
     current = next;
   }
-  return { templates: [], inheritFrom: null };
+  return { templates, area, next: null };
 }
 
 /** The routes ASP.NET attribute routing gives the actions a C# source declares (`safe`: comments blanked). */
@@ -441,8 +455,7 @@ export function aspnetAttributeRoutes(safe: string): AspnetRoute[] {
     const cls = classAt(scan, action.at);
     const controller = cls ? controllerName(cls.name) : '';
     const actionName = action.attributes.find((a) => a.name === 'ActionName')?.positional[0] ?? action.method.replace(/(.)Async$/, '$1');
-    const area = cls?.attributes.find((a) => a.name === 'Area')?.positional[0] ?? null;
-    const { templates, inheritFrom } = cls ? classTemplates(cls, scan) : { templates: [], inheritFrom: null };
+    const { templates, area, next } = cls ? classTemplates(cls, scan) : { templates: [], area: null, next: null };
     for (const selector of selectors) {
       if (selector.template === undefined) continue;
       for (const ct of templates.length > 0 ? templates : [null]) {
@@ -450,8 +463,8 @@ export function aspnetAttributeRoutes(safe: string): AspnetRoute[] {
         const path = aspnetRoutePath(ct, selector.template, controller, actionName, area);
         for (const method of selector.verbs) {
           const route: AspnetRoute = { method, path, line: selector.line, length: selector.length, handler: action.method };
-          if (templates.length === 0 && inheritFrom) {
-            route.inherit = { base: inheritFrom, controller, action: actionName, template: selector.template };
+          if (templates.length === 0 && next) {
+            route.inherit = { base: next, controller, action: actionName, template: selector.template, area };
           }
           routes.push(route);
         }
@@ -462,14 +475,14 @@ export function aspnetAttributeRoutes(safe: string): AspnetRoute[] {
 }
 
 /**
- * The `[Route]` templates the C# class `name` passes to its subclasses, in a
- * source with comments blanked: its own, or its nearest base's in that file
- * (`next` names a base declared elsewhere).
+ * The `[Route]` templates and `[Area]` the C# class `name` passes to its
+ * subclasses, in a source with comments blanked: its own, or its nearest
+ * base's in that file (`next` names a base declared elsewhere).
  */
-export function aspnetDeclaredTemplates(safe: string, name: string): { templates: string[]; next: string | null } | null {
+export function aspnetDeclaredTemplates(safe: string, name: string): { templates: string[]; area: string | null; next: string | null } | null {
   const scan = scanDeclarations(safe);
   const cls = scan.classes.find((c) => c.name === name);
   if (!cls) return null;
-  const { templates, inheritFrom } = classTemplates(cls, scan);
-  return { templates: templates.filter((t): t is string => t !== undefined), next: inheritFrom };
+  const { templates, area, next } = classTemplates(cls, scan);
+  return { templates: templates.filter((t): t is string => t !== undefined), area, next };
 }

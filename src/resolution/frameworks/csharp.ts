@@ -8,7 +8,7 @@ import { Node } from '../../types';
 import { FrameworkResolver, UnresolvedRef, ResolvedRef, ResolutionContext } from '../types';
 import { blankStringContents, stripCommentsForRegex } from '../strip-comments';
 import { pickByNameAndKind } from './name-heuristic';
-import { aspnetAttributeRoutes, aspnetDeclaredTemplates, aspnetRoutePath } from './aspnet-routes';
+import { type AspnetInherit, aspnetAttributeRoutes, aspnetDeclaredTemplates, aspnetRoutePath } from './aspnet-routes';
 
 export const aspnetResolver: FrameworkResolver = {
   name: 'aspnet',
@@ -161,7 +161,7 @@ export const aspnetResolver: FrameworkResolver = {
         // postExtract reads once every file is in: the qualified name keeps
         // what the route is made of until then (inheritedControllerRoutes).
         qualifiedName: r.inherit
-          ? `${filePath}::aspnet-base:${r.inherit.base}:${r.inherit.controller}:${r.inherit.action}:${r.method}:${JSON.stringify(r.inherit.template)}`
+          ? `${filePath}::aspnet-base:${JSON.stringify({ ...r.inherit, method: r.method })}`
           : `${filePath}::route:${r.path}`,
         filePath,
         startLine: r.line,
@@ -321,57 +321,60 @@ export const aspnetResolver: FrameworkResolver = {
   },
 };
 
-/** A route of a controller that declares no `[Route]` of its own: base, controller, action, verb, and the action's template as JSON. */
-const INHERITED_ROUTE = /::aspnet-base:([A-Za-z_]\w*):([A-Za-z_]\w*):([A-Za-z_]\w*):([A-Z]+):(.*)$/;
+/** The mark of a route whose controller declares no `[Route]` of its own: what it is made of, as JSON. */
+const INHERITED_ROUTE = '::aspnet-base:';
 
 /**
  * A controller with no `[Route]` of its own takes the templates of the
  * nearest base class that declares any — jellyfin's controllers derive from
  * `BaseJellyfinApiController`, whose `[Route("[controller]")]` names
- * `/Audio/{itemId}/stream` — wherever that base is declared. Only the first
- * such template names the route. Idempotent: the qualified name keeps what
- * the route is made of.
+ * `/Audio/{itemId}/stream` — wherever that base is declared, and its area the
+ * same way. Only the first such template names the route; with none, the
+ * route is the action's alone. Idempotent: the qualified name keeps what the
+ * route is made of.
  */
 function inheritedControllerRoutes(context: ResolutionContext): Node[] {
   const updates: Node[] = [];
-  const templates = new Map<string, string | null>();
+  const bases = new Map<string, InheritedBase>();
   for (const route of context.getNodesByKind('route')) {
     if (route.language !== 'csharp') continue;
-    const q = INHERITED_ROUTE.exec(route.qualifiedName);
-    if (!q) continue;
-    const [, base, controller, action, method, json] = q;
-    let actionTemplate: string | null;
+    const at = route.qualifiedName.indexOf(INHERITED_ROUTE);
+    if (at < 0) continue;
+    let made: AspnetInherit & { method: string };
     try {
-      actionTemplate = JSON.parse(json!) as string | null;
+      made = JSON.parse(route.qualifiedName.slice(at + INHERITED_ROUTE.length)) as typeof made;
     } catch {
       continue;
     }
-    const template = inheritedTemplate(base!, context, templates, 0);
-    if (template === null) continue;
-    const name = `${method} ${aspnetRoutePath(template, actionTemplate, controller!, action!, null)}`;
+    const base = inheritedBase(made.base, context, bases, 0);
+    const name = `${made.method} ${aspnetRoutePath(base.template, made.template, made.controller, made.action, made.area ?? base.area)}`;
     if (name !== route.name) updates.push({ ...route, name });
   }
   return updates;
 }
 
-/** The first `[Route]` template the C# class `name` passes to its subclasses: its own, or a base's (a few levels up). */
-function inheritedTemplate(name: string, context: ResolutionContext, memo: Map<string, string | null>, depth: number): string | null {
+interface InheritedBase {
+  template: string | null;
+  area: string | null;
+}
+
+/** The first `[Route]` template and the `[Area]` the C# class `name` passes to its subclasses: its own, or a base's (a few levels up). */
+function inheritedBase(name: string, context: ResolutionContext, memo: Map<string, InheritedBase>, depth: number): InheritedBase {
   const hit = memo.get(name);
-  if (hit !== undefined) return hit;
+  if (hit) return hit;
   // A cycle, or a lookup already under way, finds nothing.
-  memo.set(name, null);
-  let found: string | null = null;
+  const found: InheritedBase = { template: null, area: null };
+  memo.set(name, found);
   for (const decl of context.getNodesByName(name)) {
     if (decl.language !== 'csharp' || decl.kind !== 'class') continue;
     const content = context.readFile(decl.filePath);
-    if (!content) continue;
-    const declared = aspnetDeclaredTemplates(stripCommentsForRegex(content, 'csharp'), name);
+    const declared = content ? aspnetDeclaredTemplates(stripCommentsForRegex(content, 'csharp'), name) : null;
     if (!declared) continue;
-    if (declared.templates.length > 0) found = declared.templates[0]!;
-    else if (declared.next && depth < 4) found = inheritedTemplate(declared.next, context, memo, depth + 1);
-    if (found !== null) break;
+    const above = declared.next && depth < 4 ? inheritedBase(declared.next, context, memo, depth + 1) : null;
+    found.template ??= declared.templates[0] ?? above?.template ?? null;
+    found.area ??= declared.area ?? above?.area ?? null;
+    if (found.template !== null) break;
   }
-  memo.set(name, found);
   return found;
 }
 
