@@ -94,7 +94,10 @@ impl KernelResolver {
     }
 
     pub(super) fn call_arguments(&mut self, r: &ResolveRefIn, name: &str) -> Option<Vec<String>> {
-        if let Some(source) = self.read_file(&r.file_path) {
+        // The C++ of a `.mm` file holds blocks and message sends, which the C++
+        // grammar has no rule for: `Run(^{ [x go]; })` is read from its text.
+        let objcpp = r.language == "cpp" && r.file_path.to_ascii_lowercase().ends_with(".mm");
+        if let Some(source) = self.read_file(&r.file_path).filter(|_| !objcpp) {
             if let Some(tree) = self.parsed_tree(&source, r) {
                 if let Some(line) = source.get((r.line - 1).max(0) as usize) {
                     let point = tree_sitter::Point::new(
