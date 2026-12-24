@@ -211,7 +211,8 @@ impl<'t> Walker<'t> {
         let mut exported_as: Option<String> = None;
         let mut form = EXPORT_NONE;
         if at_module_scope {
-            if exported_flag && self.is_exported(node) {
+            let default_object = node.kind() == "export_statement";
+            if exported_flag && (default_object || self.is_exported(node)) {
                 // `export default function NAME` / `class NAME` exports the name
                 // as `default`: the declaration itself is the statement's value.
                 // A member nested in a default-exported object literal is not.
@@ -219,6 +220,7 @@ impl<'t> Walker<'t> {
                     .export_statement_of(node)
                     .map(|e| self.has_keyword_child(e, "default") && e.child_by_field_name("declaration") == Some(node))
                     .unwrap_or(false);
+                let is_default = is_default || default_object;
                 exported_as = Some(if is_default { "default".to_string() } else { name.to_string() });
                 form = if is_default { EXPORT_ESM_DEFAULT } else { EXPORT_ESM };
             } else if self.in_declare_global(node) {

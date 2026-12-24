@@ -428,6 +428,8 @@ pub(super) struct SourceFile {
     /// UTF-16 units before each line, its line breaks counted.
     line_units: OnceCell<Vec<i64>>,
     js_braces: OnceCell<object_literal::BraceScopes>,
+    /// The names a JS file hangs on the global object, `window.btoa = …`.
+    js_global_assignments: OnceCell<HashSet<String>>,
     /// `lines_containing` memo, by needle.
     needle_lines: RefCell<HashMap<String, Rc<[u32]>>>,
 }
@@ -455,6 +457,7 @@ impl SourceFile {
             literals: RefCell::new(HashMap::new()),
             line_units: OnceCell::new(),
             js_braces: OnceCell::new(),
+            js_global_assignments: OnceCell::new(),
             needle_lines: RefCell::new(HashMap::new()),
         }
     }
@@ -661,6 +664,7 @@ mod names;
 mod name_scope;
 mod language_type_scope;
 mod resolver_upstream;
+mod js_modules;
 mod js_scope_upstream;
 mod js_objects_upstream;
 mod js_object_facts_upstream;

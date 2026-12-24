@@ -43,6 +43,13 @@ describe('the symbols a query names', () => {
     // An owner makes a plain word a name, when the word is a member of it.
     expect(named('Store.open')).toEqual(['open: src/s.ts:2']);
     expect(named('Other.open, open')).toEqual([]);
+    // Each owner adds its own; a module's name is in the path.
+    const found = [node('open', 'a.ts', 1, { qualifiedName: 'Store::open', kind: 'method' }), node('open', 'b.ts', 2, { qualifiedName: 'Door::open', kind: 'method' }), node('open', 'open/c.ts', 3, { qualifiedName: 'Gate::open', kind: 'method' }),
+      node('open', 'lib/helpers.py', 4, { language: 'python' })];
+    const places = (query: string) => namedSymbols(query, (name) => found.filter((n) => n.name === name)).flatMap((s) => s.definitions.map((d) => d.startLine));
+    expect(places('Store.open Door.open')).toEqual([1, 2]);
+    expect(places('helpers.open')).toEqual([4]);
+    expect(places('helpers.open Door::open')).toEqual([4, 2]);
   });
 });
 
@@ -96,10 +103,10 @@ describe('an answer sized to the names', () => {
   const symbols = (query: string) => namedSymbols(query, (name) => INDEX.filter((n) => n.name === name));
   const only = (query: string) => asksOnlyForNamed(query, symbols(query));
 
-  it('is for a query of two or more names and nothing else', () => {
-    for (const query of ['getNodeById openStore', 'who calls getNodeById and openStore?', 'src/db.ts getNodeById FileStore.openStore']) expect(only(query), query).toBe(true);
-    // One name; a topic beside the names; a plain word that is a symbol; a name the index does not have.
-    for (const query of ['getNodeById', 'getNodeById openStore retries', 'getNodeById openStore timeout', 'getNodeById openStore missingName', 'getNodeById openStore 重试逻辑', 'getNodeById openStore кэш']) expect(only(query), query).toBe(false);
+  it('is for a query of names and nothing else', () => {
+    for (const query of ['getNodeById', 'getNodeById openStore', 'who calls getNodeById and openStore?', 'src/db.ts getNodeById FileStore.openStore']) expect(only(query), query).toBe(true);
+    // A topic beside the names; a plain word that is a symbol; a name the index does not have.
+    for (const query of ['getNodeById openStore retries', 'getNodeById openStore timeout', 'getNodeById openStore missingName', 'getNodeById openStore 重试逻辑', 'getNodeById openStore кэш']) expect(only(query), query).toBe(false);
   });
 
   const TEXT = `**Exploration: q**
@@ -171,6 +178,9 @@ describe('codegraph_explore', () => {
     fs.writeFileSync(path.join(dir, 'audit.ts'), `${busy.join('\n')}\nexport function flushAuditTrail(): void { ${Array.from({ length: 60 }, (_, i) => `auditTrailStep${i}('', {});`).join(' ')} }\n`);
     fs.writeFileSync(path.join(dir, 'wait.ts'), 'export function timeout(): void {}\n');
     fs.writeFileSync(path.join(dir, 'moved.ts'), 'export function movedFirst(): number {\n  return 1;\n}\nexport function movedSecond(): number {\n  return 2;\n}\n');
+    fs.mkdirSync(path.join(dir, 'binding'));
+    for (const [file, text] of [['store.ts', 'export class Store { open() { return 1; } }\n'], ['door.ts', '\nexport class Door { open() { return 2; } }\n'],
+      ['helpers.py', 'def slugify(s):\n    return s\n'], ['binding/all.go', 'package binding\n\nfunc Default() int { return 1 }\n']] as const) fs.writeFileSync(path.join(dir, file), text);
     cg = await CodeGraph.init(dir, { index: true });
   });
   afterAll(() => { cg.close(); fs.rmSync(dir, { recursive: true, force: true }); });
@@ -197,6 +207,26 @@ describe('codegraph_explore', () => {
     expect(map).toMatch(/> Only what you named is shown\. The search also found \d+ other symbols/);
     expect(await explore('wait.ts auditTrailStep3 auditTrailStep7', 'map')).toContain('**`wait.ts`**\n- `timeout` (function) :1');
     expect(map.length).toBeLessThan((await explore('auditTrailStep3 auditTrailStep7 entries', 'map')).length);
+  });
+
+  it('places each owner the query names, a module among them', async () => {
+    const map = await explore('Store.open Door.open movedFirst', 'map');
+    expect(map).toMatch(/\*\*`store\.ts`[^]*- `open` \(method\) :1\b/);
+    expect(map).toMatch(/\*\*`door\.ts`[^]*- `open` \(method\) :2\b/);
+    expect(await explore('helpers.slugify movedFirst', 'map')).toMatch(/\*\*`helpers\.py`[^]*- `slugify` \(function\) :1\b/);
+    expect(await explore('binding.Default movedFirst', 'map')).toMatch(/\*\*`binding\/all\.go`[^]*- `Default` \(function\) :3\b/);
+  });
+
+  it('keeps a line the query gives, with the symbol there', async () => {
+    const map = await explore('audit.ts:31 movedFirst movedSecond', 'map');
+    expect(map).toMatch(/- `auditTrailStep30` \(function\) :31\b/);
+    expect(map).toContain('- line :31');
+    // Sized to the names: a full map shows no body.
+    expect(map).toContain('1\texport function movedFirst(): number {');
+  });
+
+  it('keeps the full map when the topic is in another script', async () => {
+    expect(await explore('auditTrailStep3 auditTrailStep7 重试缓存', 'map')).not.toContain('Only what you named');
   });
 
   it('keeps the full map when a file it shows changed since it was indexed', async () => {

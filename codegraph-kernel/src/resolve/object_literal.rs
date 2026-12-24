@@ -232,7 +232,7 @@ impl KernelResolver {
         // Start at this declarator, never a sibling on the same line. A `=>`
         // in its type annotation (`api: Record<string, () => unknown> = {`)
         // is not the initializer's `=`.
-        let open = re!(r"^(?:[^=]|=>)*=\s*(?:(?:Object\.(?:freeze|seal)\s*)?\(\s*)*\{").find(&code)?;
+        let open = re!(r"^(?:export\s+default\s*|(?:[^=]|=>)*=\s*)(?:(?:Object\.(?:freeze|seal)\s*)?\(\s*)*\{").find(&code)?;
         let code16: Vec<u16> = code.encode_utf16().collect();
         let extent16: Vec<u16> = extent.encode_utf16().collect();
 

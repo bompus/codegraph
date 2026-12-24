@@ -1633,7 +1633,7 @@ export class CodeGraph {
               const tMembers = Date.now();
               const throughMembers = editedModules.length === 0 || process.env.CODEGRAPH_NO_REBIND === '1' ? 0
                 : this.resolver.holdKernel(() => reopenReferencesThroughObjectMembers(
-                  this.queries, editedModules, (ref) => this.resolver.resolveNow(ref)));
+                  this.queries, importReader, editedModules, (ref) => this.resolver.resolveNow(ref)));
               if (process.env.CODEGRAPH_SYNTH_TIMINGS) console.error(`[phase-timing] sync-object-members: ${Date.now() - tMembers}ms (${throughMembers} refs re-opened)`);
             } finally {
               this.resolver.closeKernel();
@@ -2851,6 +2851,11 @@ export class CodeGraph {
    */
   getUnresolvedReferenceNamesFrom(nodeIds: Iterable<string>, kinds: readonly Edge['kind'][]): Map<string, string[]> {
     return this.queries.getUnresolvedReferenceNamesFrom(nodeIds, kinds);
+  }
+
+  /** See {@link QueryBuilder.getUnresolvedSites}. */
+  getUnresolvedSites(name: string): Array<{ id: string; line: number }> {
+    return this.queries.getUnresolvedSites(name);
   }
 
   /**

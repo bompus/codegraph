@@ -363,7 +363,10 @@ impl<'t> Walker<'t> {
         objects
     }
 
-    pub(super) fn extract_store_collection_methods(&mut self, config: Node<'t>) {
+    /// extractStoreCollectionMethods: whether the object has an
+    /// actions/mutations/getters collection, whose methods are extracted.
+    pub(super) fn extract_store_collection_methods(&mut self, config: Node<'t>) -> bool {
+        let mut found = false;
         for member in crate::walker::named_kids(config) {
             if member.kind() != "pair" {
                 continue;
@@ -375,9 +378,43 @@ impl<'t> Walker<'t> {
             if let Some(value) = member.child_by_field_name("value") {
                 if matches!(value.kind(), "object" | "object_expression") {
                     self.extract_object_literal_functions(value);
+                    found = true;
                 }
             }
         }
+        found
+    }
+
+    /// `export default { … }`, read one of two ways; true when the statement's
+    /// subtree is handled here. A Vuex module in a store file has its
+    /// collections' methods extracted, and a store file's default object with
+    /// neither a collection nor a function member is skipped. Any other object
+    /// with function members owns them under a constant named for the export,
+    /// `default` (members `default::fetchUser`), its other members walked under it.
+    pub(super) fn extract_default_export_object(&mut self, statement: Node<'t>) -> bool {
+        let Some(value) = statement.child_by_field_name("value") else { return false };
+        if !matches!(value.kind(), "object" | "object_expression") {
+            return false;
+        }
+        if self.looks_like_vue_store_file() && self.extract_store_collection_methods(value) {
+            return true;
+        }
+        // A single-file component's default object is the component, which its
+        // own extractor names.
+        let component = [".vue", ".svelte", ".astro"].iter().any(|e| self.file_path.to_ascii_lowercase().ends_with(e));
+        let owned = if component { None } else { self.owned_object_value(Some(value)) };
+        let Some(obj) = owned else { return self.looks_like_vue_store_file() };
+        let extra = Extra {
+            docstring: crate::docstring::preceding_docstring(statement, self.src),
+            signature: Some(util::init_signature(self.text(obj))),
+            is_exported: Some(true),
+            ..Extra::default()
+        };
+        let Some(row) = self.create_node("constant", "default", statement, extra) else {
+            return self.looks_like_vue_store_file();
+        };
+        self.extract_owned_object_members(obj, row, "constant", "default", true, false);
+        true
     }
 
     pub(super) fn find_pinia_setup_fn(&self, call: Node<'t>) -> Option<Node<'t>> {
