@@ -5137,11 +5137,7 @@ export class ToolHandler {
    * The rationale behind a symbol ("why is it like this") lives there, and
    * `codegraph_sessions` with the name reads it.
    */
-  private buildDiscussedSection(projectRoot: string, subgraph: Subgraph): string {
-    const names = subgraph.roots
-      .map((id) => subgraph.nodes.get(id)?.name)
-      .filter((n): n is string => !!n)
-      .slice(0, 5);
+  private buildDiscussedSection(projectRoot: string, names: readonly string[]): string {
     // Never let history break a code answer: any failure drops the section.
     try {
       const mentions = sessionsMentioning(projectRoot, names);
@@ -5473,9 +5469,10 @@ export class ToolHandler {
     if (!symbol) return null;
     const isTest = this.testCodeReading(cg);
     const heading = `**Exploration: ${query.replace(/\s+/g, ' ').trim().slice(0, 160)}**\n\n`;
+    const discussed = this.buildDiscussedSection(cg.getProjectRoot(), [symbol.name]).trimEnd();
     const answer = oneNameAnswer({
       cg,
-      maxChars: EXPLORE_MAP_MAX_CHARS - heading.length,
+      maxChars: EXPLORE_MAP_MAX_CHARS - heading.length - discussed.length,
       readLines: (file) => {
         const absolute = validatePathWithinRoot(cg.getProjectRoot(), file);
         if (!absolute || this.isFileStaleOnDisk(cg, file)) return null;
@@ -5487,7 +5484,7 @@ export class ToolHandler {
       indirectTests: (users) => this.indirectTestNote(cg, users.map((node) => ({ node, edge: null! })), (p) => p, isTest),
     }, symbol);
     if (!answer) return null;
-    const text = `${heading}${answer.text}\n\n> ${nodeServed ? MAP_FOLLOW_UP_NODE : MAP_FOLLOW_UP_SOURCE}\n`;
+    const text = `${heading}${answer.text}${discussed && `\n\n${discussed}`}\n\n> ${nodeServed ? MAP_FOLLOW_UP_NODE : MAP_FOLLOW_UP_SOURCE}\n`;
     const result = this.answerResult(cg, text, answer.files);
     result[EXPLORE_EMISSION_KEY] = { projectRoot: cg.getProjectRoot(), query, files: [], sourceBytes: 0, responseBytes: text.length };
     return result;
@@ -7121,7 +7118,7 @@ export class ToolHandler {
       ? this.buildChangesSection(cg, changes, changedNodes)
       : this.buildBlastRadiusSection(cg, subgraph, exactNodeIds);
     if (blastRadius) graphLines.push(blastRadius);
-    const discussed = this.buildDiscussedSection(projectRoot, subgraph);
+    const discussed = this.buildDiscussedSection(projectRoot, subgraph.roots.flatMap((id) => subgraph.nodes.get(id)?.name || []).slice(0, 5));
     if (discussed) graphLines.push(discussed);
 
     // Relationship map — show how symbols connect
