@@ -250,6 +250,78 @@ end.`;
     expect(callerOf(source, 'Spin')).toBe('TLock::Lock');
   });
 
+  it('names a generic class declared after a type the grammar cannot read', () => {
+    const source = `unit Demo;
+interface
+type
+  TPercent = 0 .. 100;
+  TItems<K, V: class> = class(TObject)
+    procedure Add(Item: V);
+  end;
+implementation
+procedure TItems<K, V>.Add(Item: V);
+begin
+  Store(Item);
+end;
+end.`;
+    const result = extract(source);
+    expect(result.nodes.filter((n) => n.kind === 'class').map((n) => [n.name, n.startLine])).toEqual([['TItems<K, V: class>', 5]]);
+    expect(body(source, result.nodes.find((n) => n.name === 'Add')!)).toContain('Store(Item);');
+  });
+
+  it('matches a type written another way under {$IFDEF} too, declared twice or implemented twice', () => {
+    const declaredTwice = `unit Demo;
+interface
+{$IFDEF NEWER}
+function Get(N: Longint): Integer; overload; inline;
+{$ELSE}
+function Get(N: Longint): Integer; overload;
+{$ENDIF}
+implementation
+function Get(N: Integer): Integer;
+begin
+  Result := ByIndex(N);
+end;
+end.`;
+    expect(routines(declaredTwice).map((n) => [n.startLine, n.endLine])).toEqual([[9, 12], [6, 6]]);
+    expect(callerOf(declaredTwice, 'ByIndex')).toBe('Get');
+    const implementedTwice = `unit Demo;
+interface
+function Get(N: Longint): Integer; overload;
+function Get(const S: string): Integer; overload;
+implementation
+{$IFDEF CPUX64}
+function Get(N: Integer): Integer;
+begin
+  Result := Fast(N);
+end;
+{$ELSE}
+function Get(N: Integer): Integer;
+begin
+  Result := Slow(N);
+end;
+{$ENDIF}
+end.`;
+    expect(routines(implementedTwice).map((n) => [n.signature, n.startLine, n.endLine])).toEqual([
+      ['(N: Longint): Integer', 7, 15], ['(const S: string): Integer', 4, 4],
+    ]);
+  });
+
+  it('does not give an implemented overload the body of a private one with half its types', () => {
+    const source = `unit Demo;
+interface
+procedure Put(Id: Integer; Value: Double); overload;
+implementation
+procedure Put(Id: Integer; Value: Double);
+begin
+end;
+procedure Put(Id: Integer; const Text: string); overload;
+begin
+end;
+end.`;
+    expect(routines(source).map((n) => [n.startLine, n.endLine])).toEqual([[5, 7], [8, 10]]);
+  });
+
   it('starts a routine a parse error ran into at its own header', () => {
     // The parse of the `Assign` operator's implementation, with its
     // `const [ref]` parameter, breaks and runs into the header of `Keys`

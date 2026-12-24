@@ -9414,6 +9414,11 @@ export class TreeSitterExtractor {
         .reduce((count, arg) => count + arg.namedChildren.filter((c) => c.type === 'identifier').length, 0);
       return `${this.pascalRoutineName(getChildByField(node, 'entity'))}<${arity}>`;
     }
+    // `TList<T>` where the parse took a declared name for a used one (pascalSwallowedTypeName).
+    if (node.type === 'typerefTpl') {
+      const args = node.namedChildren.find((c) => c.type === 'typerefArgs')?.namedChildren ?? [];
+      return `${this.pascalRoutineName(node.namedChild(0))}<${args.filter((c) => c.type === 'identifier').length}>`;
+    }
     if (node.type === 'genericDot') {
       return `${this.pascalRoutineName(getChildByField(node, 'lhs'))}.${this.pascalRoutineName(getChildByField(node, 'rhs'))}`;
     }
@@ -9438,7 +9443,7 @@ export class TreeSitterExtractor {
     let name: SyntaxNode | null = null;
     const walk = (n: SyntaxNode): void => {
       if (n.startIndex >= eq.startIndex) return;
-      if (n.type === 'identifier') name = n;
+      if (n.type === 'identifier' || n.type === 'typerefTpl') name = n;
       else for (const c of n.namedChildren) walk(c);
     };
     walk(error);
@@ -9545,7 +9550,8 @@ export class TreeSitterExtractor {
    *    overloaded.
    *  - else the one not yet implemented that its parameters fit best, with at
    *    least half their types alike: gnugettext implements an overload
-   *    declared with `Number: Longint` as `Number: Integer`.
+   *    declared with `Number: Longint` as `Number: Integer`. A second body
+   *    needs all of them alike.
    */
   private pascalDeclarationOf(candidates: PascalRoutineCandidate[], header: SyntaxNode): PascalRoutineCandidate | undefined {
     if (candidates.length === 0) return undefined;
@@ -9572,21 +9578,22 @@ export class TreeSitterExtractor {
     let best: PascalRoutineCandidate | undefined;
     let bestScore = -1;
     let tied = false;
-    for (const c of open) {
-      if (c.params.length !== params.length) continue;
+    // One not yet implemented first; a second {$IFDEF} body only where every type is alike.
+    for (const c of [...open, ...candidates.filter((c) => c.implemented)]) {
+      if (c.params.length !== params.length || (c.implemented && best)) continue;
       let types = 0;
       let modifiers = 0;
       for (let i = 0; i < params.length; i++) {
         if (typeOf(params[i]!) === typeOf(c.params[i]!)) types++;
         if (modifierOf(params[i]!) === modifierOf(c.params[i]!)) modifiers++;
       }
-      if (types * 2 < params.length) continue;
+      if (c.implemented ? types < params.length : types * 2 < params.length) continue;
       const score = types * 4 + modifiers * 2 + (c.result === result ? 1 : 0);
       if (score > bestScore) {
         best = c;
         bestScore = score;
         tied = false;
-      } else if (score === bestScore) {
+      } else if (score === bestScore && (c.signature !== best!.signature || c.result !== best!.result)) {
         tied = true;
       }
     }
