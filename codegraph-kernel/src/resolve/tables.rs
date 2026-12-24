@@ -758,6 +758,12 @@ pub(super) fn no_nested_functions(lang: &str) -> bool {
     lang == "c" || lang == "cpp"
 }
 
+/// The same language, `.tsx` counted as TypeScript and `.jsx` as JavaScript.
+pub(super) fn same_script_language(a: &str, b: &str) -> bool {
+    let plain = |lang| match lang { "tsx" => "typescript", "jsx" => "javascript", other => other };
+    plain(a) == plain(b)
+}
+
 /// JS_FAMILY (name-matcher.ts): the bare-call method guard applies to these.
 /// Vue, Svelte and Astro components' scripts and template expressions
 /// included: a bare `t('key')` in a `.vue` file resolves as in a `.ts` one.

@@ -187,14 +187,16 @@ describe('a parameter typed by the function type its function is declared with (
   }, 90_000);
 });
 
+// Upstream writes these receivers `: any`. The fork gives a receiver written `any` no
+// guess at all, so here they have no type.
 describe('a method guessed by its name, across .ts and .tsx (#3443)', () => {
   it('is not the one .tsx class with the method when a .ts class has it too', async () => {
     const { graph } = await index({
       'src/scene.ts': SCENE,
       'src/app.tsx': APP,
       'src/use.tsx':
-        'export function named(scene: any) {\n  scene.mutateElement(1);\n}\n' +
-        'export function unnamed(x: any) {\n  x.mutateElement(1);\n}\n',
+        'export function named(scene) {\n  scene.mutateElement(1);\n}\n' +
+        'export function unnamed(x) {\n  x.mutateElement(1);\n}\n',
     });
     // The receiver's name picks between the two; with no such evidence there is no guess.
     expect(methods(graph, 'named')).toEqual(['Scene::mutateElement (src/scene.ts:2) 0.65']);
@@ -207,7 +209,7 @@ describe('a method guessed by its name, across .ts and .tsx (#3443)', () => {
     const { graph } = await index({
       'src/manager.ts': 'export class LocationManager {\n  setAlways(on: boolean): void {}\n}\n',
       'native/module.py': 'class LocationModule:\n    def setAlways(self, on):\n        pass\n',
-      'src/use.tsx': 'export function run(locationManager: any) {\n  locationManager.setAlways(true);\n}\n',
+      'src/use.tsx': 'export function run(locationManager) {\n  locationManager.setAlways(true);\n}\n',
     });
     expect(methods(graph, 'run')).toEqual(['LocationManager::setAlways (src/manager.ts:2) 0.65']);
   });
@@ -215,7 +217,7 @@ describe('a method guessed by its name, across .ts and .tsx (#3443)', () => {
   it('still takes the one method of the name there is', async () => {
     const { graph } = await index({
       'src/app.tsx': APP,
-      'src/use.tsx': 'export function unnamed(x: any) {\n  x.mutateElement(1);\n}\n',
+      'src/use.tsx': 'export function unnamed(x) {\n  x.mutateElement(1);\n}\n',
     });
     expect(methods(graph, 'unnamed')).toEqual(['App::mutateElement (src/app.tsx:2) 0.7']);
   });
