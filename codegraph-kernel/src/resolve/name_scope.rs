@@ -576,12 +576,7 @@ impl KernelResolver {
                 if n.file_path != r.file_path && self.is_python_name_imported_from_outside(r)? {
                     return Ok(false);
                 }
-                // A name the code around the call binds is that value, never a
-                // namesake elsewhere, in the file or nested in another function
-                // (#3037, #3230, #3231). A fixture is what a test's parameter of
-                // its name receives.
-                Ok(self.python_fixture_reachable(n, &r.file_path)
-                    || !(self.python_expression_binds(&r.reference_name, r) || self.python_bound_in_function(&r.reference_name, r, n)?))
+                Ok(!self.python_name_rebound(n, r)?)
             }
             PythonCallShape::Chained(owner) => {
                 if n.kind == "method" {
@@ -593,6 +588,23 @@ impl KernelResolver {
                 Ok(stem == owner || (stem == "__init__" && parts.len() >= 2 && parts[parts.len() - 2] == owner))
             }
         }
+    }
+
+    /// Whether the code around a reference to a name binds that name itself: it
+    /// is that value, never a namesake elsewhere, in the file or nested in
+    /// another function (#3037, #3230, #3231, #3430). A fixture is what a
+    /// test's parameter of its name receives.
+    pub(super) fn python_name_rebound(&mut self, n: &KNode, r: &ResolveRefIn) -> Res<bool> {
+        Ok(!self.python_fixture_reachable(n, &r.file_path)
+            && (self.python_expression_binds(&r.reference_name, r) || self.python_bound_in_function(&r.reference_name, r, n)?))
+    }
+
+    /// Whether a Python name read as a value is what the code around it binds,
+    /// not the function `n`. A class stays: a local named like one is that
+    /// class as a rule (`BaseModel = import_cached_base_model()`). So does a
+    /// fixture, which a test's parameter of its name receives.
+    pub(super) fn python_value_rebound(&mut self, n: &KNode, r: &ResolveRefIn) -> Res<bool> {
+        Ok(r.language == "python" && n.kind == "function" && !self.python_fixture_decorated(n) && self.python_name_rebound(n, r)?)
     }
 
     /// Does the file bind the ref's name by `from <module> import name` from a
