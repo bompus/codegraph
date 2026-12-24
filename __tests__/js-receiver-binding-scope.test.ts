@@ -238,12 +238,16 @@ describe('a receiver is read by its binding in scope at the call', () => {
         'export function siblingY() { { const ob = makeX(); } { const ob = makeY(); ob.paint(); } }',
         'export function afterBlock() { const ob = makeX(); { const ob = makeY(); } ob.paint(); }',
         'export function afterLoop() { const ob = makeX(); for (let ob = makeY(); ;) { break; } ob.paint(); }',
+        'export function varTwiceX() { { var ob = makeX(); ob.paint(); } { var ob = makeY(); } }',
+        'export function varTwiceY() { { var ob = makeX(); } { var ob = makeY(); ob.paint(); } }',
+        'export function varAfter() { ob!.paint(); var ob = makeY(); }',
         'export function inLoop() { const ob = makeX(); for (let ob = makeY(); ;) { ob.paint(); } }',
         '',
       ].join('\n'),
     });
     expect(methodCalls(graph, 'src/a.ts')).toEqual([
       'afterBlock -> X::paint', 'afterLoop -> X::paint', 'inLoop -> Y::paint', 'siblingX -> X::paint', 'siblingY -> Y::paint',
+      'varAfter -> Y::paint', 'varTwiceX -> X::paint', 'varTwiceY -> Y::paint',
     ]);
   }, 120_000);
 
