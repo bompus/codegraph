@@ -1304,11 +1304,23 @@ impl KernelResolver {
             }
         }
 
+        // Two functions that each import a module of their own under one name
+        // (`const { x } = await import('./a')`) bind it apart: the innermost
+        // binding in scope is the ref's.
+        let head = r.reference_name.split('.').next().unwrap_or("");
+        let scoped_source = if is_esm_import_language(&r.language) && imports.iter().filter(|i| i.local_name == head).count() > 1 {
+            self.bindings(&r.file_path)?.iter()
+                .filter(|b| b.kind == "import" && b.name == head && b.scope_start <= r.line && r.line <= b.scope_end)
+                .min_by_key(|b| b.scope_end - b.scope_start)
+                .and_then(|b| b.target_spec.clone())
+        } else {
+            None
+        };
         for imp in imports.iter() {
             let is_member = r
                 .reference_name
                 .starts_with(&format!("{}.", imp.local_name));
-            if imp.local_name != r.reference_name && !is_member {
+            if imp.local_name != r.reference_name && !is_member || scoped_source.as_ref().is_some_and(|s| *s != imp.source) {
                 continue;
             }
             let mut resolved_path =
@@ -1687,8 +1699,8 @@ impl KernelResolver {
     }
 
     /// A member call on a module's anonymous default instance,
-    /// `export default new ApiClient()`: the method on the class the
-    /// exporting module binds to that name.
+    /// `export default new ApiClient()` or `module.exports = new ApiClient()`:
+    /// the method on the class the exporting module binds to that name.
     fn resolve_default_instance_member(
         &mut self,
         module_path: &str,
@@ -1697,7 +1709,7 @@ impl KernelResolver {
     ) -> Res<Option<KCand>> {
         let Some(lines) = self.read_file(module_path) else { return Ok(None) };
         let text = lines.text();
-        let Some((type_name, at)) = re!(r"(?m)^[ \t]*export[ \t]+default[ \t]+new[ \t]+([A-Za-z_$][A-Za-z0-9_$]*)[ \t]*[(<]")
+        let Some((type_name, at)) = re!(r"(?m)^[ \t]*(?:export[ \t]+default|(?:exports[ \t]*=[ \t]*)?module\.exports[ \t]*=)[ \t]*new[ \t]+([A-Za-z_$][A-Za-z0-9_$]*)[ \t]*(?:[(<;]|$)")
             .captures(text)
             .and_then(|c| c.get(1))
             .map(|m| (m.as_str().to_string(), m.start()))

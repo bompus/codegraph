@@ -42,6 +42,22 @@ impl<'t> Walker<'t> {
         if is_function_type(kind) || kind == "method_definition" {
             let range = self.line_range(node);
             if let Some(params) = node.child_by_field_name("parameters") {
+                // `import('./m').then(({ encode }) => …)`: the names are the
+                // module's exports, as `const { encode } = await import('./m')` has them.
+                if let (Some(spec), Some(first)) = (self.dynamic_import_callback(node), params.named_child(0)) {
+                    let pattern = first.child_by_field_name("pattern").unwrap_or(first);
+                    if pattern.kind() == "object_pattern" {
+                        self.push_import_pattern(pattern, &spec, range);
+                        // What the rows leave out, a default or a nested pattern, is a parameter.
+                        for p in named_kids(pattern).filter(|p| p.kind() != "shorthand_property_identifier_pattern") {
+                            let value = if p.kind() == "pair_pattern" { p.child_by_field_name("value") } else { p.child_by_field_name("left").or(Some(p)) };
+                            if let Some(value) = value.filter(|v| p.kind() != "pair_pattern" || v.kind() != "identifier") {
+                                self.emit_pattern_bindings(value, BINDING_PARAM, range);
+                            }
+                        }
+                        return Some(range);
+                    }
+                }
                 for p in named_kids(params) {
                     self.emit_pattern_bindings(p, BINDING_PARAM, range);
                 }
@@ -108,24 +124,7 @@ impl<'t> Walker<'t> {
                     }
                 }
                 "object_pattern" => {
-                    for i in 0..name_node.named_child_count() {
-                        let Some(p) = name_node.named_child(i) else { continue };
-                        match p.kind() {
-                            "shorthand_property_identifier_pattern" => {
-                                let name = self.text(p).to_string();
-                                self.push_import_row(&name, &spec, &name, p, range);
-                            }
-                            "pair_pattern" => {
-                                let key = p.child_by_field_name("key").map(|k| self.text(k).trim_matches(|c| c == '\'' || c == '"').to_string());
-                                let local = p.child_by_field_name("value").filter(|v| v.kind() == "identifier");
-                                if let (Some(key), Some(local)) = (key, local) {
-                                    let name = self.text(local).to_string();
-                                    self.push_import_row(&name, &spec, &key, local, range);
-                                }
-                            }
-                            _ => {}
-                        }
-                    }
+                    self.push_import_pattern(name_node, &spec, range);
                 }
                 _ => {}
             }
@@ -223,6 +222,40 @@ impl<'t> Walker<'t> {
             }
             _ => {}
         }
+    }
+
+    /// The import rows of a pattern that destructures a module: `{ a, b: c }`.
+    fn push_import_pattern(&mut self, pattern: Node<'t>, spec: &str, range: (u32, u32)) {
+        for p in named_kids(pattern) {
+            match p.kind() {
+                "shorthand_property_identifier_pattern" => {
+                    let name = self.text(p).to_string();
+                    self.push_import_row(&name, spec, &name, p, range);
+                }
+                "pair_pattern" => {
+                    let key = p.child_by_field_name("key").map(|k| self.text(k).trim_matches(|c| c == '\'' || c == '"').to_string());
+                    let local = p.child_by_field_name("value").filter(|v| v.kind() == "identifier");
+                    if let (Some(key), Some(local)) = (key, local) {
+                        let name = self.text(local).to_string();
+                        self.push_import_row(&name, spec, &key, local, range);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// The specifier of the `import('x')` whose `.then(…)` takes `callback` first.
+    fn dynamic_import_callback(&self, callback: Node<'t>) -> Option<String> {
+        let args = callback.parent().filter(|p| p.kind() == "arguments")?;
+        if args.named_child(0)?.id() != callback.id() {
+            return None;
+        }
+        let callee = args.parent()?.child_by_field_name("function").filter(|f| f.kind() == "member_expression")?;
+        if self.text(callee.child_by_field_name("property")?) != "then" {
+            return None;
+        }
+        self.require_spec(callee.child_by_field_name("object")?)
     }
 
     /// The specifier of `require('x')`, `import('x')`, or either under `await`.

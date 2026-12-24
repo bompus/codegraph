@@ -179,6 +179,7 @@ Call resolution the fork adds:
 - Python receivers reassigned on later lines use the latest preceding value in their lexical scope. An unknown replacement leaves the member call unresolved. Calls and method values through a captured receiver stay unlinked when a later replacement makes its invocation-time value uncertain. Same-line replacements also stay unlinked when statement order cannot establish a reliable receiver type. Unaliased imports that add submodules to the same package preserve that package receiver.
 - Python attribute calls follow class assignments, declared types, factories and inherited initializers. An untyped parameter's attributes and a module-global instance's missing members do not borrow unrelated class methods by name. Attribute typing follows one field hop; deeper chains can remain unresolved. A package qualifier absent from the indexed roots, and a subscripted base without an indexed inheritance edge, remain unresolved too. Runtime import-path changes, including pytest `syspath_prepend`, do not establish an indexed source root.
 - A `require` call creates no file dependency when a local binding shadows `require`.
+- A name taken from a dynamic import, as in `import('./m').then(({ encode }) => encode(x))`, links to that module's export; upstream links it to a same-named export anywhere in the project.
 
 **Server endpoints**
 
