@@ -703,7 +703,15 @@ export const WINDOWS_SWAP_FUNCTION = String.raw`function Install-CodeGraphFiles(
   # to <name>.old-<token>. Any failure puts every file back, so the install is
   # never left half-replaced or without its node.exe.
   $ErrorActionPreference = 'Stop'
-  $stageDir = (Resolve-Path -LiteralPath $Stage).ProviderPath.TrimEnd('\')
+  # Get-ChildItem can write out a short (8.3) folder name, RUNNER~1 as
+  # runneradmin, that Resolve-Path keeps. Paths below are cut by the folder's
+  # length, so take the folder as its own entries are listed.
+  function Get-ListedPath([string]$Dir) {
+    $full = (Resolve-Path -LiteralPath $Dir).ProviderPath.TrimEnd('\')
+    $first = @(Get-ChildItem -LiteralPath $full -Force)[0]
+    if ($first) { $first.FullName.Substring(0, $first.FullName.Length - $first.Name.Length - 1) } else { $full }
+  }
+  $stageDir = Get-ListedPath $Stage
   foreach ($need in 'node.exe', 'bin\codegraph.cmd') {
     if (-not (Test-Path -LiteralPath (Join-Path $stageDir $need))) { throw "The CodeGraph download is incomplete (no $need); nothing was changed." }
   }
@@ -728,7 +736,7 @@ export const WINDOWS_SWAP_FUNCTION = String.raw`function Install-CodeGraphFiles(
   $done = $false; $at = $Dest
   try {
     if (-not (Test-Path -LiteralPath $Dest)) { [void][IO.Directory]::CreateDirectory($Dest); [void]$undo.Add(@($Dest)) }
-    $destDir = (Resolve-Path -LiteralPath $Dest).ProviderPath.TrimEnd('\')
+    $destDir = Get-ListedPath $Dest
     foreach ($f in @(Get-ChildItem -LiteralPath $destDir -Recurse -Force -File)) {
       if (-not $files.ContainsKey($f.FullName.Substring($destDir.Length)) -and $f.Name -notmatch $asideName) {
         $at = $f.FullName; Move-Logged $at "$at.old-$token"
@@ -760,6 +768,7 @@ export const WINDOWS_SWAP_FUNCTION = String.raw`function Install-CodeGraphFiles(
   }
   # Delete what this run and earlier ones renamed aside. A file a running
   # process still holds can't be deleted yet; the next install retries it.
+  $destDir = Get-ListedPath $destDir # a new install's folder was empty before
   foreach ($f in @(Get-ChildItem -LiteralPath $destDir -Recurse -Force -File -ErrorAction SilentlyContinue)) {
     if ($f.Name -match $asideName) { try { [IO.File]::Delete($f.FullName) } catch {} }
   }

@@ -1024,11 +1024,12 @@ impl KernelResolver {
             .collect();
         if let Some(cls) = cls {
             let want = format!("{}::{}", cls, method);
-            let hit = candidates.iter().find(|n| {
-                n.qualified_name == want
-                    || n.qualified_name.ends_with(&format!("::{}", want))
-                    || want.ends_with(&format!("::{}", n.qualified_name))
-            });
+            // The class's own member first: `want` also ends with the bare name of
+            // any free function called that.
+            let hit = candidates
+                .iter()
+                .find(|n| n.qualified_name == want || n.qualified_name.ends_with(&format!("::{}", want)))
+                .or_else(|| candidates.iter().find(|n| want.ends_with(&format!("::{}", n.qualified_name))));
             return Ok(hit.and_then(|n| n.return_type.clone()));
         }
         // A bare Go call names a function of the caller's own package.
