@@ -16,6 +16,7 @@ import { Binding,
   GraphStats,
   SearchOptions,
   SearchResult,
+  NODE_KINDS,
 } from '../types';
 import { safeJsonParse } from '../utils';
 import { getStemVariants, isTestFile, kindBonus, nameMatchBonus, scorePathRelevance } from '../search/query-utils';
@@ -49,6 +50,11 @@ function isLowValueFile(filePath: string, generated?: ReadonlySet<string>): bool
 const SQLITE_PARAM_CHUNK_SIZE = 500;
 /** project_metadata key naming the build that wrote the synth_skips rows. */
 const SYNTH_SKIPS_VERSION_KEY = 'synth_skips_version';
+
+/** The outgoing edges past which a walk reads only those to the kinds it keeps (getOutgoingEdgesToKinds). */
+const WIDE_NODE_EDGES = 256;
+/** Sorts after every id: the last character there is, twice. */
+const LAST_ID = '\u{10FFFF}\u{10FFFF}';
 
 /**
  * How an import names a folder only through where it is written: `.`, or a
@@ -517,6 +523,7 @@ export class QueryBuilder {
     deleteEdgesBySource?: SqliteStatement;
     deleteEdgesByTarget?: SqliteStatement;
     getEdgesBySource?: SqliteStatement;
+    hasEdgesPastBound?: SqliteStatement;
     getEdgesByTarget?: SqliteStatement;
     getDependentEdgesByTarget?: SqliteStatement;
     getUnresolvedFromNode?: SqliteStatement;
@@ -1418,10 +1425,13 @@ export class QueryBuilder {
    *
    * Cache-aware: ids already in the LRU cache are served from memory and
    * the SQL query only touches the misses.
+   *
+   * With `kinds`, only the nodes of those kinds: the rest are never read.
    */
-  getNodesByIds(ids: readonly string[]): Map<string, Node> {
+  getNodesByIds(ids: readonly string[], kinds?: readonly NodeKind[]): Map<string, Node> {
     const out = new Map<string, Node>();
     if (ids.length === 0) return out;
+    const only = kinds && kinds.length > 0 ? kinds : undefined;
 
     // Serve cache hits first; build the miss list for SQL.
     const misses: string[] = [];
@@ -1431,7 +1441,7 @@ export class QueryBuilder {
         // LRU touch
         this.nodeCache.delete(id);
         this.nodeCache.set(id, cached);
-        out.set(id, cached);
+        if (!only || only.includes(cached.kind)) out.set(id, cached);
       } else {
         misses.push(id);
       }
@@ -1444,8 +1454,8 @@ export class QueryBuilder {
     for (let i = 0; i < misses.length; i += SQLITE_PARAM_CHUNK_SIZE) {
       const chunk = misses.slice(i, i + SQLITE_PARAM_CHUNK_SIZE);
       const placeholders = chunk.map(() => '?').join(',');
-      const rows = this.shapeStmt(`SELECT * FROM nodes WHERE id IN (${placeholders})`)
-        .all(...chunk) as NodeRow[];
+      const rows = this.shapeStmt(`SELECT * FROM nodes WHERE id IN (${placeholders})${only ? ` AND kind IN (${only.map(() => '?').join(',')})` : ''}`)
+        .all(...chunk, ...(only ?? [])) as NodeRow[];
       for (const row of rows) {
         const node = rowToNode(row);
         out.set(node.id, node);
@@ -2805,6 +2815,53 @@ export class QueryBuilder {
       this.stmts.deleteEdgesBySource = this.db.prepare('DELETE FROM edges WHERE source = ?');
     }
     this.stmts.deleteEdgesBySource.run(sourceId);
+  }
+
+  /**
+   * {@link getOutgoingEdges} for a walk that keeps only neighbours of
+   * `nodeKinds`. When the node has more than {@link WIDE_NODE_EDGES} edges,
+   * those to a node of another kind are left unread: an id that begins with a
+   * kind's name is a node of that kind (generateNodeId), and
+   * idx_edges_identity holds the edges of one source by target, so the kinds
+   * not asked for are a few stretches of it.
+   *
+   * Everything else is read, whatever its id begins with. A bridge makes ids
+   * of its own (`expo-module:…`, `fabric-prop:…`), which say nothing of the
+   * kind; the caller learns that when it reads the node. Below the bound,
+   * where nearly every node is, the plain query is quicker.
+   */
+  getOutgoingEdgesToKinds(sourceId: string, kinds: EdgeKind[] | undefined, nodeKinds: readonly NodeKind[]): Edge[] {
+    if (nodeKinds.length === 0) return this.getOutgoingEdges(sourceId, kinds);
+    if (!this.stmts.hasEdgesPastBound) {
+      this.stmts.hasEdgesPastBound = this.db.prepare(`SELECT 1 AS wide FROM edges WHERE source = ? LIMIT 1 OFFSET ${WIDE_NODE_EDGES}`);
+    }
+    if (this.stmts.hasEdgesPastBound.get(sourceId) === undefined) return this.getOutgoingEdges(sourceId, kinds);
+
+    let sql = 'SELECT * FROM edges WHERE source = ?';
+    const params: string[] = [sourceId];
+    if (kinds && kinds.length > 0) {
+      sql += ` AND kind IN (${kinds.map(() => '?').join(',')})`;
+      params.push(...kinds);
+    }
+    // `;` is the character after `:`, so `kind:` to `kind;` is one kind's ids;
+    // what is read is what lies before, between and after the skipped ones.
+    const skipped = NODE_KINDS.filter((kind) => !nodeKinds.includes(kind)).map((kind) => `${kind}:`).sort();
+    if (skipped.length === 0) return this.getOutgoingEdges(sourceId, kinds);
+    // Each stretch has both its ends: with one left open SQLite reads every
+    // edge of the source and tests it, instead of seeking.
+    const read: string[] = [];
+    let from = '';
+    for (const stretch of skipped) {
+      read.push('(target >= ? AND target < ?)');
+      params.push(from, stretch);
+      from = `${stretch.slice(0, -1)};`;
+    }
+    read.push('(target >= ? AND target < ?)');
+    params.push(from, LAST_ID);
+    sql += ` AND (${read.join(' OR ')})`;
+    sql += ' ORDER BY kind, id';
+    const rows = this.shapeStmt(sql).all(...params) as EdgeRow[];
+    return rows.map(rowToEdge);
   }
 
   /**
