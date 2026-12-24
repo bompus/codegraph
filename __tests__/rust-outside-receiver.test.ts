@@ -300,4 +300,54 @@ describe('Rust: a call on an outside crate\'s value (#3483)', () => {
     expect(callsOf(graph, 'patched_cross')).toEqual(['Code::c_ok', 'PResp::code']);
     expect(callsOf(graph, 'shadow_chain')).toEqual(['Response::status', 'Shadowed::shadow_ok']);
   });
+
+  // As rustc looks a method up: an impl whose receiver type the value has comes
+  // first, then one it reaches with one more `&`, then one behind its reference.
+  it('takes the impl Rust does, of one for a type and one for a reference to it', async () => {
+    const both = (type: string, trait: string, self: string) =>
+      `pub trait ${trait} { fn ${trait.toLowerCase()}(${self}) -> u8; }\nimpl ${trait} for ${type} { fn ${trait.toLowerCase()}(${self}) -> u8 { 1 } }\nimpl ${trait} for &${type} { fn ${trait.toLowerCase()}(${self}) -> u8 { 2 } }\n`;
+    const calls = (type: string, name: string, methods: string[]) =>
+      ['', '&'].map((by) => `fn ${name}_${by ? 'ref' : 'own'}(v: ${by}${type}) { ${methods.map((m) => `v.${m}();`).join(' ')} }\n`).join('');
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-rust-probe-'));
+    const files: Record<string, string> = {
+      'Cargo.toml': '[package]\nname = "app"\nversion = "0.1.0"\nedition = "2021"\n\n[dependencies]\next = "1"\n',
+      'src/lib.rs': `use ext::Outside;\npub struct Local;\n${both('Outside', 'Borrowed', '&self')}${both('Outside', 'Moved', 'self')}`
+        + 'pub trait OnlyMoved { fn only_moved(self) -> u8; }\nimpl OnlyMoved for &Outside { fn only_moved(self) -> u8 { 2 } }\n'
+        + 'pub trait OnlyBorrowed { fn only_borrowed(&self) -> u8; }\nimpl OnlyBorrowed for &Outside { fn only_borrowed(&self) -> u8 { 2 } }\n'
+        + both('Local', 'Near', '&self') + both('Local', 'Taken', 'self')
+        + calls('Outside', 'outside', ['borrowed', 'moved', 'only_moved', 'only_borrowed']) + calls('Local', 'local', ['near', 'taken']),
+    };
+    for (const [rel, text] of Object.entries(files)) {
+      fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+      fs.writeFileSync(path.join(root, rel), text);
+    }
+    cg = await CodeGraph.init(root, { index: true });
+    const lines = files['src/lib.rs']!.split('\n');
+    /** `method T` or `method &T`: the impl each call reaches. */
+    const reached = (fn: string) => cg!.getOutgoingEdges(cg!.getNodesByName(fn)[0]!.id)
+      .filter((e) => e.kind === 'calls')
+      .map((e) => cg!.getNode(e.target)!)
+      .map((n) => `${n.name} ${lines[n.startLine - 1]!.includes('for &') ? '&T' : 'T'}`);
+    expect(reached('outside_own')).toEqual(['borrowed T', 'moved T', 'only_moved &T']);
+    expect(reached('outside_ref')).toEqual(['borrowed T', 'moved &T', 'only_moved &T', 'only_borrowed &T']);
+    expect(reached('local_own')).toEqual(['near T', 'taken T']);
+    expect(reached('local_ref')).toEqual(['near T', 'taken &T']);
+  });
+
+  it("reads an associated type that is the impl's own parameter where the call names it", async () => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-rust-assoc-'));
+    const files: Record<string, string> = {
+      'Cargo.toml': '[package]\nname = "app"\nversion = "0.1.0"\nedition = "2021"\n',
+      'src/lib.rs': 'pub mod held;\npub mod models;\nuse crate::held::{Assoc, Wrapper};\nuse crate::models::Resp;\npub fn go(w: Wrapper<Resp>) -> bool { w.assoc().is_success() }\n',
+      'src/models.rs': 'pub struct Resp;\nimpl Resp { pub fn is_success(&self) -> bool { true } }\n',
+      'src/held.rs': 'pub struct Resp;\nimpl Resp { pub fn is_success(&self) -> bool { false } }\npub struct Wrapper<T>(pub T);\npub trait Assoc { type Out; fn assoc(&self) -> Self::Out; }\nimpl<T> Assoc for Wrapper<T> { type Out = T; fn assoc(&self) -> Self::Out { todo!() } }\n',
+    };
+    for (const [rel, text] of Object.entries(files)) {
+      fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+      fs.writeFileSync(path.join(root, rel), text);
+    }
+    cg = await CodeGraph.init(root, { index: true });
+    const go = cg.getNodesByName('go')[0]!;
+    expect(cg.getOutgoingEdges(go.id).filter((e) => e.kind === 'calls').map((e) => cg!.getNode(e.target)!).filter((n) => n.name === 'is_success').map((n) => n.filePath)).toEqual(['src/models.rs']);
+  });
 });
