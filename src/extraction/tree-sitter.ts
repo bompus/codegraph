@@ -8821,8 +8821,8 @@ export class TreeSitterExtractor {
    * A named Dart 3.13 primary constructor, `class Point.origin(final int x)`,
    * is the type's named constructor as `Point.origin(…)` in its body would
    * be: a method named `origin` that returns the type, which a call
-   * `Point.origin(…)` links. An unnamed one, like `Point()`, mints no node
-   *. The native kernel's `named_primary_ctor` mirrors it.
+   * `Point.origin(…)` links. An unnamed one, like `Point()`, mints no
+   * node. The native kernel's `named_primary_ctor` mirrors it.
    */
   private extractDartNamedPrimaryCtor(node: SyntaxNode, typeName: string): void {
     if (this.language !== 'dart') return;
