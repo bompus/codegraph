@@ -298,6 +298,17 @@ export interface ResolveOutcome {
   fnRef?: boolean;
 }
 
+/** Where a C++ type name is written (resolve/cpp_template_lookups.rs). */
+export interface CppPlace {
+  filePath: string;
+  line: number;
+  column: number;
+  /** The class or namespace it is looked up from outwards; '' for the global one. */
+  scope: string;
+  /** The declaration around it, or ''. */
+  fromNodeId: string;
+}
+
 export interface KernelResolverLike {
   readPendingBatch(afterRowId: number, limit: number, prerequisites: boolean): ResolveRefIn[];
   resolveChunk(refs: ResolveRefIn[]): ResolveOutcome[];
@@ -309,6 +320,10 @@ export interface KernelResolverLike {
   resolveViaImportRef(ref: ResolveRefIn): ResolveOutcome;
   /** A known node's object-literal member, behind `context.resolveNodeMember`. */
   resolveNodeMember(nodeId: string, member: string, ref: ResolveRefIn): ResolveOutcome;
+  /** C++ lookups for the template pass, behind `context.cppTemplates`. */
+  cppClassWritten(written: string, place: CppPlace, declared: boolean): { nodeId: string; exact: boolean } | null;
+  cppClassMethod(classId: string, name: string, ref: ResolveRefIn): string | null;
+  cppNamespaceFrames(filePath: string): Array<{ start: number; end: number; path: string[] }>;
   resolvePythonModule(spec: string, from: string): string | null;
   pythonPackageRoots(): string;
   pythonPackageReopenScope(files: string[]): { targetFiles: string[]; sourceDirs: string[]; moduleLeaves: string[] };
