@@ -223,6 +223,39 @@ impl KernelResolver {
         out
     }
 
+    /// Whether the scope of a binding declares its name `global`, which makes
+    /// the function's assignment the module's.
+    fn python_declares_global(&mut self, binding: &KBinding, file: &str) -> bool {
+        let Some(source) = self.read_file(file) else { return false };
+        let file = source.python_file();
+        // (Not one of a function nested in it.)
+        let Some(own) = file.scope.get((binding.line - 1).max(0) as usize).copied().flatten() else { return false };
+        file.stmts.iter().filter(|(i, _)| file.scope[*i] == Some(own)).any(|(_, code)| {
+            code.split(';').filter_map(|part| re!(r"^\s*global\s+(.+)$").captures(part)).any(|m| m[1].split(',').any(|n| n.trim() == binding.name))
+        })
+    }
+
+    /// The import a `name = None` stands in for: the fallback beside a guarded
+    /// import (`except ImportError: name = None`), or the module's placeholder
+    /// for a name some function imports as `global`. A call runs the import.
+    pub(super) fn python_import_behind_none(&mut self, binding: &KBinding, r: &ResolveRefIn) -> Res<Option<KBinding>> {
+        let Some(file) = self.read_file(&r.file_path) else { return Ok(None) };
+        // (`name = None` anywhere on its line: `except ImportError: name = None`, `other = name = None`.)
+        let none = Self::cached_regex(&format!(r"(?:^|[;:=])\s*{}\s*(?::[^=;]*)?=\s*(?:[A-Za-z_]\w*\s*=\s*)*(?:None|\(\s*None\s*\))\s*(?:;|$)", regex::escape(&binding.name)))?;
+        let placeholder = file.python_file().stmt((binding.line - 1).max(0) as usize).is_some_and(|(_, code)| none.is_match(code));
+        if !placeholder {
+            return Ok(None);
+        }
+        let rows = self.bindings(&r.file_path)?;
+        for row in rows.iter().filter(|b| b.name == binding.name && b.kind == "import") {
+            let same_scope = row.scope_start == binding.scope_start && row.scope_end == binding.scope_end;
+            if same_scope || (!self.python_function_scope(binding, &r.file_path) && self.python_declares_global(row, &r.file_path)) {
+                return Ok(Some(row.clone()));
+            }
+        }
+        Ok(None)
+    }
+
     /// Whether a builtin's name can only mean the builtin (#3232): written
     /// bare, in a file that binds nothing of the name at its own level and
     /// star-imports no module that might export it, where neither the class
