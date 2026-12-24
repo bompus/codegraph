@@ -497,6 +497,11 @@ function printIndexResult(clack: typeof import('@clack/prompts'), result: IndexR
   const hasErrors = result.filesErrored > 0;
   const parseWarnings = result.errors.filter((e) => e.code === 'parse_error' && e.severity === 'warning');
 
+  // Files over the size limit are stored without being parsed. That is on
+  // purpose, and it used to be silent: "Indexed 1,678 files" with one of
+  // them, 37,000 lines of hand-written source, holding no symbol at all.
+  const oversize = describeOversizeFiles(cg.getIndexHealth().oversize);
+
   // Surface non-file-level failures (e.g. lock-acquisition failure
   // when another indexer is running) before the file-count branches.
   // Without this the CLI falls through to "No files found to index",
@@ -511,13 +516,9 @@ function printIndexResult(clack: typeof import('@clack/prompts'), result: IndexR
   if (!result.success && !hasErrors && result.filesIndexed === 0) {
     const generic = result.errors.find((e) => e.severity === 'error');
     clack.log.error(generic?.message ?? `Indexing failed ${getGlyphs().dash} no further details available`);
+    if (oversize) clack.log.warn(oversize);
     return;
   }
-
-  // Files over the size limit are stored without being parsed. That is on
-  // purpose, and it used to be silent: "Indexed 1,678 files" with one of
-  // them, 37,000 lines of hand-written source, holding no symbol at all.
-  const oversize = describeOversizeFiles(cg.getIndexHealth().oversize);
 
   if (result.filesIndexed > 0) {
     if (hasErrors) {
