@@ -216,7 +216,7 @@ impl KernelResolver {
         };
         let mut candidates: Vec<Arc<KNode>> = Vec::new();
         for n in raw.iter() {
-            if !TYPE_OWNER_KINDS.contains(&n.kind.as_str()) || n.language != r.language {
+            if !TYPE_OWNER_KINDS.contains(&n.kind.as_str()) || !(n.language == r.language || objcpp_reaches(n, r)) {
                 continue;
             }
             if !self.is_visible_across_files(n, r)? {
@@ -224,6 +224,8 @@ impl KernelResolver {
             }
             candidates.push(n.clone());
         }
+        // A type of the caller's own language comes before the other half of a `.mm` file.
+        if candidates.iter().any(|n| n.language == r.language) { candidates.retain(|n| n.language == r.language); }
         let local: Vec<Arc<KNode>> = candidates
             .iter()
             .filter(|n| n.file_path == r.file_path)
@@ -797,11 +799,12 @@ if site.language == "dart" && site.reference_kind == "calls" {
                 (n.kind == "method"
                     || (n.kind == "field"
                         && (site.language == "c" || site.language == "cpp")))
-                    && same_language_family(&n.language, &site.language)
+                    && member_reaches(n, site)
                     && (n.file_path == owner.file_path
                         || (site.language == "go"
                             && pos_dirname(&n.file_path) == pos_dirname(&owner.file_path))
-                        || site.language == "cpp")
+                        || site.language == "cpp"
+                        || objcpp_reaches(n, site))
             })
             .cloned()
             .collect();
@@ -1345,7 +1348,7 @@ Ok(self.dart_member_of(type_name, method, r, false)?
             .iter()
             .filter(|m| {
                 m.kind == "method"
-                    && same_language_family(&m.language, &r.language)
+                    && member_reaches(m, r)
                     && (m.qualified_name == want
                         || (!exact && m.qualified_name.ends_with(&format!("::{}", want))))
             })
@@ -1556,7 +1559,7 @@ Ok(self.dart_member_of(type_name, method, r, false)?
         let mut members: Vec<Arc<KNode>> = self
             .nodes_by_qualified_name(&format!("{}::{}", ty.qualified_name, method))?
             .iter()
-            .filter(|m| m.kind == "method" && same_language_family(&m.language, &r.language))
+            .filter(|m| m.kind == "method" && member_reaches(m, r))
             .cloned()
             .collect();
         // An extension member is qualified by its receiver type's written
@@ -1574,7 +1577,7 @@ Ok(self.dart_member_of(type_name, method, r, false)?
                 let extension: Vec<Arc<KNode>> = self
                     .nodes_by_qualified_name(&format!("{}::{}", ty.name, method))?
                     .iter()
-                    .filter(|m| m.kind == "method" && same_language_family(&m.language, &r.language))
+                    .filter(|m| m.kind == "method" && member_reaches(m, r))
                     .cloned()
                     .collect();
                 members.extend(extension);

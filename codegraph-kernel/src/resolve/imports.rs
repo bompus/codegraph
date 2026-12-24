@@ -316,7 +316,41 @@ impl KernelResolver {
     ) -> Res<Option<String>> {
         let base_path = pos_resolve(from_dir, import_path);
         let relative_path = pos_relative(&self.root_abs, &base_path);
-        Ok(self.probe_extensions(&relative_path, language))
+        let hit = self.probe_extensions(&relative_path, language);
+        // A folder's `package.json` `main` comes before its index files and
+        // after a file of its name, as Node and the bundlers load a folder.
+        // Nix, Python and the rest load one their own way. (Without an index
+        // file the hit is the folder itself, which is no indexed file.)
+        let index_file = |file: &str| file.strip_prefix(&relative_path)
+            .is_some_and(|rest| rest.trim_start_matches('/').starts_with("index.") && (rest.starts_with('/') || relative_path.is_empty()));
+        if matches!(language, "javascript" | "typescript" | "tsx" | "jsx") && hit.as_deref().is_none_or(|file| index_file(file) || !self.known_file(file)) {
+            if let Some(main) = self.folder_main(&relative_path) {
+                let entry = pos_relative(&self.root_abs, &pos_resolve(&base_path, &main));
+                if !entry.is_empty() && !escapes_root(&entry) {
+                    if let Some(entry) = self.indexed_target(&entry, language) {
+                        return Ok(Some(entry));
+                    }
+                }
+            }
+        }
+        Ok(hit)
+    }
+
+    /// The `main` of the `package.json` in `dir`, a byte-order mark skipped as
+    /// Node skips it. A sync sees an edit to one through the module-config
+    /// snapshot (`getModuleConfigSnapshot`).
+    fn folder_main(&mut self, dir: &str) -> Option<String> {
+        if escapes_root(dir) {
+            return None;
+        }
+        let path = if dir.is_empty() { "package.json".to_string() } else { format!("{dir}/package.json") };
+        let manifest = self.read_file(&path)?;
+        let text = manifest.text().trim_start_matches('\u{feff}');
+        let main: String = self.conn().ok()?
+            .query_row("SELECT json_extract(?1, '$.main') WHERE json_type(?1, '$.main') = 'text'", [text], |row| row.get(0))
+            .ok()?;
+        let main = main.trim();
+        (!main.is_empty()).then(|| main.to_string())
     }
 
     /// The first existing file among `base` + each of the language's
@@ -1406,6 +1440,28 @@ impl KernelResolver {
             if target.is_none() {
                 target = self.find_exported_symbol(&resolved_path, &want, &r.language, &mut visited, 0)?;
             }
+            // A name the module exports as a namespace is that module, as
+            // `import * as` of it is: its member is what the module exports.
+            if target.is_none() && !imp.is_namespace && is_esm_import_language(&r.language) {
+                if let Some(module) = self.namespace_export_module(&resolved_path, &want.exported_name, &r.language)? {
+                    let node = if is_member {
+                        let member = &r.reference_name[imp.local_name.len() + 1..];
+                        let want = ExportWant {
+                            is_default: false,
+                            is_namespace: true,
+                            exported_name: member.split('.').next().unwrap_or("").to_string(),
+                            member_name: Some(member.to_string()),
+                        };
+                        self.find_exported_symbol(&module, &want, &r.language, &mut HashSet::new(), 0)?
+                    } else if r.reference_kind == "imports" {
+                        self.nodes_in_file(&module)?.iter().find(|n| n.kind == "file").cloned()
+                    } else {
+                        None
+                    };
+                    if let Some(node) = node { return Ok(Some(KCand { node, confidence: 0.9, resolved_by: "import" })); }
+                    continue;
+                }
+            }
             let target = if target.is_none() && r.language == "python" { self.python_module_symbol(&resolved_path,want.member_name.as_deref().unwrap_or(&want.exported_name),0,&mut HashSet::new())? } else { target };
             // `named.second()` through a default binding (`require('./m')`, a
             // default import of a CommonJS module): what the module exports as
@@ -1504,7 +1560,10 @@ impl KernelResolver {
                 if r.reference_kind == "calls"
                     && (target.kind == "function" || target.kind == "method")
                 {
-                    return Ok(None);
+                    // `fn.call(…)` and `fn.apply(…)` run it, and `fn.bind(…)` hands it on.
+                    let runs = matches!(&r.reference_name[imp.local_name.len() + 1..], "call" | "apply" | "bind");
+                    let runs = runs && target.kind == "function" && is_js_family(&r.language);
+                    return Ok(runs.then_some(KCand { node: target, confidence: 0.9, resolved_by: "import" }));
                 }
             }
             return Ok(Some(KCand {

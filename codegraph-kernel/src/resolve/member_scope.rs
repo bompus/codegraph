@@ -291,7 +291,7 @@ impl KernelResolver {
 
     /// csharpSupertypesOf: the simple names a C# type's declarations (every
     /// `partial` one) derive from, read from `class X : Base, IFoo` heads.
-    fn csharp_supertypes_of(&mut self, type_name: &str) -> Res<Rc<Vec<String>>> {
+    pub(super) fn csharp_supertypes_of(&mut self, type_name: &str) -> Res<Rc<Vec<String>>> {
         if let Some(hit) = self.csharp_supers_memo.get(type_name) {
             return Ok(hit.clone());
         }
@@ -768,8 +768,8 @@ struct ObjcMembers {
 
 fn objc_file_members(text: &str) -> HashMap<String, ObjcMembers> {
     let mut tables: HashMap<String, ObjcMembers> = HashMap::new();
-    let ivar = re!(r"^\s*(?:(?:__strong|__weak|__unsafe_unretained|__block|const|volatile|IBOutlet|IBInspectable)\s+)*([A-Z]\w*)\s*(?:<[^;{}]*?>\s*|[A-Z][A-Z0-9_]*\s*\([^;{}]*?\)\s*)?\*\s*((?:(?:_Nullable|_Nonnull|const)\s+)*\w+(?:\s*,\s*\*\s*(?:(?:_Nullable|_Nonnull|const)\s+)*\w+)*)\s*;");
-    let property_re = re!(r"^\s*@property\b\s*(?:[A-Z][A-Z0-9_]+\s*)*(?:\([^)]*\)\s*)?(?:(?:nullable|nonnull|null_unspecified|__kindof)\s+)*(?:(?:__strong|__weak|__unsafe_unretained|__block|const|volatile|IBOutlet|IBInspectable)\s+)*([A-Z]\w*)\s*(?:<[^;{}]*?>\s*|[A-Z][A-Z0-9_]*\s*\([^;{}]*?\)\s*)?\*\s*(?:(?:_Nullable|_Nonnull|const)\s+)*(\w+)");
+    let ivar = re!(r"^\s*(?:(?:__strong|__weak|__unsafe_unretained|__block|const|volatile|IBOutlet|IBInspectable)\s+)*(?:[a-z_]\w*::)*([A-Z]\w*)\s*(?:<[^;{}]*?>\s*|[A-Z][A-Z0-9_]*\s*\([^;{}]*?\)\s*)?\*\s*((?:(?:_Nullable|_Nonnull|const)\s+)*\w+(?:\s*,\s*\*\s*(?:(?:_Nullable|_Nonnull|const)\s+)*\w+)*)\s*;");
+    let property_re = re!(r"^\s*@property\b\s*(?:[A-Z][A-Z0-9_]+\s*)*(?:\([^)]*\)\s*)?(?:(?:nullable|nonnull|null_unspecified|__kindof)\s+)*(?:(?:__strong|__weak|__unsafe_unretained|__block|const|volatile|IBOutlet|IBInspectable)\s+)*(?:[a-z_]\w*::)*([A-Z]\w*)\s*(?:<[^;{}]*?>\s*|[A-Z][A-Z0-9_]*\s*\([^;{}]*?\)\s*)?\*\s*(?:(?:_Nullable|_Nonnull|const)\s+)*(\w+)");
     let mut cls = None;
     let mut interface = false;
     let mut category = None;

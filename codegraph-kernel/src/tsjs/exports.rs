@@ -79,9 +79,9 @@ impl<'t> Walker<'t> {
                 self.emit_reexport_binding("default", "default", &spec, expr);
             } else if right.kind() == "identifier" {
                 self.later_exports.entry(self.text(right).to_string()).or_insert(("default".to_string(), EXPORT_CJS));
-            } else if right.kind() == "class" {
-                // `module.exports = class Router {…}`: the class is the
-                // module's value — the local name it declares is the
+            } else if matches!(right.kind(), "class" | "function_expression" | "generator_function") {
+                // `module.exports = class Router {…}` or `= function cast (…) {…}`:
+                // that is the module's value — the local name it declares is the
                 // binding a `require` reaches (#2499).
                 if let Some(name) = right.child_by_field_name("name") {
                     self.later_exports.entry(self.text(name).to_string()).or_insert(("default".to_string(), EXPORT_CJS));
