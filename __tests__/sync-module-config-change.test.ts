@@ -20,6 +20,7 @@ import * as path from 'path';
 import CodeGraph from '../src/index';
 import { DatabaseConnection, getDatabasePath } from '../src/db';
 import { ExtractionOrchestrator } from '../src/extraction';
+import { ReferenceResolver } from '../src/resolution';
 
 type Files = Record<string, string>;
 
@@ -249,6 +250,127 @@ describe('a sync follows a module-config change (#2977)', () => {
     } finally {
       later.close();
     }
+  }, 120_000);
+
+  /** An index of FOLDER with a second importer; `touch` edits app.js and syncs it alone, as the watcher does. */
+  async function scopedOnly(): Promise<{ root: string; graph: CodeGraph; touch: (n: number) => Promise<void> }> {
+    const root = tempRoot();
+    write(root, { ...FOLDER, 'other.js': "const lib = require('./lib')\nfunction stay () { return lib() }\n" });
+    const graph = await index(root);
+    return { root, graph, touch: async (n) => {
+      write(root, { 'app.js': `${FOLDER['app.js']}// ${n}\n` });
+      await graph.sync({ paths: ['app.js'] });
+    } };
+  }
+
+  it("scoped syncs alone follow the next edit to a folder's package.json that one of them met first", async () => {
+    const { root, graph, touch } = await scopedOnly();
+    write(root, MAIN_B);
+    await touch(1);
+    expect(callTargets(graph, 'go')).toEqual(['lib/b.js::b']);
+    write(root, { 'lib/package.json': JSON.stringify({ main: 'index.js' }), 'note.js': 'function note () {}\n' });
+    await graph.sync({ paths: ['note.js'] });
+    expect(callTargets(graph, 'go')).toEqual(['lib/index.js::a']);
+    expect(callTargets(graph, 'stay')).toEqual(['lib/index.js::a']);
+  }, 120_000);
+
+  it('and one that had no main when it was met, or that an import binding no name met', async () => {
+    const { root, graph, touch } = await scopedOnly();
+    write(root, { 'lib/package.json': JSON.stringify({ private: true }) });
+    await touch(1);
+    write(root, { ...MAIN_B, 'note.js': 'function note () {}\n' });
+    await graph.sync({ paths: ['note.js'] });
+    expect(callTargets(graph, 'go')).toEqual(['lib/b.js::b']);
+    expect(callTargets(graph, 'stay')).toEqual(['lib/b.js::b']);
+
+    // An import that binds no name is known by the file it reaches.
+    const bare = tempRoot();
+    const load = "async function go () { await import('./lib') }\n";
+    write(bare, { ...FOLDER, 'app.js': load });
+    const other = await index(bare);
+    const reached = (): string[] => other.getNodesInFile('app.js').flatMap((n) => other.getOutgoingEdges(n.id))
+      .filter((e) => e.kind === 'imports').map((e) => other.getNode(e.target)!.filePath);
+    write(bare, { ...MAIN_B, 'app.js': `${load}// 1\n` });
+    await other.sync({ paths: ['app.js'] });
+    expect(new Set(reached())).toEqual(new Set(['lib/b.js']));
+    write(bare, { 'lib/package.json': JSON.stringify({ main: 'index.js' }), 'note.js': 'function note () {}\n' });
+    await other.sync({ paths: ['note.js'] });
+    expect(new Set(reached())).toEqual(new Set(['lib/index.js']));
+  }, 120_000);
+
+  it('and one met by the importers a changed config re-opened, not by the file the sync was for', async () => {
+    const { root, graph } = await scopedOnly();
+    write(root, { ...MAIN_B, 'tsconfig.json': JSON.stringify({ compilerOptions: { baseUrl: '.', paths: { '@x/*': ['x/*'] } } }), 'note.js': 'function note () {}\n' });
+    await graph.sync({ paths: ['note.js'] });
+    expect(callTargets(graph, 'stay')).toEqual(['lib/b.js::b']);
+    write(root, { 'lib/package.json': JSON.stringify({ main: 'index.js' }), 'note.js': 'function note () { return 1 }\n' });
+    await graph.sync({ paths: ['note.js'] });
+    expect(callTargets(graph, 'go')).toEqual(['lib/index.js::a']);
+    expect(callTargets(graph, 'stay')).toEqual(['lib/index.js::a']);
+  }, 120_000);
+
+  it('and one edited while the sync that met it still runs', async () => {
+    const { root, graph, touch } = await scopedOnly();
+    write(root, MAIN_B);
+    const real = ReferenceResolver.prototype.getModuleConfigSnapshot;
+    let reads = 0;
+    const read = vi.spyOn(ReferenceResolver.prototype, 'getModuleConfigSnapshot').mockImplementation(function (this: ReferenceResolver, ...args) {
+      if (++reads === 2) write(root, { 'lib/package.json': JSON.stringify({ main: 'index.js' }) });
+      return real.apply(this, args);
+    });
+    try {
+      await touch(1);
+    } finally {
+      read.mockRestore();
+    }
+    expect(reads).toBe(2);
+    expect(callTargets(graph, 'go')).toEqual(['lib/b.js::b']);
+    write(root, { 'note.js': 'function note () {}\n' });
+    await graph.sync({ paths: ['note.js'] });
+    expect(callTargets(graph, 'go')).toEqual(['lib/index.js::a']);
+  }, 120_000);
+
+  it('a full sync still re-opens the importers no scoped sync has read since', async () => {
+    const { root, graph, touch } = await scopedOnly();
+    write(root, MAIN_B);
+    await touch(1);
+    await touch(2);
+    await graph.sync();
+    expect(callTargets(graph, 'stay')).toEqual(['lib/b.js::b']);
+    const reopen = vi.spyOn(ExtractionOrchestrator.prototype, 'resurrectResolutionEdgesForLanguage');
+    try {
+      // Once: after it, the manifest is as known as any.
+      await graph.sync();
+      expect(reopen).not.toHaveBeenCalled();
+    } finally {
+      reopen.mockRestore();
+    }
+    const fullRoot = tempRoot();
+    write(fullRoot, Object.fromEntries(['lib/index.js', 'lib/b.js', 'lib/package.json', 'app.js', 'other.js'].map((f) => [f, fs.readFileSync(path.join(root, f), 'utf-8')])));
+    expect(stateOf(root, graph)).toEqual(stateOf(fullRoot, await index(fullRoot)));
+  }, 120_000);
+
+  it('a config edited while a sync runs is a change to the next one', async () => {
+    const root = tempRoot();
+    write(root, TS_BEFORE);
+    const graph = await index(root);
+    expect(callTargets(graph, 'bar')).toEqual(['lib1/u.ts::foo']);
+    const real = ReferenceResolver.prototype.getModuleConfigSnapshot;
+    let reads = 0;
+    const read = vi.spyOn(ReferenceResolver.prototype, 'getModuleConfigSnapshot').mockImplementation(function (this: ReferenceResolver, ...args) {
+      // The sync compares, resolves, and reads again to stamp: the edit falls between.
+      if (++reads === 2) write(root, { 'tsconfig.json': tsconfig('lib2') });
+      return real.apply(this, args);
+    });
+    try {
+      write(root, { 'note.ts': 'export function note() {}\n' });
+      await graph.sync();
+    } finally {
+      read.mockRestore();
+    }
+    expect(reads).toBe(2);
+    await graph.sync();
+    expect(callTargets(graph, 'bar')).toEqual(['lib2/u.ts::foo']);
   }, 120_000);
 
   it('a package.json no manifest walk reaches: seven folders deep, or under a dot-folder', async () => {

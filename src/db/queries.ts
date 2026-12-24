@@ -26,7 +26,7 @@ import { CROSS_PROCESS_EDGE_SQL } from '../resolution/cross-process-links';
 import { splitIdentifierSegments } from '../search/identifier-segments';
 import { isModuleKey, referenceNameTail, MEMBER_TAIL_SQL, MODULE_PARKED_SQL } from './reference-tail';
 import { OBJECT_DATA_MEMBER_SQL } from '../resolution/object-members';
-import { findListedMembers, memberNameWords } from '../search/object-member-names';
+import { findListedMembers, listedMemberId, memberNameWords } from '../search/object-member-names';
 import { ParameterFlowQueries } from './parameter-flow-queries';
 import { NAME_SUBSTRING_KINDS, buildNameSubstringIndex, searchNameSubstring, type NameSubstringIndex } from './name-substring-index';
 
@@ -2135,7 +2135,7 @@ export class QueryBuilder {
     // those the query names whole; when nothing did, any it finds, before the
     // guess below.
     const listed = options.listedMembers && text && offset === 0 && (!kinds?.length || kinds.includes('field'))
-      ? this.findObjectMembers(text, limit, hard, languages).filter(({ score }) => results.length === 0 || score === LISTED_WHOLE_NAME)
+      ? this.findObjectMembers(text, limit, { hard, languages }).filter(({ score }) => results.length === 0 || score === LISTED_WHOLE_NAME)
       : [];
 
     // Final fuzzy fallback: scan all known names and keep those within
@@ -2241,7 +2241,12 @@ export class QueryBuilder {
    * Each is a `field` node made from the list: no row of `nodes`, no edge. One
    * that has a row is left to the search of nodes.
    */
-  findObjectMembers(text: string, limit: number, hard: HardFilters = { paths: [], names: [] }, languages: Language[] = []): SearchResult[] {
+  findObjectMembers(
+    text: string,
+    limit: number,
+    // `wanted` sees a member and its file before anything is cut to the limit.
+    { hard = { paths: [], names: [] }, languages = [], wanted = () => true }: { hard?: HardFilters; languages?: Language[]; wanted?: (name: string, file: string) => boolean } = {},
+  ): SearchResult[] {
     const words = memberNameWords(text);
     if (words.length === 0 || !this.hasSchema('object_members')) return [];
     const params: (string | number)[] = [];
@@ -2252,11 +2257,11 @@ export class QueryBuilder {
       WHERE 1=1 ${holds}${inLanguages}${appendHardFilters({ paths: hard.paths, names: [] }, params)} ORDER BY m.id`).iterate(...params) as Iterable<NodeRow & { member_names: string; member_lines: string }>;
     const found: SearchResult[] = [];
     for (const row of rows) {
-      for (const member of findListedMembers(row.member_names, row.member_lines, words, limit, (m) => !m.hasNode && passesNameFilters(m.name, hard))) {
+      for (const member of findListedMembers(row.member_names, row.member_lines, words, limit, (m) => !m.hasNode && passesNameFilters(m.name, hard) && wanted(m.name, row.file_path))) {
         const { id, qualifiedName, filePath, language, updatedAt } = rowToNode(row);
         const path = [...member.path, member.name].join('::');
         found.push({
-          node: { id: `${id}::${path}@${member.startLine}`, kind: 'field', name: member.name, qualifiedName: `${qualifiedName}::${path}`, filePath, language, startLine: member.startLine, endLine: member.endLine, startColumn: 0, endColumn: 0, updatedAt },
+          node: { id: listedMemberId(id, member), kind: 'field', name: member.name, qualifiedName: `${qualifiedName}::${path}`, filePath, language, startLine: member.startLine, endLine: member.endLine, startColumn: 0, endColumn: 0, updatedAt },
           score: member.match * (LISTED_WHOLE_NAME / 3),
         });
       }
@@ -5939,6 +5944,17 @@ export class QueryBuilder {
       for (const row of rows) names.add(row.name);
     }
     return [...names];
+  }
+
+  /** What each of `filePaths` imports: every specifier it writes, and every file an import of it reaches. */
+  getImportsOfFiles(filePaths: readonly string[]): Array<{ file: string; specifier: string | null; target: string | null }> {
+    const imports: Array<{ file: string; specifier: string | null; target: string | null }> = [];
+    const read = this.db.prepare(`
+      SELECT file_path AS file, name AS specifier, NULL AS target FROM nodes WHERE file_path = ?1 AND kind = 'import'
+      UNION SELECT file_path, target_spec, NULL FROM bindings WHERE file_path = ?1 AND target_spec IS NOT NULL
+      UNION SELECT s.file_path, NULL, t.file_path FROM nodes s JOIN edges e ON e.source = s.id AND e.kind = 'imports' JOIN nodes t ON t.id = e.target WHERE s.file_path = ?1`);
+    for (const file of filePaths) imports.push(...(read.all(file) as typeof imports));
+    return imports;
   }
 
   /**

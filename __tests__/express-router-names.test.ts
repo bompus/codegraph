@@ -117,6 +117,22 @@ other.get('/o', o);
 `, 'other.js')).toEqual(['GET /o']);
   });
 
+  it('follows the names the types are imported under', () => {
+    for (const type of ['IRouter', 'Router', 'Application', 'Express']) {
+      expect(routes(`import type { Request, ${type} as R } from 'express';
+export function register(api: R) { api.get('/users', listUsers); }
+`), type).toEqual(['GET /users']);
+    }
+    expect(routes(`import { type IRouter as R } from 'express';
+export function register(api: R) { api.get('/users', listUsers); }
+`)).toEqual(['GET /users']);
+    // Another module's, or another of the module's types.
+    expect(routes(`import type { IRouter as R } from './own';
+import type { Request as Q } from 'express';
+export function register(api: R, q: Q) { api.get('/users', listUsers); q.get('/users', listUsers); }
+`)).toEqual([]);
+  });
+
   it('reads a router or an app made straight from `require`', () => {
     expect(routes(`const pages = require('express').Router();
 const web = require('express')();

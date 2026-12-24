@@ -76,6 +76,12 @@ describe('native Python integration contracts',()=>{
     const run = cg!.getNodesInFile('use.py').find((n) => n.name === 'run')!;
     expect(cg!.getOutgoingEdges(run.id).filter((e) => e.kind === 'calls').map((e) => cg!.getNode(e.target)?.qualifiedName)).not.toContain('Pool::get');
   });
+  it('reports a base without the method when a local is typed by what an inherited method returns', async () => {
+    await index({'row.py': 'class Row:\n    def save(self): pass\n', 'first.py': 'class First:\n    pass\n', 'second.py': 'from row import Row\nclass Second:\n    def fetch(self) -> Row:\n        return Row()\n', 'session.py': 'from first import First\nfrom second import Second\nclass Session(First, Second):\n    pass\n', 'use.py': 'from session import Session\ndef run(session: Session):\n    row = session.fetch()\n    row.save()\n'});
+    const result = native!.resolvePythonAttribute(ref('use.py', 'row.save', 4));
+    expect(cg!.getNode(result.targetNodeId!)?.qualifiedName).toBe('Row::save');
+    expect(result.typeFrom).toEqual(['first.py', 'row.py', 'second.py', 'session.py']);
+  });
   it('distinguishes awaited factory values from coroutine objects', async () => {
     await index({'svc.py': 'class Client:\n    def send(self): pass\nasync def connect() -> Client:\n    return Client()\nclass Service:\n    async def init(self):\n        self.client = await connect()\n        self.pending = connect()\n    def run(self):\n        self.client.send()\n        self.pending.send()\n'});
     const client = native!.resolvePythonAttribute(ref('svc.py', 'self.client.send', 10));

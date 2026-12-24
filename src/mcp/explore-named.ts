@@ -15,6 +15,9 @@ export interface NamedSymbol {
   definitions: readonly Node[];
 }
 
+/** A name's definitions; with `withOwner`, those an owner in the query may pick from. */
+export type NameLookup = (name: string, withOwner?: boolean) => Node[];
+
 /** A path or a file name in a query: no symbol's name. */
 const PATHS = /[\w@.-]*\/[\w@./-]*|\b[\w-]+\.(?:[cm]?[jt]sx?|rs|json|md|sql|toml)\b/g;
 /** A word that can be a name, with its owner: `Store.open`, `Store::open`. */
@@ -37,7 +40,7 @@ function placeRank(n: Node): number {
  * gives adds its own. A definition in a test counts only when the name has no
  * other, a heading in a document never.
  */
-export function namedSymbols(query: string, lookup: (name: string) => Node[], goPackageOf?: GoPackageOf): NamedSymbol[] {
+export function namedSymbols(query: string, lookup: NameLookup, goPackageOf?: GoPackageOf): NamedSymbol[] {
   const asked = new Map<string, Set<string>>();
   for (const token of query.replace(PATHS, ' ').match(CODE_TOKENS) ?? []) {
     const parts = token.split(/\.|::/);
@@ -51,14 +54,14 @@ export function namedSymbols(query: string, lookup: (name: string) => Node[], go
   for (const [name, owners] of asked) {
     const asCode = /[a-z0-9][A-Z]|[A-Za-z0-9]_[A-Za-z0-9]|[A-Z]{2,}[a-z]|[A-Za-z]{2}\d/.test(name);
     if (!asCode && owners.size === 0) continue;
-    const found = lookup(name).filter((n) => !['import', 'export', 'file', 'parameter'].includes(n.kind) && n.language !== 'markdown' && !isConfigLeafNode(n));
+    const find = (withOwner: boolean) => lookup(name, withOwner).filter((n) => !['import', 'export', 'file', 'parameter'].includes(n.kind) && n.language !== 'markdown' && !isConfigLeafNode(n));
     const inCode = (nodes: Node[]) => {
       const code = nodes.filter((n) => !isTestFile(n.filePath));
       return code.length > 0 ? code : nodes;
     };
-    const owned = [...owners].flatMap((owner) => inCode(found.filter((n) =>
+    const owned = [...owners].flatMap((owner) => inCode(find(true).filter((n) =>
       n.qualifiedName.split(/\.|::/).slice(0, -1).includes(owner) || matchesSymbol(n, `${owner}.${name}`, goPackageOf))));
-    const meant = owned.length > 0 || !asCode ? owned : inCode(found);
+    const meant = owned.length > 0 || !asCode ? owned : inCode(find(false));
     const definitions = [...new Map(meant.map((n) => [`${n.filePath}:${n.startLine}`, n])).values()];
     if (definitions.length > 0) out.push({ name, definitions: definitions.sort((a, b) => placeRank(a) - placeRank(b)) });
   }

@@ -66,6 +66,17 @@ describe('calls through large object literals', () => {
     for (const i of [0, 7, count - 1]) expect(callsOf(`m${i}`), `m${i}`).toEqual(['E::u:1']);
   }, 300_000);
 
+  it.each([
+    ['a name of its own', (i: number) => `var a=0,ob${i}=make();return ob${i}.paint()`],
+    ['the same name', () => 'var a=0,ob=make();return ob.paint()'],
+    ['a first declarator', (i: number) => `var ob${i}=make(),a=0;return ob${i}.paint()`],
+  ])('one line of functions that call a method of their own variable: %s', async (_, body) => {
+    const count = 4000;
+    const text = `class Pen{paint(){return 1}}function make(){return new Pen()}${Array.from({ length: count }, (_, i) => `function f${i}(){${body(i)}}`).join('')}`;
+    expect(await index({ 'static/pens.min.js': text })).toBeLessThan(ALLOWED_MS);
+    expect(callsOf(`f${count - 1}`).filter((c) => c.startsWith('make'))).toEqual(['make:1']);
+  }, 300_000);
+
   it('reads a holder as one call alone would: the last of a key, a spread, and a function inside a member', async () => {
     const filler = Array.from({ length: 100 }, (_, i) => `  pad${i}() { return ${i}; },`).join('\n');
     await index({

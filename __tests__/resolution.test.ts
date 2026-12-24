@@ -104,6 +104,24 @@ describe('Resolution Module', () => {
       expect(result).toBe('src/components/utils.ts');
     });
 
+    it("follows a folder's main into a folder whose name starts with two dots, never out of the project", () => {
+      const read: string[] = [];
+      const context = (main: string): ResolutionContext => ({
+        getNodesInFile: () => [],
+        getNodesByName: () => [],
+        getNodesByQualifiedName: () => [],
+        getNodesByKind: () => [],
+        fileExists: (p) => ['..generated/entry.js', 'index.js', '../entry.js'].includes(p),
+        readFile: (p) => { read.push(p); return p === 'package.json' ? JSON.stringify({ main }) : null; },
+        getProjectRoot: () => '',
+        getAllFiles: () => ['..generated/entry.js', 'index.js'],
+      });
+      expect(resolveImportPath('..', 'src/app.js', 'javascript', context('..generated/entry.js'))).toBe('..generated/entry.js');
+      expect(resolveImportPath('..', 'src/app.js', 'javascript', context('../entry.js'))).toBe('index.js');
+      resolveImportPath('../../other', 'src/app.js', 'javascript', context('index.js'));
+      expect(read).toEqual(['package.json', 'package.json']);
+    });
+
     it('should resolve parent directory imports', () => {
       const context: ResolutionContext = {
         getNodesInFile: () => [],

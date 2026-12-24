@@ -1,5 +1,6 @@
 //! Framework shapes the TS extractor recognizes: RTK Query endpoints and hooks, factory bindings, object-literal functions, Vue/Pinia stores.
 
+use super::data_members::SIGNATURE_CHARS;
 use super::*;
 
 impl<'t> Walker<'t> {
@@ -401,8 +402,7 @@ impl<'t> Walker<'t> {
         }
         // A single-file component's default object is the component, which its
         // own extractor names.
-        let component = [".vue", ".svelte", ".astro"].iter().any(|e| self.file_path.to_ascii_lowercase().ends_with(e));
-        let owned = if component { None } else { self.owned_object_value(Some(value)) };
+        let owned = if self.is_component_file() { None } else { self.owned_object_value(Some(value)) };
         let Some(obj) = owned else { return self.looks_like_vue_store_file() };
         let extra = Extra {
             docstring: crate::docstring::preceding_docstring(statement, self.src),
@@ -413,8 +413,14 @@ impl<'t> Walker<'t> {
         let Some(row) = self.create_node("constant", "default", statement, extra) else {
             return self.looks_like_vue_store_file();
         };
+        self.extract_object_data_members(Some(obj), row, "constant", "default", SIGNATURE_CHARS);
         self.extract_owned_object_members(obj, row, "constant", "default", true, false);
         true
+    }
+
+    /// A single-file component's script.
+    pub(super) fn is_component_file(&self) -> bool {
+        [".vue", ".svelte", ".astro"].iter().any(|e| self.file_path.to_ascii_lowercase().ends_with(e))
     }
 
     pub(super) fn find_pinia_setup_fn(&self, call: Node<'t>) -> Option<Node<'t>> {

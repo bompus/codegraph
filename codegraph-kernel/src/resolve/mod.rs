@@ -445,6 +445,8 @@ pub(super) struct SourceFile {
     /// that name it, as places in `lines_containing`, which say nothing of its type.
     untyping_lines: RefCell<HashMap<(String, bool), (usize, usize)>>,
     js_says_nothing: RefCell<HashMap<(String, i64, i64, NodeView), bool>>,
+    /// The name a function's only `return` hands back, by the function's lines.
+    js_returned: RefCell<HashMap<(i64, i64), method_call::ReturnedName>>,
     /// The object literals read from this text, by their extent.
     literals: RefCell<object_literal::LiteralReads>,
     /// UTF-16 units before each line, its line breaks counted.
@@ -485,6 +487,7 @@ impl SourceFile {
             js_line_types: RefCell::new(HashMap::new()),
             untyping_lines: RefCell::new(HashMap::new()),
             js_says_nothing: RefCell::new(HashMap::new()),
+            js_returned: RefCell::new(HashMap::new()),
             literals: RefCell::new(HashMap::new()),
             line_units: OnceCell::new(),
             js_braces: OnceCell::new(),
@@ -889,6 +892,9 @@ pub struct KernelResolver {
     /// dartSupertypesOf, by type name.
     vb: vbnet::VbMemo,
     pascal: pascal_scope::PasMemo,
+    /// By file (receivers.rs).
+    pascal_routines: HashMap<String, Rc<receivers::PascalRoutineLines>>,
+    pascal_names: HashMap<(String, String), Rc<receivers::PascalName>>,
     js_objects: js_objects_upstream::JsObjects,
     /// enclosing_scope_start_line for each line of a file, by language and file.
     scope_starts: Lru<Rc<Vec<i64>>>,
@@ -909,6 +915,8 @@ pub struct KernelResolver {
     ruby_ivar_memo: HashMap<String, Option<Option<Arc<KNode>>>>,
     /// How many Kotlin aliases (`val a = b`) are being followed.
     kotlin_alias_depth: u32,
+    /// Set while a Python local's class is read for another local's method call.
+    python_via_local: bool,
     /// kotlinFileScope, by file.
     declared_member_memo: HashMap<(String, String), Option<String>>,
     declared_member_lines: HashMap<String, Rc<Vec<(String, usize)>>>,
@@ -1071,7 +1079,7 @@ pub struct KernelResolver {
     rust_scope_memo: HashMap<String, Rc<rust_scope::RustScopeFacts>>,
     rust_macro_scope_memo: HashMap<String, Option<Rc<rust_scope::RustScopeFacts>>>,
     /// factory_initializer memo: (file, binding line, root, binding node).
-    factory_init_memo: HashMap<(String, i64, String, Option<String>), Rc<method_call::FactoryInit>>,
+    factory_init_memo: HashMap<(String, i64, String, Option<String>), method_call::FirstFactory>,
     /// C/C++ directive summaries and per-root macro timelines (#1838).
     cpp_macros: cpp::MacroCache,
     cpp_namespaces: cpp_namespace::NamespaceCache,
@@ -1271,6 +1279,8 @@ impl KernelResolver {
             php_anonymous_memo: HashMap::new(),
             vb: vbnet::VbMemo::default(),
             pascal: pascal_scope::PasMemo::default(),
+            pascal_routines: HashMap::new(),
+            pascal_names: HashMap::new(),
             js_objects: Default::default(),
             scope_starts: Lru::new(32),
             dart_libraries: Default::default(),
@@ -1303,6 +1313,7 @@ impl KernelResolver {
             kotlin_supers_memo: HashMap::new(),
             ruby_ivar_memo: HashMap::new(),
             kotlin_alias_depth: 0,
+            python_via_local: false,
             py_descendants_memo: HashMap::new(),
             py_bases_memo: HashMap::new(),
             cpp_visible_memo: None,
