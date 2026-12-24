@@ -389,12 +389,14 @@ impl KernelResolver {
                 first
             }
         };
-        // What a call sees of its own line's declarators depends on its place in
-        // the line: a function before it may have closed.
-        Ok(match first {
-            Some(first) if first.callee.is_none() || binding.line != r.line => first,
-            Some(first) => if self.seen_declarator_value(binding, root, r) == Some(None) { Rc::default() } else { first },
-            None => Rc::new(FactoryInit::of(&self.seen_declarator_value(binding, root, r).flatten().unwrap_or_default())),
+        // Which of its own line's declarators a call sees depends on its place in
+        // the line: a function before it may have closed, with a local of the name.
+        if let Some(first) = first.as_ref().filter(|_| binding.line != r.line) {
+            return Ok(first.clone());
+        }
+        Ok(match (self.seen_declarator_value(binding, root, r), first) {
+            (Some(seen), _) => Rc::new(FactoryInit::of(&seen.unwrap_or_default())),
+            (None, first) => first.unwrap_or_default(),
         })
     }
 

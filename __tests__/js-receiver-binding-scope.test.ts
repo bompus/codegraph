@@ -228,6 +228,24 @@ describe('a receiver is read by its binding in scope at the call', () => {
     expect(methodCalls(graph, 'src/scopes.ts')).toEqual(['argument -> Bad::paint', 'commented -> Other::paint', 'hoisted -> Other::paint', 'inner -> Other::paint', 'open -> Other::paint']);
   }, 120_000);
 
+  it('types each call on one line by the declarator of its own function', async () => {
+    const line = [
+      'function a() { const ob = makeX(); ob.paint(); }', 'function b() { const ob = makeY(); ob.paint(); }',
+      'function c() { const q = 1, ob = makeX(); ob.paint(q); }', 'function d() { const q = 1, ob = makeY(); ob.paint(q); }',
+      // A value that says nothing, after one that does.
+      'function e(o) { const ob = o.any; ob.paint(); }', 'function f() { let ob; ob.paint(); }',
+    ].join(' ');
+    const graph = await index({
+      'package.json': JSON.stringify({ name: 'app', dependencies: {} }),
+      'src/f.ts': 'export class X { paint() { return 1; } }\nexport class Y { paint() { return 2; } }\nexport function makeX(): X { return new X(); }\nexport function makeY(): Y { return new Y(); }\n',
+      'src/a.ts': `import { makeX, makeY } from './f';\n${line.replace('e(o)', 'e(o: any)').replace('let ob;', 'let ob: any;')}\n`,
+      'src/b.js': `import { makeX, makeY } from './f';\n${line}\n`,
+    });
+    for (const file of ['src/a.ts', 'src/b.js']) {
+      expect(methodCalls(graph, file), file).toEqual(['a -> X::paint', 'b -> Y::paint', 'c -> X::paint', 'd -> Y::paint']);
+    }
+  }, 120_000);
+
   it("keeps a later declarator's var in scope through its function for a bare call (#3293, #3352)", async () => {
     const graph = await index({
       'globals.d.ts':
