@@ -188,6 +188,30 @@ export default {
     cg.close?.();
   });
 
+  it.each([['mutations first', false], ['actions first', true]])('tells an action from the mutation of its name in one whole module, %s', async (_, actionsFirst) => {
+    const mutations = "  mutations: {\n    // a lone { in a comment, and one in a string\n    login(state, user) { state.user = user || '{'; },\n  },\n";
+    const actions = "  actions: {\n    login({ commit }, user) { commit('login', user); },\n  },\n";
+    const getters = '  getters: {\n    login(state) { return state.user; },\n  },\n';
+    fs.mkdirSync(path.join(dir, 'store', 'modules'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'store', 'modules', 'user.js'),
+      `export default {\n  namespaced: true,\n  state: { user: null },\n${getters}${actionsFirst ? actions + mutations : mutations + actions}};\n`);
+    fs.writeFileSync(path.join(dir, 'page.js'),
+      "export function signIn(store) { store.dispatch('user/login', 1); }\nexport function setUser(store) { store.commit('user/login', 1); }\n");
+    const cg = await CodeGraph.init(dir, { silent: true });
+    try {
+      await cg.indexAll();
+      const logins = cg.getNodesByName('login').filter((n) => n.kind === 'function').sort((a, b) => a.startLine - b.startLine);
+      expect(logins).toHaveLength(3);
+      const [action, mutation] = actionsFirst ? [logins[1]!, logins[2]!] : [logins[2]!, logins[1]!];
+      const callers = (id: string): string[] => cg.getIncomingEdges(id).filter((e) => e.kind === 'calls').map((e) => `${cg.getNode(e.source)!.name}:${e.source === action.id}`).sort();
+      expect(callers(action.id)).toEqual(['signIn:false']);
+      expect(callers(mutation.id)).toEqual(['login:true', 'setUser:false']);
+      expect(callers(logins[0]!.id)).toEqual([]);
+    } finally {
+      cg.close();
+    }
+  });
+
   it('commits a mutation and dispatches an action, not a namesake in another collection', async () => {
     fs.mkdirSync(path.join(dir, 'store'), { recursive: true });
     // One module file, whose action and mutation share a name, beside a getter.
