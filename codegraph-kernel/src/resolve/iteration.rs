@@ -30,19 +30,18 @@ fn before(a: (usize, usize), b: (usize, usize)) -> bool {
 /// not, whose span contains the point, until none does. A child must end
 /// after the point, so where one token ends and the next begins (`)` then
 /// `Foo` in `if(ok)Foo f;`) the next one is found: pass a token's start to
-/// find that token. A `simple_identifier` is found whole: Kotlin's holds a
-/// token of its own when the name is a soft keyword (`builder.open()`).
+/// find that token. A `simple_identifier` is found whole, but for an infix
+/// callee: Kotlin's holds a token of its own when the name is a soft keyword
+/// (`builder.open()`).
 pub(super) fn descendant_for_position<'t>(root: TsNode<'t>, text: &str, at: (usize, usize)) -> TsNode<'t> {
     let mut node = root;
     'down: loop {
-        if node.kind() == "simple_identifier" {
-            return node;
-        }
         let mut cursor = node.walk();
         for c in node.children(&mut cursor) {
             let start = point16(text, c.start_byte(), c.start_position());
             let end = point16(text, c.end_byte(), c.end_position());
             if before(start, at) && !before(end, at) {
+                if c.kind() == "simple_identifier" && node.kind() != "infix_expression" { return c; }
                 node = c;
                 continue 'down;
             }

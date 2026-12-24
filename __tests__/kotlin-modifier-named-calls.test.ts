@@ -22,9 +22,7 @@ allOpen {
 noArg { annotation("jakarta.persistence.Entity") }
 `;
 
-const DOOR = `package com.example
-
-class Door {
+const DOOR = `class Door {
     fun open() {}
     fun close() {}
     fun inline(x: Int): Int = x
@@ -42,11 +40,13 @@ class Door {
         return 0
     }
 }
+class Row { infix fun get(key: Int): Int = key }
+class Other { fun get(i: Int): Int = i }
+class Table { fun insert(body: () -> Unit): Row = Row() }
+fun peek(t: Table): Int = t.insert { } get 1
 `;
 
-const MODIFIERS = `package com.example
-
-import com.example.support.Lock
+const MODIFIERS = `import com.example.support.Lock
 
 actual open class Lockable {
     internal val lock = Lock()
@@ -114,5 +114,7 @@ describe('Kotlin calls named after a modifier keyword, end to end (#3410)', () =
     expect(callees('reopen')).toEqual(['Door::open']);
     expect(callees('toggle')).toEqual(['Door::close', 'Door::open']);
     expect(callees('widen')).toEqual(['Door::inline']);
+    // `get` after a lambda is not a namesake's.
+    expect(callees('peek')).toEqual(['Table::insert']);
   });
 });
