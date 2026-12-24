@@ -1203,11 +1203,12 @@ impl KernelResolver {
         let candidates = self.cpp_specialization_pool(candidates, r);
         let mut candidates = self.ruby_constant_pool(candidates, r)?;
         // A Pascal call written through a receiver is not the routine making
-        // it: `Attribute[i].Assign(…)` in `THighlighter.Assign`. Of several
-        // others, nothing here says which.
-        if r.language == "pascal" && candidates.len() > 1 && candidates.iter().any(|n| n.id == r.from_node_id) && self.collapsed_non_recursion(r)? {
-            candidates.retain(|n| n.id != r.from_node_id);
-            if candidates.len() > 1 {
+        // it, `Attribute[i].Assign(…)` in `THighlighter.Assign`, unless the
+        // receiver is of its class: `Child[0].Visit()` in `TNode.Visit`.
+        if r.language == "pascal" && candidates.len() > 1 {
+            if let Some(routine) = self.pascal_member_receiver_routine(&candidates, r)? {
+                candidates = vec![routine];
+            } else if candidates.iter().any(|n| n.id == r.from_node_id) && self.collapsed_non_recursion(r)? {
                 return Ok(None);
             }
         }
