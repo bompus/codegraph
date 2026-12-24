@@ -115,7 +115,7 @@ impl KernelResolver {
         extent_lines[0] = js_slice(extent_lines[0], holder.start_column.max(0) as usize);
         let extent = strip_ts_comments(&extent_lines.join("\n"));
         let code: Vec<u16> = blank_string_contents(&extent).encode_utf16().collect();
-        let Some(open) = re!(r"^(?:[^=]|=>)*=\s*(?:(?:Object\.(?:freeze|seal)\s*)?\(\s*)*\{")
+        let Some(open) = re!(r"^(?:export\s+default\s*|(?:[^=]|=>)*=\s*)(?:(?:Object\.(?:freeze|seal)\s*)?\(\s*)*\{")
             .find(&String::from_utf16_lossy(&code))
             .map(|m| utf16_len(m.as_str()).saturating_sub(1))
         else { return Ok(None) };

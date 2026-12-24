@@ -40,7 +40,7 @@ impl KernelResolver {
         // Start at this declarator, never a sibling on the same line. A `=>`
         // in its type annotation (`api: Record<string, () => unknown> = {`)
         // is not the initializer's `=`.
-        let Some(open) = re!(r"^(?:[^=]|=>)*=\s*(?:(?:Object\.(?:freeze|seal)\s*)?\(\s*)*\{").find(&code) else {
+        let Some(open) = re!(r"^(?:export\s+default\s*|(?:[^=]|=>)*=\s*)(?:(?:Object\.(?:freeze|seal)\s*)?\(\s*)*\{").find(&code) else {
             return LiteralProperty::Unreadable;
         };
         let code16: Vec<u16> = code.encode_utf16().collect();
