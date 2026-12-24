@@ -24,6 +24,10 @@ import { ALL_TARGETS, getTarget, resolveTargetFlag } from '../src/installer/targ
 import { uninstallTargets, refreshTargets, offerWatchFallback } from '../src/installer';
 import { upsertTomlTable, removeTomlTable, buildTomlTable, tomlDefinesTable } from '../src/installer/targets/toml';
 import { cleanupLegacyHooks, writePromptHookEntry, removePromptHookEntry } from '../src/installer/targets/claude';
+import {
+  writePromptHookEntry as writeCodexPromptHook,
+  removePromptHookEntry as removeCodexPromptHook,
+} from '../src/installer/targets/codex';
 import { configDirFromEnv, replaceOrAppendMarkedSection, removeMarkedSection } from '../src/installer/targets/shared';
 import {
   CODEGRAPH_INSTRUCTIONS_BLOCK,
@@ -5091,6 +5095,133 @@ describe('watch fallback preserves non-shell git hooks', () => {
     } finally {
       vi.unstubAllEnvs();
       fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('Installer targets — Codex prompt hook (#3335)', () => {
+  let tmpHome: string;
+  let tmpCwd: string;
+  let origCwd: string;
+  let homeRestore: { restore: () => void };
+
+  beforeEach(() => {
+    tmpHome = mkTmpDir('home');
+    tmpCwd = mkTmpDir('cwd');
+    origCwd = process.cwd();
+    process.chdir(tmpCwd);
+    homeRestore = setHome(tmpHome);
+  });
+
+  afterEach(() => {
+    homeRestore.restore();
+    process.chdir(origCwd);
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+    fs.rmSync(tmpCwd, { recursive: true, force: true });
+  });
+
+  const globalHooks = () => path.join(tmpHome, '.codex', 'hooks.json');
+  const read = (file: string): any => JSON.parse(fs.readFileSync(file, 'utf-8'));
+  const promptHandlers = (json: any): any[] =>
+    (json.hooks?.UserPromptSubmit ?? []).flatMap((group: any) => group.hooks ?? []);
+  const seed = (file: string, content: unknown): string => {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const text = typeof content === 'string' ? content : JSON.stringify(content, null, 2) + '\n';
+    fs.writeFileSync(file, text);
+    return text;
+  };
+  // The entry as Codex 0.157 lists it back from a hooks.json holding it.
+  const ENTRY = {
+    type: 'command',
+    command: 'codegraph prompt-hook',
+    commandWindows: 'codegraph.cmd prompt-hook',
+    timeout: 60,
+    statusMessage: 'Checking CodeGraph',
+    additionalContextLimit: 10000,
+  };
+
+  it('never rewrites an entry that is already there, whatever its spelling: Codex would stop trusting it', () => {
+    // Codex trusts a hook by a hash of the whole entry, so one the user has
+    // reviewed is switched off by any change to it.
+    for (const theirs of [
+      { type: 'command', command: 'codegraph prompt-hook' },
+      { type: 'command', command: 'codegraph prompt-hook', commandWindows: 'codegraph.cmd prompt-hook', timeout: 5 },
+      { type: 'command', command: 'npx @colbymchenry/codegraph prompt-hook', statusMessage: 'mine' },
+      { type: 'command', command: 'true', commandWindows: 'codegraph.cmd prompt-hook' },
+    ]) {
+      const before = seed(globalHooks(), { hooks: { UserPromptSubmit: [{ hooks: [theirs] }] } });
+      expect(writeCodexPromptHook('global')).toEqual({ file: { path: globalHooks(), action: 'unchanged' } });
+      expect(fs.readFileSync(globalHooks(), 'utf-8')).toBe(before);
+    }
+  });
+
+  it('an empty hooks.json is filled in', () => {
+    seed(globalHooks(), '\n');
+    expect(writeCodexPromptHook('global').file).toEqual({ path: globalHooks(), action: 'updated' });
+    expect(promptHandlers(read(globalHooks()))).toEqual([ENTRY]);
+  });
+
+  it('writes one entry, keeps the hooks that were there, and takes out only its own', () => {
+    expect(writeCodexPromptHook('global').file).toEqual({ path: globalHooks(), action: 'created' });
+    // Nothing but what Codex reads: it refuses a hooks.json with a key it does not know.
+    expect(read(globalHooks())).toEqual({ hooks: { UserPromptSubmit: [{ hooks: [ENTRY] }] } });
+    expect(removeCodexPromptHook('global').action).toBe('removed');
+    expect(fs.existsSync(globalHooks())).toBe(false);
+
+    const mine = {
+      description: 'my hooks',
+      hooks: {
+        Stop: [{ hooks: [{ type: 'command', command: 'notify-done' }] }],
+        UserPromptSubmit: [{ hooks: [{ type: 'command', command: 'my-own-hook', timeout: 5 }] }],
+      },
+    };
+    seed(globalHooks(), mine);
+    expect(writeCodexPromptHook('global').file?.action).toBe('updated');
+    expect(promptHandlers(read(globalHooks()))).toEqual([mine.hooks.UserPromptSubmit[0]!.hooks[0], ENTRY]);
+    expect(removeCodexPromptHook('global').action).toBe('removed');
+    expect(read(globalHooks())).toEqual(mine);
+  });
+
+  it('leaves alone a file Codex drops, whichever event has the wrong shape', () => {
+    // Codex 0.180 answers each of these with a warning and no hooks at all.
+    for (const unreadable of [
+      '{ "hooks": { // mine\n } }', '[]', '{"hooks": []}', '{"hooks": {"UserPromptSubmit": {}}}',
+      '{"hooks": {"Stop": {}}}', '{"hooks": {"Stop": ["x"]}}', '{"hooks": {"Stop": [{"hooks": {}}]}}', '{"hooks": {"Stop": [{"hooks": ["x"]}]}}',
+      '{"description": 5}', '{"hooks": {"Stop": [{"matcher": 5}]}}', '{"hooks": {"Stop": [{"hooks": [{"command": "x"}]}]}}',
+      ...['"timeout": "5"', '"timeout": 1.5', '"timeout": -1', '"async": "yes"', '"statusMessage": 5', '"commandWindows": 5', '"command": 5']
+        .map((field) => `{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "x", ${field}}]}]}}`),
+    ]) {
+      seed(globalHooks(), unreadable);
+      expect(writeCodexPromptHook('global').note, unreadable).toMatch(/was not added/);
+      expect(removeCodexPromptHook('global').action).toBe('unchanged');
+      expect(fs.readFileSync(globalHooks(), 'utf-8')).toBe(unreadable);
+    }
+  });
+
+  it('puts no hook beside hooks declared in config.toml, however they are written', () => {
+    const toml = path.join(tmpHome, '.codex', 'config.toml');
+    const stop = '[{ hooks = [{ type = "command", command = "notify-done" }] }]\n';
+    for (const declared of [`[hooks]\nStop = ${stop}`, `hooks . Stop = ${stop}`, `"hooks".Stop = ${stop}`, `hooks = { Stop = ${stop.trim()} } # codegraph prompt-hook\n`,
+      '[[hooks.UserPromptSubmit]]\n[[hooks.UserPromptSubmit.hooks]]\ntype = "command"\nstatusMessage = "codegraph prompt-hook"\ncommand = "my-hook" # command = "codegraph prompt-hook"\n',
+      `[hooks]\nUserPromptSubmit = [\n  # { hooks = [{ type = "command", command = "codegraph prompt-hook" }] },\n  { hooks = [{ type = "command", command = "my-hook" }] },\n]\n`]) {
+      seed(toml, declared);
+      // Absent, empty, or with no hook in it: all the same to Codex.
+      for (const json of [null, '\n', '{"description": "none yet"}']) {
+        fs.rmSync(globalHooks(), { force: true });
+        if (json !== null) seed(globalHooks(), json);
+        expect(writeCodexPromptHook('global').note, declared).toMatch(/config\.toml declares this layer's hooks/);
+        expect(fs.existsSync(globalHooks()) ? fs.readFileSync(globalHooks(), 'utf-8') : null).toBe(json);
+      }
+    }
+    // Ours in config.toml already: a second one in hooks.json would run too.
+    const mine = seed(globalHooks(), { hooks: { Stop: [{ hooks: [{ type: 'command', command: 'notify-done' }] }] } });
+    for (const ours of [
+      '[[hooks.UserPromptSubmit]]\n\n[[hooks.UserPromptSubmit.hooks]]\ntype = "command"\ncommand = "codegraph prompt-hook"\n',
+      `hooks = { UserPromptSubmit = [{ hooks = [{ type = 'command', "commandWindows" = 'codegraph.cmd prompt-hook', command = 'true' }] }] }\n`,
+    ]) {
+      seed(toml, ours);
+      expect(writeCodexPromptHook('global'), ours).toEqual({});
+      expect(fs.readFileSync(globalHooks(), 'utf-8')).toBe(mine);
     }
   });
 });
