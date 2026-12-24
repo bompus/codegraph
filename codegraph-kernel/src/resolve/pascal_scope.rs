@@ -812,7 +812,7 @@ impl KernelResolver {
     /// (`procedure TFoo.Bar;`), which holds where the tree had errors and
     /// gave the code to the file, or to a routine that swallowed the ones
     /// after it; else the reference's method's class.
-    fn pascal_class_of_call(
+    pub(super) fn pascal_class_of_call(
         &mut self,
         r: &ResolveRefIn,
     ) -> Res<Option<Arc<KNode>>> {
@@ -1310,7 +1310,7 @@ impl KernelResolver {
 
     /// ancestorsOf — a class and its ancestors the project declares,
     /// nearest first.
-    fn pascal_ancestors(&mut self, cls: &KNode) -> Res<Vec<Arc<KNode>>> {
+    pub(super) fn pascal_ancestors(&mut self, cls: &KNode) -> Res<Vec<Arc<KNode>>> {
         if let Some(hit) = self.pascal.ancestors.get(&cls.id) {
             return Ok(hit.as_ref().clone());
         }
@@ -1797,7 +1797,7 @@ impl KernelResolver {
     /// classNamed — a class (or record or interface) a type name names,
     /// seen from `from_file`; a type alias names the class it stands for
     /// (`TVTAncestor = TVTAncestorVcl;`).
-    fn pascal_class_named(
+    pub(super) fn pascal_class_named(
         &mut self,
         type_name: &str,
         from_file: &str,
@@ -1943,7 +1943,7 @@ impl KernelResolver {
     /// (`FOnLoad,` above `FOnSave: TSaveEvent;`) takes the type the list
     /// ends with, a few lines down. Empty when none is written, as for a
     /// published `property OnClick;`.
-    fn pascal_declared_type_text(&mut self, node: &KNode) -> Res<String> {
+    pub(super) fn pascal_declared_type_text(&mut self, node: &KNode) -> Res<String> {
         let Some(source) = self.read_file(&node.file_path) else {
             return Ok(String::new());
         };
@@ -1967,12 +1967,12 @@ impl KernelResolver {
             text.push_str(&strip.replace_all(&source[i], " "));
             if let Some(m) = rx.find(&text) {
                 let after = &text[m.end()..];
-                if !after.starts_with('=') {
+                if !after.starts_with('=') && !after.trim().is_empty() {
                     return Ok(after.trim().to_string());
                 }
             }
-            // A list goes on only after a comma.
-            if node.kind == "property" || !re!(r",\s*$").is_match(&text) {
+            // A list goes on only after a comma, and a type may follow its colon a line down.
+            if !re!(r"[,:]\s*$").is_match(&text) {
                 break;
             }
         }

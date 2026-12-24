@@ -131,53 +131,53 @@ impl KernelResolver {
         if indexed.is_some_and(|index| !closes_at_end(index.as_str())) || self.pascal_declared_in_routine(&m[1].to_lowercase(), r)? {
             return Ok(None);
         }
-        let Some(caller) = self.node_by_id(&r.from_node_id)? else { return Ok(None) };
-        let owner = caller.qualified_name.rsplit_once("::").map_or("", |(owner, _)| owner);
-        let classes = self.nodes_by_qualified_name(owner)?.iter().filter(|c| c.language == "pascal" && c.file_path == caller.file_path).cloned().collect();
-        let mut ty = None;
-        for class in self.pascal_lineage(classes)? {
+        let Some(class) = self.pascal_class_of_call(r)? else { return Ok(None) };
+        let owned = |n: &KNode, class: &KNode| n.qualified_name.rsplit_once("::").is_some_and(|(owner, _)| owner.eq_ignore_ascii_case(&class.qualified_name));
+        let mut members = Vec::new();
+        for class in self.pascal_ancestors(&class)? {
             let nodes = self.nodes_in_file(&class.file_path)?;
-            let member = nodes.iter().find(|n| {
-                matches!(n.kind.as_str(), "property" | "field")
-                    && n.name.eq_ignore_ascii_case(&m[1])
-                    && n.qualified_name.rsplit_once("::").is_some_and(|(owner, _)| owner == class.qualified_name)
-            });
-            let Some(member) = member else { continue };
-            let Some(source) = self.read_file(&member.file_path) else { return Ok(None) };
-            let line = source.line((member.start_line - 1).max(0) as usize).unwrap_or("");
-            let declared = Self::cached_regex(&format!(
-                r"(?i)\b{}\b\s*(\[[^\]]*\])?(?:\s*,\s*\w+)*\s*:\s*(array\s*(?:\[[^\]]*\]\s*)?of\s+)?&?([a-z_][\w.]*)\s*(<)?",
-                regex::escape(&member.name)
-            ))?;
-            ty = declared.captures(line)
-                .filter(|d| d.get(4).is_none() && indexed.is_some() == (d.get(1).is_some() || d.get(2).is_some()))
-                .map(|d| d[3].rsplit('.').next().unwrap_or("").to_string());
-            break;
+            members.extend(nodes.iter().filter(|n| matches!(n.kind.as_str(), "property" | "field") && n.name.eq_ignore_ascii_case(&m[1]) && owned(n, &class)).cloned());
+            if !members.is_empty() {
+                break;
+            }
+        }
+        // Several are one property for indexes of several types: known when they agree.
+        let mut ty: Option<Arc<KNode>> = None;
+        for member in members {
+            let Some(found) = self.pascal_member_type(&member, indexed.is_some())? else { return Ok(None) };
+            if ty.as_ref().is_some_and(|ty| ty.id != found.id) {
+                return Ok(None);
+            }
+            ty = Some(found);
         }
         let Some(ty) = ty else { return Ok(None) };
-        let types = self.nodes_by_name(&ty)?.iter().filter(|t| t.language == "pascal" && matches!(t.kind.as_str(), "class" | "struct" | "interface")).cloned().collect();
-        for class in self.pascal_lineage(types)? {
-            let routine = candidates.iter().find(|c| c.qualified_name.rsplit_once("::").is_some_and(|(owner, _)| owner == class.qualified_name));
-            if routine.is_some() {
-                return Ok(routine.cloned());
+        for class in self.pascal_ancestors(&ty)? {
+            let routines: Vec<_> = candidates.iter().filter(|c| owned(c, &class)).collect();
+            // (Two units can each have a class of the name.)
+            let own = routines.iter().find(|c| c.file_path == class.file_path);
+            let routine = own.or(routines.first().filter(|first| routines.iter().all(|c| c.file_path == first.file_path)));
+            if !routines.is_empty() {
+                return Ok(routine.map(|c| (*c).clone()));
             }
         }
         Ok(None)
     }
 
-    /// `classes`, then what they derive from, nearest first.
-    fn pascal_lineage(&mut self, classes: Vec<Arc<KNode>>) -> Res<Vec<Arc<KNode>>> {
-        let mut lineage = classes;
-        let mut at = 0;
-        while at < lineage.len() && lineage.len() < 40 {
-            for class in self.supertype_nodes(&lineage[at].id.clone())? {
-                if !lineage.iter().any(|c| c.id == class.id) {
-                    lineage.push(class);
-                }
-            }
-            at += 1;
+    /// The class of a member's value, or of an element of it for an indexed one.
+    fn pascal_member_type(&mut self, member: &KNode, indexed: bool) -> Res<Option<Arc<KNode>>> {
+        let text = self.pascal_declared_type_text(member)?;
+        let array = re!(r"(?i)^(?:packed\s+)?array\s*(?:\[[^\]]*\]\s*)?of\s+").find(&text);
+        // An array property's declared type is its element's: `property Items[I: Integer]: TItem`.
+        let head = Self::cached_regex(&format!(r"(?i)\bproperty\s+{}\s*\[", regex::escape(&member.name)))?;
+        let array_property = self.read_file(&member.file_path)
+            .is_some_and(|source| source.line((member.start_line - 1).max(0) as usize).is_some_and(|line| head.is_match(line)));
+        if indexed != (array.is_some() || array_property) {
+            return Ok(None);
         }
-        Ok(lineage)
+        let element = &text[array.map_or(0, |m| m.end())..];
+        // (A generic instance, `TList<TFoo>`, is no class the project declares by that name.)
+        let name = re!(r"^&?([A-Za-z_][\w.]*)(\s*<)?").captures(element).filter(|m| m.get(2).is_none());
+        name.map_or(Ok(None), |name| self.pascal_class_named(&name[1], &member.file_path))
     }
 
     /// How many arguments a call passes, in the list after the called name;

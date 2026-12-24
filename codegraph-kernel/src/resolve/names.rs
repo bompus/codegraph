@@ -1201,10 +1201,10 @@ impl KernelResolver {
         // A Pascal call written through a receiver is not the routine making
         // it, `Attribute[i].Assign(…)` in `THighlighter.Assign`, unless the
         // receiver is of its class: `Child[0].Visit()` in `TNode.Visit`.
-        if r.language == "pascal" && candidates.len() > 1 && candidates.iter().any(|n| n.id == r.from_node_id) {
+        if r.language == "pascal" && candidates.len() > 1 {
             if let Some(routine) = self.pascal_member_receiver_routine(&candidates, r)? {
                 candidates = vec![routine];
-            } else if self.collapsed_non_recursion(r)? {
+            } else if candidates.iter().any(|n| n.id == r.from_node_id) && self.collapsed_non_recursion(r)? {
                 return Ok(None);
             }
         }
