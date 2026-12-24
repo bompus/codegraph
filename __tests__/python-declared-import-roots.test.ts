@@ -119,6 +119,22 @@ pythonpath = [
   'tb/lib/mod_twin.py': MODULE,
   'tb/tests/test_tb.py': tests('tb', 'mod_twin'),
 
+  // Two services that declare one folder beside them: each has it.
+  'both/shared/mod_shared.py': MODULE,
+  'both/a/pyproject.toml': '[tool.pytest.ini_options]\npythonpath = ["../shared"]\n',
+  'both/a/tests/test_a.py': tests('both_a', 'mod_shared'),
+  'both/b/pyproject.toml': '[tool.pytest.ini_options]\npythonpath = ["../shared"]\n',
+  'both/b/tests/test_b.py': tests('both_b', 'mod_shared'),
+
+  // A config in a folder of tests with no folder below it, and one inside a package.
+  'flat/server/mod_flat.py': MODULE,
+  'flat/tests/test_flat.py': tests('flat', 'mod_flat'),
+  'flat/tests/pytest.ini': '[pytest]\npythonpath = ../server\n',
+  'pkg/__init__.py': '',
+  'pkg/lib/mod_pkg.py': MODULE,
+  'pkg/checks/test_pkg.py': tests('pkg', 'mod_pkg'),
+  'pkg/checks/pytest.ini': '[pytest]\npythonpath = ../lib\n',
+
   // Code no config governs does not get a service's root.
   'outside/test_outside.py': tests('outside', 'mod_p_array'),
 };
@@ -282,6 +298,17 @@ describe('Python import roots a project declares', () => {
     it("keeps each service's root to the service that declares it", () => {
       expect(reached(declared, 'ta')).toEqual([['check@ta/lib/mod_twin.py'], ['check@ta/lib/mod_twin.py']]);
       expect(reached(declared, 'tb')).toEqual([['check@tb/lib/mod_twin.py'], ['check@tb/lib/mod_twin.py']]);
+    });
+
+    it('answers every service that declares the same folder', () => {
+      const target = ['check@both/shared/mod_shared.py'];
+      expect(reached(declared, 'both_a')).toEqual([target, target]);
+      expect(reached(declared, 'both_b')).toEqual([target, target]);
+    });
+
+    it('answers a folder of tests that holds the config and no other folder, in a package too', () => {
+      expect(reached(declared, 'flat')).toEqual([['check@flat/server/mod_flat.py'], ['check@flat/server/mod_flat.py']]);
+      expect(reached(declared, 'pkg')).toEqual([['check@pkg/lib/mod_pkg.py'], ['check@pkg/lib/mod_pkg.py']]);
     });
 
     it('does not answer code outside the folder its config is in', () => {

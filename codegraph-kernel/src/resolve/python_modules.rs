@@ -54,7 +54,8 @@ pub(super) struct PythonModules {
     packages: HashSet<String>,
     dirs: HashSet<String>,
     project: HashSet<String>,
-    local: HashMap<String, String>,
+    /// Each root that answers only some folders, and those folders.
+    local: HashMap<String, Vec<String>>,
 }
 
 fn parent(path: &str) -> &str {
@@ -111,8 +112,10 @@ impl PythonModules {
         self.at(&join(root, rel))
     }
     fn add_local(&mut self, root: String, reach: String) {
-        if self.local.get(&root).is_none_or(|old| within(old, &reach)) {
-            self.local.insert(root, reach);
+        let reaches = self.local.entry(root).or_default();
+        if !reaches.iter().any(|old| within(&reach, old)) {
+            reaches.retain(|old| !within(old, &reach));
+            reaches.push(reach);
         }
     }
     /// `(found, may_fallback)`: `may_fallback` is true only when the root
@@ -180,7 +183,7 @@ impl PythonModules {
                     || self
                         .local
                         .get(root)
-                        .is_some_and(|reach| within(importer, reach)))
+                        .is_some_and(|reaches| reaches.iter().any(|reach| within(importer, reach))))
         };
         let roots: Vec<_> = self
             .project
@@ -323,27 +326,21 @@ impl KernelResolver {
                 index.add_local(parent(top).to_string(), parent(top).to_string());
             }
         }
-        let with_subdirs: HashSet<String> = index.dirs.iter().filter(|d| !d.is_empty()).map(|d| parent(d).to_string()).collect();
         for service in index.dirs.clone() {
             let is_service = service.is_empty() || ["setup.py", "pyproject.toml", "setup.cfg"].iter().any(|f| {
                 std::path::Path::new(&pos_resolve(&self.root_abs, &join(&service, f))).is_file()
             });
-            // A tool's own config (`pytest.ini`) may stand where no build config
-            // does: looked for only where it can name a folder below it, outside
-            // packages.
-            let in_package = || std::iter::successors(Some(service.as_str()), |d| Some(parent(d))).take_while(|d| !d.is_empty()).any(|d| index.packages.contains(d));
-            if is_service || with_subdirs.contains(&service) && !in_package() {
-                let root_abs = &self.root_abs;
-                let declared = super::python_import_paths::declared_import_paths(&mut |file| super::query::read_source(pos_resolve(root_abs, &join(&service, file))));
-                for (root, reach) in declared.iter().filter_map(|written| super::python_import_paths::import_root_at(&service, written, non_project)) {
-                    if !index.dirs.contains(&root) {
-                        continue;
-                    }
-                    if reach.is_empty() {
-                        index.project.insert(root);
-                    } else {
-                        index.add_local(root, reach);
-                    }
+            // A tool's own config (`pytest.ini`) may stand where no build config does.
+            let root_abs = &self.root_abs;
+            let declared = super::python_import_paths::declared_import_paths(&mut |file| super::query::read_source(pos_resolve(root_abs, &join(&service, file))));
+            for (root, reach) in declared.iter().filter_map(|written| super::python_import_paths::import_root_at(&service, written, non_project)) {
+                if !index.dirs.contains(&root) {
+                    continue;
+                }
+                if reach.is_empty() {
+                    index.project.insert(root);
+                } else {
+                    index.add_local(root, reach);
                 }
             }
             if !is_service {
@@ -496,7 +493,7 @@ impl KernelResolver {
         let mut local: Vec<_> = index
             .local
             .iter()
-            .map(|(r, s)| format!("{r}\t{s}"))
+            .flat_map(|(r, reaches)| reaches.iter().map(move |s| format!("{r}\t{s}")))
             .collect();
         local.sort();
         Ok(format!(
@@ -658,7 +655,7 @@ mod tests {
         }
         i.project.extend(project.iter().map(|s| s.to_string()));
         i.local
-            .extend(local.iter().map(|(r, s)| (r.to_string(), s.to_string())));
+            .extend(local.iter().map(|(r, s)| (r.to_string(), vec![s.to_string()])));
         i
     }
     #[test]
