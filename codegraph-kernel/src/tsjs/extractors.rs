@@ -947,7 +947,7 @@ impl<'t> Walker<'t> {
     /// for a module-scope declaration (`values_under_owner`, #693), under the
     /// enclosing scope for a local or an assignment. The literal's shorthand
     /// members go to the function-as-value capture the same way.
-    fn extract_owned_object_members(&mut self, obj: Node<'t>, row: u32, kind: &'static str, name: &str, values_under_owner: bool, global: bool) {
+    pub(super) fn extract_owned_object_members(&mut self, obj: Node<'t>, row: u32, kind: &'static str, name: &str, values_under_owner: bool, global: bool) {
         // The members of the module's export object are exported.
         let exported = self.object_path_owners.get(&row).is_some_and(|path| path == "module.exports");
         let held = values_under_owner.then(|| self.enter_owner(row, kind, name, global));
