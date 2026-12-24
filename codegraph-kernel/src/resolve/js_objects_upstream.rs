@@ -5,6 +5,7 @@ use super::js_object_facts_upstream::JsObjectFacts;
 
 pub(super) struct JsObjects {
     pub files: Lru<Rc<JsObjectFacts>>,
+    pub nodes: Lru<Rc<object_literal::FileNodes>>,
     owners: HashMap<String,Option<Arc<KNode>>>,
     /// literalBlockOf, by (holder id, function id).
     literal_blocks: HashMap<(String,String),Option<(i64,i64)>>,
@@ -14,7 +15,7 @@ pub(super) struct JsObjects {
 
 impl Default for JsObjects {
     fn default() -> Self {
-        Self { files: Lru::new(32), owners: HashMap::new(), literal_blocks: HashMap::new(),
+        Self { files: Lru::new(32), nodes: Lru::new(32), owners: HashMap::new(), literal_blocks: HashMap::new(),
             this_callers: HashMap::new(), globals: HashMap::new() }
     }
 }
