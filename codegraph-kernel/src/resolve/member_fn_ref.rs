@@ -95,6 +95,8 @@ impl KernelResolver {
             // nodes, so a field read (`c.Errors`) would match any of the name.
             return match typed {
                 Some(hit) => self.unique_member(hit.map(|c| c.node).into_iter().collect(), r, 0.9),
+                // A local of the package's name is not the package.
+                None if self.is_shadowed_import(root, r)? => Ok(None),
                 None => self.module_function(receiver, member, r),
             };
         }

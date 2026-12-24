@@ -157,6 +157,11 @@ func throughPackage() any {
 func throughPackageClause() any {
 	return run(kit.Render)
 }
+
+func throughLocal() any {
+	kit := opts.Load()
+	return run(kit.Render)
+}
 `,
 };
 
@@ -270,6 +275,10 @@ describe.each(['default', 'wasm'])('a member value and the one function of its n
 
     it("still links a lone function through its package's name where the folder has another", () => {
       expect(values(go, 'throughPackageClause')).toEqual(['Render as kit.Render']);
+    });
+
+    it("links nothing through a local that has the package's name", () => {
+      expect(values(go, 'throughLocal')).toEqual([]);
     });
   });
 });
