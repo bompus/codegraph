@@ -1,6 +1,8 @@
 //! Rust module paths (import-resolver.ts resolveRustPathReference): `crate::`/`self::`/`super::` and bare paths to module files, and crate-root discovery.
 
+use super::rust_scope::RustBound;
 use super::*;
+use rust_paths::{rust_ancestor, rust_at, RustModule};
 
 impl KernelResolver {
     /// The Rust slice of resolveOneInner for pure `::` path refs
@@ -72,6 +74,11 @@ impl KernelResolver {
     pub(super) fn match_rust_path_reference(&mut self, r: &ResolveRefIn) -> Res<Option<KCand>> {
         let path: Vec<String> = r.reference_name.split("::").filter(|s| !s.is_empty()).map(str::to_string).collect();
         if path.len() >= 2 {
+            if let Some((bound, from)) = self.rust_function_use(&path[0], r) {
+                let full: Vec<String> = bound.into_iter().chain(path[1..].iter().cloned()).collect();
+                let items = self.rust_path_items(&full, &from, false, &mut HashSet::new())?;
+                return Ok(items.and_then(|i| i.into_iter().next()).map(|node| KCand { node, confidence: 0.9, resolved_by: "import" }));
+            }
             let from = self.rust_module_at(&r.file_path, r.line, r.column);
             if let Some(items) = self.rust_path_items(&path, &from, false, &mut HashSet::new())? {
                 return Ok(items.into_iter().next().map(|node| KCand { node, confidence: 0.9, resolved_by: "import" }));
@@ -117,6 +124,20 @@ impl KernelResolver {
             confidence: 0.9,
             resolved_by: "import",
         }))
+    }
+
+    /// The path a `use` inside the function around a ref binds `head` to, and
+    /// the module it is written in: it holds there alone, ahead of the file's.
+    fn rust_function_use(&mut self, head: &str, r: &ResolveRefIn) -> Option<(Vec<String>, RustModule)> {
+        if matches!(head, "crate" | "self" | "super" | "Self") {
+            return None;
+        }
+        let mut at = r.clone();
+        at.reference_name = head.to_string();
+        let RustBound::Use { path, use_line, use_col } = self.rust_binding_at(&at)? else { return None };
+        let (source, tree) = self.rust_tree_for(&r.file_path)?;
+        rust_ancestor(rust_at(&tree, source.text(), use_line, use_col), &["block"])?;
+        Some((path, self.rust_module_at(&r.file_path, use_line, use_col)))
     }
 
     /// `use a::b::f as g;` then a bare `g()` or `register(g)`: no node is

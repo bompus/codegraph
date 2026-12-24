@@ -133,15 +133,18 @@ pub fn parse(language: &str, source: &str) -> Result<Tree, String> {
     parser
         .set_language(&grammar)
         .map_err(|e| format!("set_language({language}) failed: {e}"))?;
-    parse_within(&mut parser, source, PARSE_BUDGET.get())
+    let started = Instant::now();
+    let tree = parse_within(&mut parser, source, PARSE_BUDGET.get());
+    PARSE_BUDGET.set(PARSE_BUDGET.get().map(|left| left.saturating_sub(started.elapsed())));
+    tree
 }
 
 thread_local! {
-    /// How long a [`parse`] on this thread may run; unbounded when None.
+    /// How long the next [`parse`] on this thread may run; unbounded when None.
     static PARSE_BUDGET: Cell<Option<Duration>> = const { Cell::new(None) };
 }
 
-/// Run `f` with a budget for each [`parse`] it makes. `f` must not unwind.
+/// Run `f` with one budget for every [`parse`] it makes. `f` must not unwind.
 pub fn with_parse_budget<T>(budget_ms: Option<u32>, f: impl FnOnce() -> T) -> T {
     let previous = PARSE_BUDGET.replace(budget_ms.map(|ms| Duration::from_millis(ms.into())));
     let out = f();
