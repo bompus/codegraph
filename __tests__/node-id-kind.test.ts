@@ -18,11 +18,7 @@ describe('node ids and the walk', () => {
   let dir: string;
   let cg: CodeGraph | undefined;
   beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-node-id-')); });
-  afterEach(() => {
-    cg?.close();
-    cg = undefined;
-    fs.rmSync(dir, { recursive: true, force: true });
-  });
+  afterEach(() => { cg?.close(); cg = undefined; fs.rmSync(dir, { recursive: true, force: true }); });
 
   const index = async (files: Record<string, string>) => {
     for (const [rel, body] of Object.entries(files)) {

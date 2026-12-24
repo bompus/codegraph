@@ -663,9 +663,7 @@ describe('Traversal edge-completeness & limits (#1086–#1090)', () => {
     expect(sub.nodes.size).toBeLessThanOrEqual(3);
   });
 
-  // The breadth-first walk fetches a step's neighbours in batches, only while
-  // it can still keep one, and never those of a kind it was not asked for
-  // (#3408). It used to fetch every neighbour first. What it returns is the same.
+  // It used to fetch every neighbour of a step first; what it returns is the same.
   describe('traverseBFS fetches only the neighbours it can keep', () => {
     const site = (e: Edge) => `${e.source}|${e.target}|${e.kind}|${e.line ?? -1}|${e.column ?? -1}`;
 
@@ -711,10 +709,8 @@ describe('Traversal edge-completeness & limits (#1086–#1090)', () => {
             kept.set(id, next);
             queue.push({ node: next, depth: depth + 1 });
           }
-          if (!seen.has(site(e))) {
-            seen.add(site(e));
-            keptEdges.push(e);
-          }
+          if (!seen.has(site(e))) keptEdges.push(e);
+          seen.add(site(e));
         }
       }
       return { nodes: [...kept.keys()], edges: keptEdges.map(site) };
@@ -788,8 +784,7 @@ describe('Traversal edge-completeness & limits (#1086–#1090)', () => {
 
       // Room for twenty: one batch is fetched, not ten thousand nodes.
       const few = counted(nodes, edges);
-      const kept = few.traverser.traverseBFS('owner', { limit: 21 });
-      expect(kept.nodes.size).toBe(21);
+      expect(few.traverser.traverseBFS('owner', { limit: 21 }).nodes.size).toBe(21);
       expect(few.asked.reduce((sum, call) => sum + call.ids, 0)).toBeLessThanOrEqual(256);
 
       // Asked for methods only: the fields are left where they are.

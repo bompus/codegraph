@@ -2832,10 +2832,8 @@ export class QueryBuilder {
    */
   getOutgoingEdgesToKinds(sourceId: string, kinds: EdgeKind[] | undefined, nodeKinds: readonly NodeKind[]): Edge[] {
     if (nodeKinds.length === 0) return this.getOutgoingEdges(sourceId, kinds);
-    if (!this.stmts.hasEdgesPastBound) {
-      this.stmts.hasEdgesPastBound = this.db.prepare(`SELECT 1 AS wide FROM edges WHERE source = ? LIMIT 1 OFFSET ${WIDE_NODE_EDGES}`);
-    }
-    if (this.stmts.hasEdgesPastBound.get(sourceId) === undefined) return this.getOutgoingEdges(sourceId, kinds);
+    const wide = this.stmts.hasEdgesPastBound ??= this.db.prepare(`SELECT 1 AS wide FROM edges WHERE source = ? LIMIT 1 OFFSET ${WIDE_NODE_EDGES}`);
+    if (wide.get(sourceId) === undefined) return this.getOutgoingEdges(sourceId, kinds);
 
     let sql = 'SELECT * FROM edges WHERE source = ?';
     const params: string[] = [sourceId];
