@@ -1053,7 +1053,7 @@ codegraph telemetry off    # or: CODEGRAPH_TELEMETRY=0, or DO_NOT_TRACK=1
 ```
 
 [`TELEMETRY.md`](TELEMETRY.md) lists every field, with the off-switches and the
-full data-handling story.
+full data-handling story. A build run from a source checkout sends nothing.
 
 ## Verified releases
 

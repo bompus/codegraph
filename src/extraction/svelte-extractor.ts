@@ -255,10 +255,13 @@ export class SvelteExtractor {
       if (coveredRanges.some(([start, end]) => lineIdx >= start && lineIdx <= end)) continue;
 
       const line = lines[lineIdx]!;
+      // The end of the block tag `at` is inside: a `{#` there is text, but a
+      // `{…}` is read for calls (`{@html `<b>${render(x)}</b>`}`).
+      let tagUntil = -1;
       for (let at = line.indexOf('{'); at !== -1; at = line.indexOf('{', at + 1)) {
         const sigil = line[at + 1];
         if (sigil === '#' || sigil === ':' || sigil === '/' || sigil === '@') {
-          const end = tagEnd(line, at);
+          const end = at < tagUntil ? -1 : tagEnd(line, at);
           if (end === -1) continue;
           const tag = line.slice(at + 1, end).trim();
           const names = templateTagNames(tag);
@@ -269,7 +272,7 @@ export class SvelteExtractor {
             if (sigil === ':') top.clear();
             for (const name of names) top.add(name);
           }
-          at = end;
+          tagUntil = end;
           continue;
         }
         exprRegex.lastIndex = at;
