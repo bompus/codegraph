@@ -2843,7 +2843,9 @@ export class QueryBuilder {
     }
     // `;` is the character after `:`, so `kind:` to `kind;` is one kind's ids;
     // what is read is what lies before, between and after the skipped ones.
-    const skipped = NODE_KINDS.filter((kind) => !nodeKinds.includes(kind)).map((kind) => `${kind}:`).sort();
+    // A CFML component's methods have ids that say `function:` (cfml-extractor.ts).
+    const kept = nodeKinds.includes('method') ? [...nodeKinds, 'function'] : nodeKinds;
+    const skipped = NODE_KINDS.filter((kind) => !kept.includes(kind)).map((kind) => `${kind}:`).sort();
     if (skipped.length === 0) return this.getOutgoingEdges(sourceId, kinds);
     // Each stretch has both its ends: with one left open SQLite reads every
     // edge of the source and tests it, instead of seeking.

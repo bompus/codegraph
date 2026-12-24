@@ -92,4 +92,11 @@ describe('node ids and the walk', () => {
     const reached = walk(one('use'), { direction: 'outgoing', nodeKinds: ['method'], limit: 1000, maxDepth: 1 });
     expect(reached.nodes.filter((id) => id.startsWith('expo-module:'))).toHaveLength(300);
   }, 60_000);
+
+  it('a walk keeps the methods of a CFML component, whose ids say function', async () => {
+    const { walk, one } = await index({
+      'Big.cfc': `<cfcomponent>\n<cfscript>\n${lines(300, (i) => `function m${i}() { return ${i}; }`)}\n</cfscript>\n</cfcomponent>\n`,
+    });
+    expect(walk(one('Big'), { direction: 'outgoing', nodeKinds: ['method'], limit: 1000, maxDepth: 1 }).nodes).toHaveLength(301);
+  }, 60_000);
 });
