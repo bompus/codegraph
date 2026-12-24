@@ -37,7 +37,16 @@ pub(super) fn descendant_for_position<'t>(root: TsNode<'t>, text: &str, at: (usi
     let mut node = root;
     'down: loop {
         let mut cursor = node.walk();
-        for c in node.children(&mut cursor) {
+        // From the first child that reaches the row: a file can have as many
+        // functions as it has references to look up. The search finds none
+        // where a hidden node reaches the row by the line break it ends in.
+        let row = tree_sitter::Point::new(at.0, 0);
+        let mut more = cursor.goto_first_child_for_point(row).is_some() || cursor.goto_first_child();
+        while more {
+            let c = cursor.node();
+            if c.start_position().row > at.0 {
+                break;
+            }
             let start = point16(text, c.start_byte(), c.start_position());
             let end = point16(text, c.end_byte(), c.end_position());
             if before(start, at) && !before(end, at) {
@@ -45,6 +54,7 @@ pub(super) fn descendant_for_position<'t>(root: TsNode<'t>, text: &str, at: (usi
                 node = c;
                 continue 'down;
             }
+            more = cursor.goto_next_sibling();
         }
         return node;
     }
@@ -798,5 +808,32 @@ mod tests {
             assert!(!trailing(Some(sig)), "{sig}");
         }
         assert!(!trailing(None));
+    }
+}
+
+#[cfg(test)]
+mod position_tests {
+    use super::*;
+
+    #[test]
+    fn a_position_is_in_the_deepest_node_around_it() {
+        let text = "package p\nfunc a(t *T) {\n\tt.Add(\"é\")\n}\nfunc b(t *T) {\n\n\tif ok {\n\t\tt.Add(`x\ny`)\n\t}\n}\nvar c = 1\n";
+        let mut parser = tree_sitter::Parser::new();
+        parser.set_language(&tree_sitter_go::LANGUAGE.into()).unwrap();
+        let tree = parser.parse(text, None).unwrap();
+        for (row, line) in text.split('\n').enumerate() {
+            for column in 0..=utf16_len(line) {
+                let mut expected = tree.root_node();
+                loop {
+                    let mut cursor = expected.walk();
+                    let within = expected.children(&mut cursor).find(|c| {
+                        before(point16(text, c.start_byte(), c.start_position()), (row, column)) && !before(point16(text, c.end_byte(), c.end_position()), (row, column))
+                    });
+                    let Some(child) = within else { break };
+                    expected = child;
+                }
+                assert_eq!(descendant_for_position(tree.root_node(), text, (row, column)), expected, "{row}:{column}");
+            }
+        }
     }
 }

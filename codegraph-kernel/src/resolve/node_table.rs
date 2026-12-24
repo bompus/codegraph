@@ -526,6 +526,82 @@ impl KBinding {
     }
 }
 
+/// A file's binding rows. Looking a name up at a line visits only the scopes
+/// of the name around it: a large file can bind `err` in every function.
+pub(super) struct Bindings {
+    rows: Vec<KBinding>,
+    by_name: std::cell::OnceCell<HashMap<String, NameScopes>>,
+}
+
+/// A name's rows by where their scopes start, and a tree of their greatest
+/// ends: `ends[size + k]` is the `k`th's, `ends[i]` the greater of `ends[2 * i]`
+/// and `ends[2 * i + 1]`.
+#[derive(Default)]
+struct NameScopes {
+    starts: Vec<(i64, usize)>,
+    ends: Vec<i64>,
+}
+
+impl std::ops::Deref for Bindings {
+    type Target = [KBinding];
+    fn deref(&self) -> &[KBinding] {
+        &self.rows
+    }
+}
+
+impl Bindings {
+    pub(super) fn new(rows: Vec<KBinding>) -> Self {
+        Self { rows, by_name: Default::default() }
+    }
+
+    /// The rows of `name` whose scope holds `line`, in the order of the rows.
+    pub(super) fn around(&self, name: &str, line: i64) -> Vec<&KBinding> {
+        let holds = |r: &KBinding| r.scope_start <= line && line <= r.scope_end;
+        if self.rows.len() < 256 {
+            return self.rows.iter().filter(|r| r.name == name && holds(r)).collect();
+        }
+        let by_name = self.by_name.get_or_init(|| {
+            let mut by_name: HashMap<String, NameScopes> = HashMap::new();
+            for (k, row) in self.rows.iter().enumerate() {
+                match by_name.get_mut(row.name.as_str()) {
+                    Some(scopes) => scopes.starts.push((row.scope_start, k)),
+                    None => drop(by_name.insert(row.name.clone(), NameScopes { starts: vec![(row.scope_start, k)], ends: Vec::new() })),
+                }
+            }
+            for scopes in by_name.values_mut() {
+                scopes.starts.sort_unstable();
+                let size = scopes.starts.len().next_power_of_two();
+                scopes.ends = vec![i64::MIN; 2 * size];
+                for (k, (_, row)) in scopes.starts.iter().enumerate() {
+                    scopes.ends[size + k] = self.rows[*row].scope_end;
+                }
+                for i in (1..size).rev() {
+                    scopes.ends[i] = scopes.ends[2 * i].max(scopes.ends[2 * i + 1]);
+                }
+            }
+            by_name
+        });
+        let Some(NameScopes { starts, ends }) = by_name.get(name) else { return Vec::new() };
+        let started = starts.partition_point(|(start, _)| *start <= line);
+        let size = ends.len() / 2;
+        let mut found = Vec::new();
+        // (tree node, its first leaf, how many leaves it covers)
+        let mut pending = vec![(1usize, 0usize, size)];
+        while let Some((node, first, leaves)) = pending.pop() {
+            if first >= started || ends[node] < line {
+                continue;
+            }
+            if leaves == 1 {
+                found.push(starts[first].1);
+            } else {
+                pending.extend([(2 * node, first, leaves / 2), (2 * node + 1, first + leaves / 2, leaves / 2)]);
+            }
+        }
+        found.sort_unstable();
+        found.into_iter().map(|k| &self.rows[k]).collect()
+    }
+}
+
 /// ImportMapping (import-resolver.ts).
 #[derive(Clone, Debug)]
 pub(super) struct KImport {
