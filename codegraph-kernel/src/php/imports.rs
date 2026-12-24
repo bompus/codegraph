@@ -14,6 +14,60 @@ impl<'t> Walker<'t> {
         self.push_ref_at(from_row, &name, crate::buffers::EDGE_IMPORTS, node);
     }
 
+    /// The path an include names without running code: a string literal, or
+    /// literals appended to the including file's own directory (#3298). None
+    /// for `$var`, interpolation, `$_SERVER['DOCUMENT_ROOT'] . '/x'`. Mirrored
+    /// by phpStaticIncludePath in languages/php.ts.
+    fn static_include_path(&self, node: Node<'t>) -> Option<String> {
+        let mut arg = node.named_child(0)?;
+        if arg.kind() == "parenthesized_expression" {
+            arg = arg.named_child(0)?;
+        }
+        if arg.kind() == "binary_expression" {
+            return self.directory_include_path(arg);
+        }
+        self.literal_text(arg).map(str::to_string)
+    }
+
+    /// A string's text, when it holds no interpolation or escape.
+    fn literal_text(&self, arg: Node<'t>) -> Option<&'t str> {
+        if !matches!(arg.kind(), "string" | "encapsed_string") || named_kids(arg).any(|c| c.kind() != "string_content") {
+            return None;
+        }
+        Some(arg.named_child(0).map_or("", |c| self.text(c)))
+    }
+
+    /// `__DIR__ . '/inc/' . 'a.php'`, with `DIRECTORY_SEPARATOR` read as `/`,
+    /// written relative to the including file: `./inc/a.php`. The appended text
+    /// must start with `/`, or the two run together, and name a file.
+    fn directory_include_path(&self, expr: Node<'t>) -> Option<String> {
+        // `a . b . c` nests to the left.
+        let mut parts = Vec::new();
+        let mut head = expr;
+        while head.kind() == "binary_expression" {
+            if self.text(head.child_by_field_name("operator")?) != "." {
+                return None;
+            }
+            parts.push(head.child_by_field_name("right")?);
+            head = head.child_by_field_name("left")?;
+        }
+        let up = own_directory(self.text(head))?;
+        let mut path = String::new();
+        for part in parts.into_iter().rev() {
+            match self.literal_text(part) {
+                Some(literal) => path.push_str(literal),
+                None if self.text(part).trim_start_matches('\\') == "DIRECTORY_SEPARATOR" => path.push('/'),
+                None => return None,
+            }
+        }
+        if !path.starts_with('/') || path.ends_with('/') {
+            return None;
+        }
+        // PHP reads `//` as `/`.
+        let path = path.split('/').filter(|s| !s.is_empty()).collect::<Vec<_>>().join("/");
+        Some(if up == 0 { format!("./{path}") } else { format!("{}{path}", "../".repeat(up)) })
+    }
+
     pub(super) fn extract_import(&mut self, node: Node<'t>) {
         let kind = node.kind();
         let import_text = self.text(node).trim().to_string();
@@ -24,30 +78,7 @@ impl<'t> Walker<'t> {
             "include_expression" | "include_once_expression" | "require_expression"
                 | "require_once_expression"
         ) {
-            // phpStaticIncludePath: static string literals only; dynamic
-            // forms (`__DIR__ . '/x'`, interpolation) emit NOTHING.
-            let mut arg = node.named_child(0);
-            if let Some(a) = arg {
-                if a.kind() == "parenthesized_expression" {
-                    arg = a.named_child(0);
-                }
-            }
-            let Some(arg) = arg else { return };
-            if !matches!(arg.kind(), "string" | "encapsed_string") {
-                return;
-            }
-            let mut content: Option<Node> = None;
-            for i in 0..arg.named_child_count() {
-                let Some(c) = arg.named_child(i) else { continue };
-                if c.kind() != "string_content" {
-                    return; // interpolation/escape → not a static path
-                }
-                if content.is_none() {
-                    content = Some(c);
-                }
-            }
-            let Some(content) = content else { return };
-            let module_name = self.text(content).to_string();
+            let Some(module_name) = self.static_include_path(node) else { return };
             if module_name.is_empty() {
                 return;
             }
@@ -149,4 +180,9 @@ impl<'t> Walker<'t> {
             None => full.rsplit('\\').next().unwrap_or(full).to_string(),
         }
     }
+}
+
+/// How many directories above the including file's own `head` names.
+fn own_directory(head: &str) -> Option<usize> {
+    head.eq_ignore_ascii_case("__DIR__").then_some(0)
 }
