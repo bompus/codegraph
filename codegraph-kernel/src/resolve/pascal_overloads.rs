@@ -2,24 +2,27 @@
 
 use super::*;
 
-/// The character past a string, a comment or a directive that starts at `at`,
-/// or `at` itself where none does. None when it never ends.
-pub(super) fn past_text(code: &[u8], at: usize) -> Option<usize> {
-    let find = |end: &[u8], from: usize| code.get(from..)?.windows(end.len()).position(|w| w == end).map(|k| from + k + end.len());
+/// The offset past a string, a comment or a directive that starts at `at`,
+/// or `at` itself where none does. A string ends with its line at the latest.
+pub(super) fn past_text(code: &[u8], at: usize) -> usize {
+    let find = |end: &[u8], from: usize| code.get(from..).and_then(|rest| rest.windows(end.len()).position(|w| w == end)).map_or(code.len(), |k| from + k);
     match code[at] {
         // ('' is a quote inside the string, and reads here as two strings side by side.)
-        b'\'' => find(b"'", at + 1),
-        b'{' => find(b"}", at + 1),
-        b'(' if code.get(at + 1) == Some(&b'*') => find(b"*)", at + 2),
+        b'\'' => {
+            let end = find(b"'", at + 1).min(find(b"\n", at + 1));
+            if code.get(end) == Some(&b'\'') { end + 1 } else { end }
+        }
+        b'{' => (find(b"}", at + 1) + 1).min(code.len()),
+        b'(' if code.get(at + 1) == Some(&b'*') => (find(b"*)", at + 2) + 2).min(code.len()),
         b'/' if code.get(at + 1) == Some(&b'/') => find(b"\n", at),
-        _ => Some(at),
+        _ => at,
     }
 }
 
 /// The first character from `at` on that is neither blank nor in a comment.
 fn past_blanks(code: &[u8], mut at: usize) -> Option<usize> {
     while at < code.len() && code[at] != b'\'' {
-        let past = if code[at].is_ascii_whitespace() { at + 1 } else { past_text(code, at)? };
+        let past = if code[at].is_ascii_whitespace() { at + 1 } else { past_text(code, at) };
         if past == at {
             break;
         }
@@ -35,7 +38,7 @@ fn list_parts(text: &str, open: usize, separator: u8) -> Option<Vec<String>> {
     let mut parts = vec![String::new()];
     let (mut depth, mut at) = (0usize, open);
     while at < code.len() {
-        let past = past_text(code, at)?;
+        let past = past_text(code, at);
         if past > at {
             if code[at] == b'\'' {
                 parts.last_mut()?.push_str(&text[at..past]);
@@ -144,7 +147,7 @@ impl KernelResolver {
         let (mut at, mut depth) = (start, 0usize);
         let called = loop {
             code.get(at)?;
-            let past = past_text(code, at)?;
+            let past = past_text(code, at);
             if past > at {
                 at = past;
                 continue;
