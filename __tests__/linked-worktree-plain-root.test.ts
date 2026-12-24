@@ -113,23 +113,42 @@ describe('linked git worktrees below the indexed folder (#3495)', () => {
       expect(scanDirectory(ws).sort()).toEqual(['app/a.ts', 'teams/web/shop/a.ts']);
     });
 
-    it('skips one whose repo is outside the indexed folder', () => {
+    it('indexes one whose repo is outside the indexed folder: no other copy is listed', () => {
       const elsewhere = temp('elsewhere');
       makeRepo(path.join(elsewhere, 'lib'));
       git(path.join(elsewhere, 'lib'), 'worktree', 'add', '-q', path.join(ws, 'lib-review'), '-b', 'review');
-      expect(fs.existsSync(path.join(ws, 'lib-review/a.ts'))).toBe(true);
-      expect(scanDirectory(ws)).toEqual(['app/a.ts']);
+      expect(scanDirectory(ws).sort()).toEqual(['app/a.ts', 'lib-review/a.ts']);
+      // A folder that holds nothing but worktrees.
+      const only = temp('only');
+      for (const topic of ['one', 'two']) git(path.join(elsewhere, 'lib'), 'worktree', 'add', '-q', path.join(only, topic), '-b', topic);
+      expect(scanDirectory(only).sort()).toEqual(['one/a.ts', 'two/a.ts']);
+    });
+
+    it('indexes the worktrees of a bare repo, which has no other checkout', () => {
+      // `git clone --bare <url> ws/.git`, or `app.git`, with the worktrees beside it.
+      for (const bare of ['.git', 'app.git']) {
+        const root = temp('bare');
+        git(ws, 'clone', '-q', '--bare', 'app', path.join(root, bare));
+        for (const topic of ['main-tree', 'topic']) git(path.join(root, bare), 'worktree', 'add', '-q', path.join(root, topic), '-b', topic);
+        expect(scanDirectory(root).sort(), bare).toEqual(['main-tree/a.ts', 'topic/a.ts']);
+      }
     });
 
     it("skips a worktree of a submodule, and one whose pointer is written with Windows's separators", () => {
-      write(path.join(ws, 'common-topic/c.ts'), 'export const c = 1;\n');
-      write(path.join(ws, 'common-topic/.git'), 'gitdir: /repos/host/.git/modules/common/worktrees/common-topic\n');
       // A submodule is named by its path unless told otherwise, so its name can hold a slash.
-      write(path.join(ws, 'core-topic/c.ts'), 'export const c = 1;\n');
-      write(path.join(ws, 'core-topic/.git'), 'gitdir: /repos/host/.git/modules/libs/core/worktrees/core-topic\n');
-      write(path.join(ws, 'win-topic/w.ts'), 'export const w = 1;\n');
-      write(path.join(ws, 'win-topic/.git'), 'gitdir: C:\\repos\\app\\.git\\worktrees\\win-topic\n');
-      expect(scanDirectory(ws)).toEqual(['app/a.ts']);
+      for (const name of ['common', 'libs/core']) {
+        const gitdir = path.join(ws, 'host/.git/modules', name);
+        write(path.join(ws, 'host', name, 's.ts'), 'export const s = 1;\n');
+        write(path.join(ws, 'host', name, '.git'), `gitdir: ${gitdir}\n`);
+        write(path.join(gitdir, 'config'), `[core]\n\tbare = false\n\tworktree = ${path.join(ws, 'host', name)}\n`);
+        const topic = `${path.basename(name)}-topic`;
+        write(path.join(gitdir, 'worktrees', topic, 'commondir'), '../..\n');
+        write(path.join(ws, topic, 'c.ts'), 'export const c = 1;\n');
+        write(path.join(ws, topic, '.git'), `gitdir: ${path.join(gitdir, 'worktrees', topic)}\n`);
+      }
+      const pointer = path.join(ws, 'app-feature/.git');
+      fs.writeFileSync(pointer, fs.readFileSync(pointer, 'utf8').replace(/\//g, '\\'));
+      expect(scanDirectory(ws).sort()).toEqual(['app/a.ts', 'host/common/s.ts', 'host/libs/core/s.ts']);
     });
 
     it('still indexes an ordinary nested repo, a submodule checkout and a folder whose `.git` names no worktree', () => {
@@ -151,13 +170,6 @@ describe('linked git worktrees below the indexed folder (#3495)', () => {
       write(path.join(ws, 'huge/.git'), 'gitdir: /repos/app/.git/worktrees/huge\n');
       fs.truncateSync(path.join(ws, 'huge/.git'), 8 * 1024 ** 3); // sparse: takes no disk
       expect(scanDirectory(ws).sort()).toEqual(['app/a.ts', 'device/n.ts', 'huge/n.ts', 'pipe/n.ts']);
-    });
-
-    it('still indexes the worktrees of a bare repo, which has no other checkout', () => {
-      const root = temp('bare');
-      git(ws, 'clone', '-q', '--bare', 'app', path.join(root, 'app.git'));
-      git(path.join(root, 'app.git'), 'worktree', 'add', '-q', '../main-tree', '-b', 'main-tree');
-      expect(scanDirectory(root)).toEqual(['main-tree/a.ts']);
     });
 
     it('still indexes the root when CodeGraph runs inside a worktree', async () => {
