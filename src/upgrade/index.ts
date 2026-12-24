@@ -31,6 +31,7 @@ import * as path from 'path';
 import * as https from 'https';
 import { spawnSync } from 'child_process';
 import { ansiColorsEnabled } from '../ui/color';
+import { IMPORT_OWN_ARCHIVE_MODULE, windowsPowerShellEnv } from '../windows-powershell';
 
 export const REPO = 'colbymchenry/codegraph';
 export const NPM_PACKAGE = '@colbymchenry/codegraph';
@@ -702,7 +703,15 @@ export const WINDOWS_SWAP_FUNCTION = String.raw`function Install-CodeGraphFiles(
   # to <name>.old-<token>. Any failure puts every file back, so the install is
   # never left half-replaced or without its node.exe.
   $ErrorActionPreference = 'Stop'
-  $stageDir = (Resolve-Path -LiteralPath $Stage).ProviderPath.TrimEnd('\')
+  # Get-ChildItem can write out a short (8.3) folder name, RUNNER~1 as
+  # runneradmin, that Resolve-Path keeps. Paths below are cut by the folder's
+  # length, so take the folder as its own entries are listed.
+  function Get-ListedPath([string]$Dir) {
+    $full = (Resolve-Path -LiteralPath $Dir).ProviderPath.TrimEnd('\')
+    $first = @(Get-ChildItem -LiteralPath $full -Force)[0]
+    if ($first) { $first.FullName.Substring(0, $first.FullName.Length - $first.Name.Length - 1) } else { $full }
+  }
+  $stageDir = Get-ListedPath $Stage
   foreach ($need in 'node.exe', 'bin\codegraph.cmd') {
     if (-not (Test-Path -LiteralPath (Join-Path $stageDir $need))) { throw "The CodeGraph download is incomplete (no $need); nothing was changed." }
   }
@@ -727,7 +736,7 @@ export const WINDOWS_SWAP_FUNCTION = String.raw`function Install-CodeGraphFiles(
   $done = $false; $at = $Dest
   try {
     if (-not (Test-Path -LiteralPath $Dest)) { [void][IO.Directory]::CreateDirectory($Dest); [void]$undo.Add(@($Dest)) }
-    $destDir = (Resolve-Path -LiteralPath $Dest).ProviderPath.TrimEnd('\')
+    $destDir = Get-ListedPath $Dest
     foreach ($f in @(Get-ChildItem -LiteralPath $destDir -Recurse -Force -File)) {
       if (-not $files.ContainsKey($f.FullName.Substring($destDir.Length)) -and $f.Name -notmatch $asideName) {
         $at = $f.FullName; Move-Logged $at "$at.old-$token"
@@ -759,6 +768,7 @@ export const WINDOWS_SWAP_FUNCTION = String.raw`function Install-CodeGraphFiles(
   }
   # Delete what this run and earlier ones renamed aside. A file a running
   # process still holds can't be deleted yet; the next install retries it.
+  $destDir = Get-ListedPath $destDir # a new install's folder was empty before
   foreach ($f in @(Get-ChildItem -LiteralPath $destDir -Recurse -Force -File -ErrorAction SilentlyContinue)) {
     if ($f.Name -match $asideName) { try { [IO.File]::Delete($f.FullName) } catch {} }
   }
@@ -789,6 +799,10 @@ export function buildWindowsUpgradeScript(bundleRoot: string, version: string, a
   // WINDOWS_UPGRADE_DAMAGED when the rollback could not restore every file.
   return [
     `$ErrorActionPreference='Stop'`,
+    // With no console to draw on (an agent, a pipe), PowerShell writes every
+    // progress update to stderr as CLIXML: about 30 KB for each megabyte
+    // downloaded, around the one line that says what went wrong (#3502).
+    `if ([Console]::IsOutputRedirected -or [Console]::IsErrorRedirected) { $ProgressPreference='SilentlyContinue' }`,
     WINDOWS_SWAP_FUNCTION,
     `$dest=${psQuote(bundleRoot)}`,
     `$url=${psQuote(url)}`,
@@ -796,14 +810,16 @@ export function buildWindowsUpgradeScript(bundleRoot: string, version: string, a
     `$stage=Join-Path (Split-Path -Parent $dest) ('.staging-'+[guid]::NewGuid().ToString('N').Substring(0,8))`,
     `$code=0`,
     `try {`,
-    `  Write-Host "Downloading $url"`,
+    // Not Write-Host: with no console its text also goes to stderr as a CLIXML record.
+    `  [Console]::Out.WriteLine("Downloading $url")`,
     `  New-Item -ItemType Directory -Force -Path $tmp | Out-Null`,
     `  $zip=Join-Path $tmp 'cg.zip'`,
     `  Invoke-WebRequest -Uri $url -OutFile $zip`,
+    ...IMPORT_OWN_ARCHIVE_MODULE.map((line) => `  ${line}`),
     `  Expand-Archive -Path $zip -DestinationPath $stage -Force`,
     `  $inner=Join-Path $stage 'codegraph-${target}'`,
     `  Install-CodeGraphFiles $(if(Test-Path $inner){$inner}else{$stage}) $dest`,
-    `  Write-Host "Installed CodeGraph ${version} to $dest"`,
+    `  [Console]::Out.WriteLine("Installed CodeGraph ${version} to $dest")`,
     `} catch {`,
     `  [Console]::Error.WriteLine($_.Exception.Message)`,
     `  $code=if($_.Exception.Data['codegraphDamaged']){${WINDOWS_UPGRADE_DAMAGED}}else{1}`,
@@ -825,7 +841,9 @@ function upgradeWindowsBundle(
   // parses it. Encoding sidesteps all shell quoting — the canonical approach.
   const encoded = Buffer.from(script, 'utf16le').toString('base64');
   deps.log(c.dim(`Downloading and installing ${latest}…`));
-  const code = deps.run('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded]);
+  // Without the module path a PowerShell 7 parent leaves in the environment
+  // (#3436): see windowsPowerShellEnv.
+  const code = deps.run('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded], windowsPowerShellEnv());
   if (code !== 0) {
     // The script has already printed what went wrong and what to do.
     if (code === WINDOWS_UPGRADE_DAMAGED) {

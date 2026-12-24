@@ -744,6 +744,16 @@ if site.language == "dart" && site.reference_kind == "calls" {
         Ok(file.stmts.iter().any(|(i, s)| file.scope[*i] == Some(h) && !re!(r"^\s*(?:async\s+)?def\b").is_match(s) && binds(s)))
     }
 
+    /// Whether a Python file binds `name` at its own level: a function, a
+    /// class, an import, an assignment, a loop, `with` or `except` target.
+    /// Nothing in a function or a class body counts.
+    pub(super) fn python_module_binds(&mut self, file_path: &str, name: &str) -> Res<bool> {
+        let Some(source) = self.read_file(file_path) else { return Ok(true) };
+        let file = source.python_file();
+        let binds = python_binder(name, true)?;
+        Ok(file.stmts.iter().any(|(i, s)| file.scope[*i].is_none() && binds(s)))
+    }
+
     /// Whether a Python method is a property (`@property`, `@cached_property`,
     /// `@<name>.setter`), an attribute read rather than the method called.
     fn python_property(&mut self, method: &KNode) -> Res<bool> {

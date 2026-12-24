@@ -291,7 +291,7 @@ impl KernelResolver {
 
     /// csharpSupertypesOf: the simple names a C# type's declarations (every
     /// `partial` one) derive from, read from `class X : Base, IFoo` heads.
-    fn csharp_supertypes_of(&mut self, type_name: &str) -> Res<Rc<Vec<String>>> {
+    pub(super) fn csharp_supertypes_of(&mut self, type_name: &str) -> Res<Rc<Vec<String>>> {
         if let Some(hit) = self.csharp_supers_memo.get(type_name) {
             return Ok(hit.clone());
         }
