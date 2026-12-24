@@ -408,21 +408,8 @@ impl KernelResolver {
             _ => file.scope.get(at).copied().flatten(),
         };
         for d in file.functions_around(start) {
-            let mut own = Vec::new();
-            // A one-line body (`def cb(pool): conn = Decoy(); …`) sits on
-            // the header's own line.
-            if let Some((_, h)) = file.stmt(d) {
-                if let Some(body) = header_colon(h).map(|at| &h[at + 1..]).filter(|b| !b.trim().is_empty()) {
-                    own.extend(python_stmt_bindings(body, body, name, d)?);
-                }
-            }
-            for (k, (i, code)) in file.stmts.iter().enumerate() {
-                if file.scope[*i] != Some(d) || !mentions(code, name) {
-                    continue;
-                }
-                let raw = python_raw_stmt(file, &src, k);
-                own.extend(python_stmt_bindings(code, &raw, name, *i)?);
-            }
+            let state = self.python_scope_state(file_path, d, name)?;
+            let own = &state.1;
             if own.contains(&PyBinding::Global) {
                 return Ok(false);
             }
