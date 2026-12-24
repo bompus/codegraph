@@ -189,7 +189,7 @@ export default {
   });
 
   it.each([['mutations first', false], ['actions first', true]])('tells an action from the mutation of its name in one whole module, %s', async (_, actionsFirst) => {
-    const mutations = "  mutations: {\n    // a lone { in a comment, and one in a string\n    check(state, text) { state.shut = /}/.test(text) ? `}, it's` : '}'; },\n    login(state, user) { state.user = user || '{'; },\n  },\n";
+    const mutations = "  mutations: {\n    // a lone { in a comment, and one in a string\n    check(state, text) { state.shut = /}/.test(text) ? `}, it's ${text ? `{${'}'}` : ''}` : '}'; },\n    setBase(state, url) { state.base = url.replace(/\\/*$/, '') /* it's } */; }, // {\n    login(state, user) { state.user = user || '{'; },\n  },\n";
     const actions = "  actions: {\n    trim({ state }) { return `${state.user} }` + String(/[}]/); },\n    login({ commit }, user) { commit('login', user); },\n  },\n";
     const getters = '  getters: {\n    login(state) { return state.user; },\n  },\n';
     fs.mkdirSync(path.join(dir, 'store', 'modules'), { recursive: true });
