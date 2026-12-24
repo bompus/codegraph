@@ -31,6 +31,7 @@ import { Worker } from 'worker_threads';
 import { extractFromSource } from '../src/extraction';
 import { initGrammars, loadGrammarsForLanguages } from '../src/extraction/grammars';
 import { kernelRoutes, resetKernelForTests } from '../src/extraction/kernel';
+import { requireKernel } from '../src/extraction/kernel/loader';
 import type { Language } from '../src/types';
 
 const REPO = path.resolve(__dirname, '..');
@@ -285,5 +286,32 @@ describe.skipIf(!kernelBuilt || process.env.CODEGRAPH_KERNEL === '0')('kernel de
 describe.skipIf(!expectKernel)('kernel presence (CODEGRAPH_KERNEL_EXPECT=1)', () => {
   it('the staged .node exists so the deep-nesting suite actually ran', () => {
     expect(kernelBuilt).toBe(true);
+  });
+});
+
+/**
+ * A walker stores the callee of every call, and in `a.b().b()…` that is the rest
+ * of the chain: gigabytes for a file of a few hundred kilobytes. The kernel
+ * holds each extraction to a budget (stack.rs `arena_budget_for`) and defers.
+ */
+describe.runIf(kernelBuilt)('a long call chain stays within the kernel memory budget', () => {
+  const CHAINS: Array<[Language, string, string, string]> = [
+    ['java', 'class X { void m() { a', '.b()', '; } }\n'],
+    ['python', 'def g():\n    return f', '()', '\n'],
+    ['csharp', 'class X { void M() { a', '.B()', '; } }\n'],
+    ['rust', 'fn g() { format!("{}", f', '()', '); }\n'],
+    ['ruby', 'def g\n  a', '.b()', '\nend\n'],
+  ];
+  it('a chain in a Rust macro, whose names are collected first', () => {
+    const refs = () => requireKernel().rustMacroRefs!(`fn g() { format!("{}", f${'()'.repeat(50_000)}); }\n`);
+    expect(refs).toThrow(/^defer: the walk passed its arena budget/);
+  });
+
+  it.each(CHAINS)('%s', (language, open, link, close) => {
+    const kernel = requireKernel();
+    expect(() => kernel.extractFile(`x.${EXT[language]}`, open + link.repeat(100_000 / link.length) + close, language))
+      .toThrow(/^defer: the walk passed its arena budget/);
+    // The next file on the thread is read as ever.
+    expect(kernel.extractFile(`x.${EXT[language]}`, open + link.repeat(3) + close, language).nodes.length).toBeGreaterThan(0);
   });
 });

@@ -49,7 +49,7 @@ import type {
   IndexResult,
   SyncResult,
 } from './extraction';
-import type { ReferenceResolver, ResolutionResult } from './resolution';
+import type { ModuleConfigSnapshot, ReferenceResolver, ResolutionResult } from './resolution';
 import { GraphTraverser, GraphQueryManager } from './graph';
 import type { CallSiteRow } from './graph';
 import { findNamedCopybooks, type NamedCopybook } from './graph/cobol-copybooks';
@@ -390,7 +390,7 @@ export class CodeGraph {
     // Open the live file FIRST — if that throws (e.g. mid-recreate), the old
     // handle stays in place and the caller retries on the next query, rather
     // than leaving this instance with no connection at all.
-    const fresh = DatabaseConnection.open(dbPath, { readOnly: this.db.readOnly });
+    const fresh = DatabaseConnection.open(dbPath, { readOnly: this.db.readOnly, compactConnection: this.db.compactConnection });
     const stale = this.db;
     this.db = fresh;
     this.queries = new QueryBuilder(fresh.getDb());
@@ -1148,15 +1148,20 @@ export class CodeGraph {
   private stampModuleConfigSnapshot(): void {
     try {
       const stored = this.queries.getMetadata(MODULE_CONFIG_METADATA_KEY);
-      this.queries.setMetadata(MODULE_CONFIG_METADATA_KEY, JSON.stringify(this.resolver.getModuleConfigSnapshot(stored, true)));
+      this.queries.setMetadata(MODULE_CONFIG_METADATA_KEY, JSON.stringify(this.resolver.getModuleConfigSnapshot(stored, true, true)));
     } catch { /* metadata is advisory */ }
   }
 
-  /** The same, only when the snapshot differs from the stored one: a config changed, or resolution read one the index had not recorded. */
-  private stampModuleConfigSnapshotIfMoved(): void {
+  /**
+   * The same, only when the snapshot differs from the stored one: a config
+   * changed, or resolution read one the index had not recorded. `checked` is
+   * what the sync compared with the index's, and so has acted on.
+   */
+  private stampModuleConfigSnapshotIfMoved(checked: ModuleConfigSnapshot): void {
     try {
       const stored = this.queries.getMetadata(MODULE_CONFIG_METADATA_KEY);
-      const now = JSON.stringify(this.resolver.getModuleConfigSnapshot(stored));
+      const known = { ...resolution().parseModuleConfigSnapshot(stored), ...checked };
+      const now = JSON.stringify(this.resolver.getModuleConfigSnapshot(JSON.stringify(known)));
       if (now !== stored) this.queries.setMetadata(MODULE_CONFIG_METADATA_KEY, now);
     } catch { /* metadata is advisory */ }
   }
@@ -1797,12 +1802,14 @@ export class CodeGraph {
         // re-opened for the sweep below, as a moved workspace map re-opens
         // the ES-module imports. A handful of small files, read on every sync.
         // An index stamped by an older engine has no snapshot: record one.
+        let checkedConfigs: ModuleConfigSnapshot = {};
         {
           const tConfig = Date.now();
           if (walValve) { walValve.stop(); await walValve.drain(); }
           try {
             const stored = this.queries.getMetadata(MODULE_CONFIG_METADATA_KEY);
-            const snapshot = this.resolver.getModuleConfigSnapshot(stored, result.filesAdded > 0 || result.filesRemoved > 0);
+            const snapshot = this.resolver.getModuleConfigSnapshot(stored, result.filesAdded > 0 || result.filesRemoved > 0, fullReconcile);
+            checkedConfigs = snapshot;
             const changed = stored === null ? [] : resolution().changedModuleConfigs(resolution().parseModuleConfigSnapshot(stored), snapshot);
             if (changed.length > 0) {
               this.resolver.resetModuleConfig();
@@ -2073,7 +2080,7 @@ export class CodeGraph {
         if (fullReconcile && result.filesChecked > 0) this.pendingFullReconcile = false;
         // The config files this sync's resolution read join the snapshot, and
         // a changed one is recorded as it is now (#2977).
-        this.stampModuleConfigSnapshotIfMoved();
+        this.stampModuleConfigSnapshotIfMoved(checkedConfigs);
         result.durationMs = Date.now() - startedAt;
         return result;
       } finally {
