@@ -161,6 +161,9 @@ pub struct KernelResolverConfig {
     pub scoped_aliases: Option<Vec<KernelScopedAliasIn>>,
     pub workspaces: Option<KernelWorkspaceIn>,
     pub go_modules: Option<Vec<KernelGoModule>>,
+    /// The folder PHP's `$_SERVER['DOCUMENT_ROOT']` names, project-relative
+    /// ('' for the root): the project's `codegraph.json` `webRoot`.
+    pub php_web_root: Option<String>,
     /// Already-resolved compile_commands include dirs (may be empty →
     /// the kernel applies the same hardcoded fallback as the TS path).
     pub cpp_include_dirs: Option<Vec<String>>,
@@ -718,6 +721,7 @@ pub struct KernelResolver {
     scoped_aliases: Vec<KernelScopedAliasIn>,
     workspaces: Option<WorkspaceK>,
     go_modules: Vec<KernelGoModule>,
+    php_web_root: Option<String>,
     cpp_include_dirs: Vec<String>,
     node_builtins: HashSet<String>,
     frameworks_active: bool,
@@ -1143,6 +1147,7 @@ impl KernelResolver {
             scoped_aliases: config.scoped_aliases.unwrap_or_default(),
             workspaces,
             go_modules: config.go_modules.unwrap_or_default(),
+            php_web_root: config.php_web_root,
             cpp_include_dirs,
             node_builtins: config.node_builtin_specifiers.into_iter().collect(),
             frameworks_active: config.frameworks_active,

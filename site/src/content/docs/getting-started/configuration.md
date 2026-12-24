@@ -95,3 +95,22 @@ Re-index (`codegraph index`) after adding or changing `includeIgnored`.
 ## Where data lives
 
 Per-project data lives in a `.codegraph/` directory at your project root, containing the SQLite database (`codegraph.db`). Nothing leaves your machine.
+
+## PHP includes from the web root
+
+PHP code often loads files from the folder the web server serves, as in
+`require $_SERVER['DOCUMENT_ROOT'] . '/inc/header.php'`. That folder is set in
+the server's configuration, not in your code, so CodeGraph links these
+includes only once you name it in `codegraph.json`:
+
+```json
+{
+  "webRoot": "public"
+}
+```
+
+The folder is relative to the project root, like `"public"`, `"web"` or
+`"htdocs"`, or `"."` for the root itself. Without the setting these includes
+link to nothing rather than to a guess, which could be a different file of the
+same name. The next sync applies a change to `webRoot`. Includes built from the
+including file's own folder, like `__DIR__ . '/inc/a.php'`, need no setting.

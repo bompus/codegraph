@@ -86,6 +86,11 @@ class Conv
     public static function toCents($amount) { return $amount * 100; }
 }
 `,
+  'src/Guard.php': `<?php
+class Store { public function run() {} }
+class Other { public function run() {} }
+function guarded($value) { if ($value instanceof Store) { $value->RUN(); } }
+`,
   'src/Shop/Cart.php': `<?php
 namespace App\\Shop;
 
@@ -139,5 +144,9 @@ describe('PHP method names are matched without regard to case (#3297)', () => {
   it('a static call through a use import or a fully qualified class name, in another case', () => {
     expect(callees('App\\Shop::Cart::imported')).toEqual(['App\\Money::Conv::toCents']);
     expect(callees('App\\Shop::Cart::qualified')).toEqual(['App\\Money::Conv::toCents']);
+  });
+
+  it('a call an instanceof guard types, in another case', () => {
+    expect(callees('guarded')).toEqual(['Store::run']);
   });
 });
