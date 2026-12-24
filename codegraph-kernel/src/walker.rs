@@ -120,6 +120,17 @@ pub(crate) fn named_kids<'t>(node: Node<'t>) -> impl Iterator<Item = Node<'t>> {
     kids(node).filter(|c| c.is_named())
 }
 
+/// The decorators and annotations written right before `decl` among its
+/// siblings, nearest first; `step_over` names kinds that don't end the run.
+/// Found from the declaration: its place among its parent's children, counted
+/// from the first, costs a file of declarations the square of its size.
+pub(crate) fn decorators_before<'t>(decl: Node<'t>, step_over: &[&str]) -> Vec<Node<'t>> {
+    std::iter::successors(decl.prev_named_sibling(), |s| s.prev_named_sibling())
+        .filter(|s| !step_over.contains(&s.kind()))
+        .take_while(|s| matches!(s.kind(), "decorator" | "annotation" | "marker_annotation"))
+        .collect()
+}
+
 /// The node cap on every value-reference DFS (shadow prune and emission),
 /// matching the TS side's MAX_VALUE_REF_NODES.
 pub(crate) const MAX_VALUE_REF_NODES: usize = 20_000;

@@ -512,11 +512,9 @@ impl<'t> Walker<'t> {
     fn is_async_of(&self, node: Node<'t>) -> bool {
         if let Some(next) = node.next_named_sibling() {
             if next.kind() == "function_body" {
-                for i in 0..next.child_count() {
-                    if let Some(c) = next.child(i) {
-                        if c.kind() == "async" {
-                            return true;
-                        }
+                for c in crate::walker::kids(next) {
+                    if c.kind() == "async" {
+                        return true;
                     }
                 }
             }
@@ -527,11 +525,9 @@ impl<'t> Walker<'t> {
     /// isStatic (dart.ts:234-243).
     fn is_static_of(&self, node: Node<'t>) -> bool {
         if node.kind() == "method_signature" {
-            for i in 0..node.child_count() {
-                if let Some(c) = node.child(i) {
-                    if c.kind() == "static" {
-                        return true;
-                    }
+            for c in crate::walker::kids(node) {
+                if c.kind() == "static" {
+                    return true;
                 }
             }
         }
@@ -1134,29 +1130,8 @@ impl<'t> Walker<'t> {
         // A `declaration`-wrapped member's annotations precede the wrapper,
         // and the comments between annotations and declaration are stepped over.
         let anchor = self.declaration_wrapper(decl).unwrap_or(decl);
-        if let Some(parent) = anchor.parent() {
-            let decl_start = anchor.start_byte();
-            let mut decl_idx: Option<usize> = None;
-            for i in 0..parent.named_child_count() {
-                if let Some(sib) = parent.named_child(i) {
-                    if sib.start_byte() == decl_start {
-                        decl_idx = Some(i);
-                        break;
-                    }
-                }
-            }
-            if let Some(di) = decl_idx {
-                for j in (0..di).rev() {
-                    let Some(sib) = parent.named_child(j) else { continue };
-                    if DECORATOR_STEP_OVER.contains(&sib.kind()) {
-                        continue;
-                    }
-                    if !matches!(sib.kind(), "decorator" | "annotation" | "marker_annotation") {
-                        break;
-                    }
-                    self.consider_decorator(sib, decorated_row);
-                }
-            }
+        for sib in crate::walker::decorators_before(anchor, DECORATOR_STEP_OVER) {
+            self.consider_decorator(sib, decorated_row);
         }
     }
 

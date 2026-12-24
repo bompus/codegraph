@@ -201,8 +201,7 @@ impl<'t> Walker<'t> {
                 }
             }
             "object_pattern" | "array_pattern" => {
-                for i in 0..p.named_child_count() {
-                    let Some(c) = p.named_child(i) else { continue };
+                for c in crate::walker::named_kids(p) {
                     match c.kind() {
                         "shorthand_property_identifier_pattern" => {
                             let name = self.text(c).to_string();
@@ -300,8 +299,7 @@ impl<'t> Walker<'t> {
         stack_guard!();
         let mut out = Vec::new();
         if p.kind() == "object_pattern" {
-            for i in 0..p.named_child_count() {
-                let Some(c) = p.named_child(i) else { continue };
+            for c in crate::walker::named_kids(p) {
                 match c.kind() {
                     "shorthand_property_identifier_pattern" => {
                         out.push((self.text(c).to_string(), c));
@@ -336,8 +334,7 @@ impl<'t> Walker<'t> {
             return false;
         }
         let Some(args) = value.child_by_field_name("arguments") else { return false };
-        for i in 0..args.named_child_count() {
-            let Some(arg) = args.named_child(i) else { continue };
+        for arg in crate::walker::named_kids(args) {
             if arg.kind() != "arrow_function" {
                 continue;
             }
