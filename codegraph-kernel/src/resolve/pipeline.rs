@@ -1331,7 +1331,7 @@ if super::lang_scope::is_dart_member_read(r) {
         //   builtin/external → CFML/jvm/razor/phpStatic arms all dead →
         //   prefilter → frameworks (TS) → boundReceiver (dead) → chain guard
         //   (dead) → viaImport → name-match → post-checks → first-max.
-        if self.is_built_in_or_external(r) {
+        if self.is_built_in_or_external(r) || (r.language == "python" && self.python_unbound_builtin(r)?) {
             return Ok(ResolveOutcome::unresolved());
         }
         // `function_ref` (#756) has a dedicated, strictly-gated TS path that
