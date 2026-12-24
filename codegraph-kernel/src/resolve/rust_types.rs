@@ -436,7 +436,8 @@ impl KernelResolver {
                 Ok(None)
             }
             "tuple_pattern" | "slice_pattern" => {
-                for (i, c) in rust_children(pattern).into_iter().enumerate() {
+                let places = (0..pattern.child_count()).filter_map(|i| pattern.child(i)).filter(|n| n.is_named() || n.kind() == "_");
+                for (i, c) in places.enumerate() {
                     let ty = value.as_ref().and_then(|v| {
                         let t = v.text.trim().trim_start_matches('&').trim();
                         let t = t.strip_prefix('(')?.strip_suffix(')')?;
@@ -650,13 +651,18 @@ impl KernelResolver {
                 "function_item" | "function_signature_item" | "closure_expression"
             ) {
                 if let Some(params) = scope.child_by_field_name("parameters") {
-                    for param in rust_children(params) {
+                    let params = rust_children(params);
+                    let only = params.len() == 1 && scope.kind() == "closure_expression";
+                    for param in params {
                         let pattern = param.child_by_field_name("pattern").unwrap_or(param);
-                        let ty = param.child_by_field_name("type").map(|t| Written {
+                        let mut ty = param.child_by_field_name("type").map(|t| Written {
                             text: rust_text(t, text).into(),
                             file: file.into(),
                             at: scope.start_byte(),
                         });
+                        if ty.is_none() && only && pattern_mentions(pattern, name, text) {
+                            ty = self.rust_closure_item(scope, text, file, r, depth + 1)?;
+                        }
                         if let Some(w) =
                             self.rust_pattern_type(pattern, name, ty, r, text, depth + 1)?
                         {
@@ -880,6 +886,14 @@ impl KernelResolver {
                         } else {
                             w
                         }));
+                    }
+                    // Still the `Option` or `Result` it is called on, borrowed, copied or moved out.
+                    if matches!(name, "as_deref" | "as_deref_mut" | "take" | "cloned" | "copied")
+                        && args.is_empty()
+                        && matches!(leaf, "Option" | "Result")
+                        && !self.rust_project_named(leaf)?
+                    {
+                        return Ok(Some(w));
                     }
                     if matches!(name, "unwrap" | "expect") && matches!(leaf, "Option" | "Result") {
                         return Ok(type_args.first().map(|x| w.with(x.clone())));
@@ -1179,6 +1193,52 @@ impl KernelResolver {
         }
         Ok(None)
     }
+    /// What a closure's only parameter is when no type is written on it: what
+    /// the std method the closure is handed to passes it. `rpc.as_mut()
+    /// .is_none_or(|r| …)` passes the `Option`'s value, `xs.iter()
+    /// .for_each(|x| …)` an item, `res.map_err(|e| …)` the error. None for a
+    /// closure bound to a name or handed to a free function, and where the
+    /// receiver is not std's own: a project type's `map` takes what it says.
+    fn rust_closure_item(
+        &mut self,
+        closure: tree_sitter::Node<'_>,
+        text: &str,
+        file: &str,
+        r: &ResolveRefIn,
+        depth: usize,
+    ) -> Res<Option<Written>> {
+        let Some(arguments) = closure.parent().filter(|n| n.kind() == "arguments") else { return Ok(None) };
+        let Some(mut function) = arguments.parent().and_then(|call| call.child_by_field_name("function")) else { return Ok(None) };
+        if function.kind() == "generic_function" {
+            function = function.child_by_field_name("function").unwrap_or(function);
+        }
+        let (Some(receiver), Some(method)) = (function.child_by_field_name("value"), function.child_by_field_name("field")) else { return Ok(None) };
+        let first = rust_children(arguments).first().is_some_and(|n| n.id() == closure.id());
+        let error = match rust_text(method, text) {
+            "map_err" | "or_else" | "is_err_and" | "inspect_err" | "unwrap_or_else" => true,
+            "map_or_else" => first,
+            "map_or" => {
+                if first { return Ok(None); }
+                false
+            }
+            "map" | "and_then" | "filter" | "for_each" | "try_for_each" | "any" | "all" | "find" | "find_map" | "filter_map"
+            | "flat_map" | "position" | "rposition" | "inspect" | "take_while" | "skip_while" | "map_while" | "partition"
+            | "retain" | "retain_mut" | "max_by_key" | "min_by_key" | "sort_by_key" | "sort_by_cached_key"
+            | "sort_unstable_by_key" | "dedup_by_key" | "is_some_and" | "is_none_or" | "is_ok_and" => false,
+            _ => return Ok(None),
+        };
+        if !error {
+            if let Some(item) = self.rust_iter_type(receiver, text, file, r, depth + 1)? {
+                return Ok(Some(item));
+            }
+        }
+        let Some(value) = self.rust_expr_type(receiver, text, file, r, depth + 1)? else { return Ok(None) };
+        let (head, args, _) = type_head(&value.text);
+        if head.rsplit("::").next() != Some("Result") || self.rust_project_named("Result")? {
+            return Ok(None);
+        }
+        Ok(args.get(usize::from(error)).map(|side| value.with(side.clone())))
+    }
     fn rust_iter_type(
         &mut self,
         value: tree_sitter::Node<'_>,
@@ -1207,10 +1267,21 @@ impl KernelResolver {
                     }
                     if matches!(
                         name,
-                        "iter" | "iter_mut" | "into_iter" | "keys" | "values" | "values_mut"
+                        "iter" | "iter_mut" | "into_iter" | "drain" | "keys" | "into_keys" | "values" | "values_mut" | "into_values"
                     ) {
                         if let Some(w) = self.rust_expr_type(base, text, file, r, depth + 1)? {
-                            return Ok(self.rust_item_type(&w, Some(name)));
+                            if let Some(item) = self.rust_item_type(&w, Some(name)) {
+                                return Ok(Some(item));
+                            }
+                        }
+                    }
+                    // Hands on the items of what it is called on.
+                    if matches!(
+                        name,
+                        "rev" | "copied" | "cloned" | "skip" | "take" | "step_by" | "peekable" | "by_ref" | "fuse" | "filter" | "inspect" | "skip_while" | "take_while"
+                    ) {
+                        if let Some(item) = self.rust_iter_type(base, text, file, r, depth + 1)? {
+                            return Ok(Some(item));
                         }
                     }
                 }
@@ -1219,6 +1290,16 @@ impl KernelResolver {
         let Some(w) = self.rust_expr_type(value, text, file, r, depth + 1)? else {
             return Ok(None);
         };
+        // A std iterator by name, `std::slice::Iter<'_, T>` or `hash_map::Iter<'_, K, V>`.
+        let leaf = type_leaf(&w.text);
+        if matches!(leaf.as_str(), "Iter" | "IterMut" | "IntoIter" | "Drain") && !self.rust_project_named(&leaf)? {
+            let args: Vec<_> = type_head(&w.text).1.into_iter().filter(|a| !a.starts_with('\'')).collect();
+            return Ok(match args.as_slice() {
+                [item] => Some(w.with(item.clone())),
+                [key, value] => Some(w.with(format!("({key},{value})"))),
+                _ => None,
+            });
+        }
         Ok(self.rust_item_type(&w, None))
     }
     fn rust_item_type(&self, w: &Written, projection: Option<&str>) -> Option<Written> {
@@ -1232,8 +1313,8 @@ impl KernelResolver {
         }
         if matches!(leaf, "HashMap" | "BTreeMap") {
             return match projection {
-                Some("keys") => args.first().map(|s| w.with(s.clone())),
-                Some("values" | "values_mut") => args.get(1).map(|s| w.with(s.clone())),
+                Some("keys" | "into_keys") => args.first().map(|s| w.with(s.clone())),
+                Some("values" | "values_mut" | "into_values") => args.get(1).map(|s| w.with(s.clone())),
                 _ => Some(w.with(format!("({},{})", args.first()?, args.get(1)?))),
             };
         }
