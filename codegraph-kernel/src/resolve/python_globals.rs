@@ -91,10 +91,9 @@ pub(super) enum PyBinding {
     /// `name = value` or `name: T [= value]` with one plain target: the
     /// annotation, the value's code, and the statement's line.
     Assign { ty: Option<String>, value: String, line: usize },
-    /// `with Client() as name` (or `async with`): the item's code, and the statement's line.
-    With { value: String, is_async: bool, line: usize },
-    /// `for name in xs:`, and the statement's line.
-    Loop { line: usize },
+    /// `for name in xs:`, `with Client() as name:` or `with pair() as (a, name):`,
+    /// and the statement's line.
+    Target { line: usize },
     /// An import that binds the name.
     Import,
     /// A `def` or `class` of the name.
@@ -1036,12 +1035,12 @@ fn python_stmt_bindings(code: &str, raw: &str, name: &str, line: usize) -> Res<V
         out.push(python_with_item(code, name, line).unwrap_or(PyBinding::Other));
     }
     if as_targets(code).iter().any(|t| t.starts_with(['(', '[']) && bare_word(t, name)) {
-        out.push(PyBinding::Other);
+        out.push(python_with_item(code, name, line).unwrap_or(PyBinding::Other));
     }
     let statement = re!(r"^\s*(?:async\s+)?for\b").is_match(code);
     for (k, c) in re!(r"\bfor\s+([^:]+?)\s+in\b").captures_iter(code).enumerate() {
         if bare_word(&c[1], name) {
-            out.push(if statement && k == 0 && c[1].trim() == name { PyBinding::Loop { line } } else { PyBinding::Other });
+            out.push(if statement && k == 0 && c[1].trim() == name { PyBinding::Target { line } } else { PyBinding::Other });
         }
     }
     for c in re!(r"\blambda\b([^:]*):").captures_iter(code) {
@@ -1052,16 +1051,17 @@ fn python_stmt_bindings(code: &str, raw: &str, name: &str, line: usize) -> Res<V
     Ok(out)
 }
 
-/// The one item of a `with` header that binds `name`.
+/// A `with` header one of whose items binds `name`, by itself or in a flat tuple of names.
 fn python_with_item(code: &str, name: &str, line: usize) -> Option<PyBinding> {
-    let m = re!(r"^\s*(async\s+)?with\b(.*)$").captures(code)?;
-    let items = m[2].trim().trim_end_matches(':').trim();
-    let items = items.strip_prefix('(').and_then(|i| i.strip_suffix(')')).filter(|i| re!(r"\bas\s+\w+\s*(?:,|$)").is_match(i)).unwrap_or(items);
-    let mut bound = super::overloads_upstream::split_top_level(items)
-        .into_iter()
-        .filter_map(|item| item.rsplit_once(" as ").filter(|(_, target)| target.trim() == name).map(|(value, _)| value.trim().to_string()));
-    let value = bound.next()?;
-    bound.next().is_none().then_some(PyBinding::With { value, is_async: m.get(1).is_some(), line })
+    let m = re!(r"^\s*(?:async\s+)?with\b(.*)$").captures(code)?;
+    let items = m[1].trim().trim_end_matches(':').trim();
+    let items = items.strip_prefix('(').and_then(|i| i.strip_suffix(')')).filter(|i| re!(r"\bas\s+(?:\w+|\([^()]*\))\s*(?:,|$)").is_match(i)).unwrap_or(items);
+    let flat = |target: &str| target.trim() == name || target.trim().starts_with(['(', '[']) && re!(r"^[(\[][\w\s,]*[)\]]$").is_match(target.trim()) && bare_word(target, name);
+    let bound = super::overloads_upstream::split_top_level(items)
+        .iter()
+        .filter(|item| item.rsplit_once(" as ").is_some_and(|(_, target)| flat(target)))
+        .count();
+    (bound == 1).then_some(PyBinding::Target { line })
 }
 
 /// The targets a statement binds other than by `=`: `for … in`, `as …`

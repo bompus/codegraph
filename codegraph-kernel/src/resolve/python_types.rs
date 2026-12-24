@@ -33,7 +33,7 @@ pub(super) struct PythonTypesMemo {
     /// By file, `def` line and name: what the def binds the name to, what
     /// that says of its type, and whether branches bind it several times.
     pub(super) scopes: HashMap<ScopeName, Rc<ScopeState>>,
-    locals: HashMap<(ScopeName, bool), Rc<LocalFacts>>,
+    locals: HashMap<(ScopeName, bool, usize), Rc<LocalFacts>>,
     conditional: HashMap<ScopeName, bool>,
     /// By file and `def` line: `python_scope_end`.
     ends: HashMap<(String, usize), usize>,
@@ -922,7 +922,7 @@ impl KernelResolver {
     /// pythonLocalClass (#2583): the project class the local or parameter
     /// `name` holds at `r`, agreed by every binding of it in the binding
     /// def's own body — a parameter annotation, `name: T`, `name = Ctor()`,
-    /// `name = factory()`, a loop target (python_targets.rs), `name =
+    /// `name = factory()`, a loop or `with` target (python_targets.rs), `name =
     /// None` (no evidence). Any other binding — an `except` target, a tuple or augmented
     /// assignment, a walrus, an import, `del`, a nested `def` or `class` of
     /// the name, a `nonlocal` write — leaves it unknown, and a contested
@@ -1011,8 +1011,8 @@ impl KernelResolver {
         let Some((d, _)) = self.python_binding_scope(name, r)? else {
             return Ok(None);
         };
-        // (Read for another local's method call, a call through a third says nothing: kept apart.)
-        let key = ((r.file_path.clone(), d, name.to_string()), self.python_via_local);
+        // (Read for another local or target, a limit can cut the answer short: kept apart.)
+        let key = ((r.file_path.clone(), d, name.to_string()), self.python_via_local, self.python_target_depth);
         let facts = match self.py_globals.types.locals.get(&key) {
             Some(hit) => hit.clone(),
             None => {
@@ -1059,16 +1059,12 @@ impl KernelResolver {
             evidence.push(ev);
         }
         for b in bindings {
-            let held = match b {
-                PyBinding::With { value, is_async, line } => Some((self.python_entered_answer(value, *is_async, r, read)?, *line)),
-                PyBinding::Loop { line } => Some((self.python_loop_answer(*line, r, read)?, *line)),
-                _ => None,
-            };
-            if let Some((held, line)) = held {
+            if let PyBinding::Target { line } = b {
+                let held = self.python_target_answer(name, *line, r, read)?;
                 if matches!(held, Answer::Unknown | Answer::Absent) {
                     return Ok(Some(Answer::Unknown));
                 }
-                lines.push((evidence.len(), line, true));
+                lines.push((evidence.len(), *line, true));
                 evidence.push(held);
                 continue;
             }
@@ -1129,8 +1125,7 @@ impl KernelResolver {
             return Ok(if evidence.is_empty() { Some(Answer::Unknown) } else { Some(Answer::Runtime) });
         }
         // A def or class of the name nested in the scope binds it there; a
-        // def nested in it can rebind the scope's own through `nonlocal`;
-        // `with … as (a, name)` binds it in a way bindings don't read.
+        // def nested in it can rebind the scope's own through `nonlocal`.
         let end = self.python_scope_end(&r.file_path, file, d);
         if self.nodes_in_file(&r.file_path)?.iter().any(|n| {
             matches!(n.kind.as_str(), "function" | "method" | "class")
@@ -1147,11 +1142,6 @@ impl KernelResolver {
             }
             if re!(r"^\s*nonlocal\b").is_match(code) && bare_word(code, name) {
                 return Ok(Some(Answer::Unknown));
-            }
-            if let Some(cap) = re!(r"\bas\s*\(([^)]*)\)").captures(code) {
-                if bare_word(&cap[1], name) {
-                    return Ok(Some(Answer::Unknown));
-                }
             }
         }
         Ok(None)
