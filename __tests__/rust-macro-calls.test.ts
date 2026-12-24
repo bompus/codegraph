@@ -196,9 +196,14 @@ fn shapes(f: &mut Formatter, v: &Vis, x: Option<u8>) {
     for (const call of ['<Foo as Bar>::make()', '(helper)()', '(*helper)(1)']) {
       expect(calls(`assert_eq!(${call}, 1);`), call).toEqual(calls(`${call};`));
     }
+    // Broken off in the middle, a macro names nothing and stops nothing.
+    expect(calls('ready(); matches!(é')).toEqual(['ready']);
     for (const call of ['foo::<{ SIZE }>()', 'Foo::<{ SIZE }>::bar()']) {
       expect(calls(`assert_eq!(${call}, 1);`), call).toEqual(calls(`${call};`));
     }
+    // A function named like a primitive type, and an attribute in a pattern.
+    expect(calls('assert_eq!(str(1), 2);')).toEqual(['str']);
+    expect(calls('matches!(a, #[cfg(unix)] Some(_) if ready());')).toEqual(['ready']);
     expect(calls('assert!(a < b && b > ::std::cmp::min(a, b));')).toEqual(['::std::cmp::min']);
     // What a cast or an await ends is an operand: the `|` or `<` after it opens nothing.
     expect(calls('assert_eq!(flags as u32 | build_mask(), 9);')).toEqual(['build_mask']);

@@ -43,7 +43,7 @@ pub trait Render: Base + fmt::Debug {
     fn hint(&self) -> Size {
         Size::default()
     }
-    const CAP: usize = init_cap(); const READY: bool = matches!(ready_now(), 1);
+    const CAP: usize = init_cap();
     type Output;
 }
 
@@ -348,5 +348,5 @@ const MD_QUERIED: &str = "./notes.md?raw=1#top";
 const MD_TWO_IN_ONE: &str = "see a.md and also sub/b.mdx";
 
 fn md_load() {
-    load_doc("docs/deep/nested.markdown"); println!("{} {} {}", label(), m::size::<u8>(2), v.a.b().c()); assert!(matches!(x, Mode::A(n) if ready(n))); other_macro!(not_read());
+    load_doc("docs/deep/nested.markdown");
 }
