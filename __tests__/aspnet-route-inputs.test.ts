@@ -92,4 +92,27 @@ describe('a controller whose base class is in another file', () => {
     await cg!.sync();
     expect(names()).toEqual(['GET /v2/Items/all']);
   });
+
+  it('takes the template however many bases up it is, and whichever controller is read first', async () => {
+    const chain = ['Mid', 'L1', 'L2', 'L3', 'L4', 'GrandBase'];
+    const bases = Object.fromEntries(chain.slice(0, -1).map((name, i) => [`${name}.cs`, `public class ${name} : ${chain[i + 1]} { }\n`]));
+    await index({
+      ...bases,
+      'GrandBase.cs': '[Route("[controller]")]\npublic class GrandBase : ControllerBase { }\n',
+      'AController.cs': 'public class AController : Mid { [HttpGet("x")] public IActionResult Get() => Ok(); }\n',
+      'ZController.cs': 'public class ZController : L4 { [HttpGet("x")] public IActionResult Get() => Ok(); }\n',
+    });
+    expect(names()).toEqual(['GET /A/x', 'GET /Z/x']);
+  });
+
+  it('ends at classes that name each other as bases, and still reads the one beside them', async () => {
+    await index({
+      'One.cs': 'namespace N1;\npublic class One : Two { }\n',
+      'Two.cs': 'namespace N1;\npublic class Two : One { }\n',
+      'Two2.cs': 'namespace N2;\n[Route("two/[controller]")]\npublic class Two : ControllerBase { }\n',
+      'AController.cs': 'public class AController : One { [HttpGet("x")] public IActionResult Get() => Ok(); }\n',
+      'BController.cs': 'public class BController : Two { [HttpGet("x")] public IActionResult Get() => Ok(); }\n',
+    });
+    expect(names()).toEqual(['GET /two/A/x', 'GET /two/B/x']);
+  });
 });

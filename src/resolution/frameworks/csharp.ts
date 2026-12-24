@@ -346,7 +346,7 @@ function inheritedControllerRoutes(context: ResolutionContext): Node[] {
     } catch {
       continue;
     }
-    const base = inheritedBase(made.base, context, bases, 0);
+    const base = inheritedBase(made.base, context, bases);
     const name = `${made.method} ${aspnetRoutePath(base.template, made.template, made.controller, made.action, made.area ?? base.area)}`;
     if (name !== route.name) updates.push({ ...route, name });
   }
@@ -358,23 +358,31 @@ interface InheritedBase {
   area: string | null;
 }
 
-/** The first `[Route]` template and the `[Area]` the C# class `name` passes to its subclasses: its own, or a base's (a few levels up). */
-function inheritedBase(name: string, context: ResolutionContext, memo: Map<string, InheritedBase>, depth: number): InheritedBase {
+/**
+ * The first `[Route]` template and the `[Area]` the C# class `name` passes to
+ * its subclasses: its own, or its nearest base's. A class already being read
+ * (`walking`) ends the walk, since names that repeat can lead back to it; what
+ * such a walk found is kept in `memo` only for the class it started from.
+ */
+function inheritedBase(name: string, context: ResolutionContext, memo: Map<string, InheritedBase>, walking = new Set<string>()): InheritedBase & { cut: boolean } {
   const hit = memo.get(name);
-  if (hit) return hit;
-  // A cycle, or a lookup already under way, finds nothing.
-  const found: InheritedBase = { template: null, area: null };
-  memo.set(name, found);
+  if (hit) return { ...hit, cut: false };
+  if (walking.has(name)) return { template: null, area: null, cut: true };
+  walking.add(name);
+  const found = { template: null as string | null, area: null as string | null, cut: false };
   for (const decl of context.getNodesByName(name)) {
     if (decl.language !== 'csharp' || decl.kind !== 'class') continue;
     const content = context.readFile(decl.filePath);
     const declared = content ? aspnetDeclaredTemplates(stripCommentsForRegex(content, 'csharp'), name) : null;
     if (!declared) continue;
-    const above = declared.next && depth < 4 ? inheritedBase(declared.next, context, memo, depth + 1) : null;
+    const above = declared.next ? inheritedBase(declared.next, context, memo, walking) : null;
     found.template ??= declared.templates[0] ?? above?.template ?? null;
     found.area ??= declared.area ?? above?.area ?? null;
+    found.cut ||= above?.cut ?? false;
     if (found.template !== null) break;
   }
+  walking.delete(name);
+  if (!found.cut || walking.size === 0) memo.set(name, { template: found.template, area: found.area });
   return found;
 }
 
