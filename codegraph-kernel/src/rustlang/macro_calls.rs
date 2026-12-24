@@ -96,7 +96,8 @@ impl<'t> Rewrite<'t> {
         let mut angles = 0;
         let comma = (1..list.len()).find(|&i| {
             angles += match list[i].kind() {
-                "<" if angles > 0 || list[i - 1].kind() == "::" => 1,
+                // (`i == 1`: a subject that starts `<T as Trait>::`.)
+                "<" if angles > 0 || i == 1 || list[i - 1].kind() == "::" => 1,
                 ">" if angles > 0 => -1,
                 ">>" if angles > 0 => -2,
                 _ => 0,

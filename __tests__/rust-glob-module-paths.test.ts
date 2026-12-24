@@ -184,6 +184,27 @@ mod tests {
     expect(callsOf(graph, 'src/store/mod.rs', 'nothing')).toEqual([]);
   });
 
+  it('ends a walk through globs and aliases that lead back to each other', async () => {
+    const graph = await index({
+      'src/lib.rs': 'pub mod x;\npub mod y;\n',
+      'src/x.rs': 'pub use crate::y::*;\npub use aaa::item as bbb;\n\npub fn run() { aaa::call(); }\n',
+      'src/y.rs': 'pub use crate::x::*;\npub use bbb::item as aaa;\n\npub fn go() { bbb::call(); }\n',
+    });
+    expect(callsOf(graph, 'src/x.rs', 'run')).toEqual([]);
+    expect(callsOf(graph, 'src/y.rs', 'go')).toEqual([]);
+  });
+
+  it('does not let one ambiguous path unlink the next name', async () => {
+    const graph = await index({
+      'src/lib.rs': 'pub mod a;\npub mod b;\npub mod m;\n',
+      'src/a.rs': 'pub mod gzip { pub fn write() {} }\npub fn f() {}\n',
+      'src/b.rs': 'pub mod gzip { pub fn write() {} }\n',
+      'src/m.rs': 'use crate::a::*;\nuse crate::b::*;\nuse a::f as g;\n\npub fn both() { gzip::write(); }\npub fn alias() { g(); }\n',
+    });
+    expect(callsOf(graph, 'src/m.rs', 'both')).toEqual([]);
+    expect(callsOf(graph, 'src/m.rs', 'alias')).toEqual(['src/a.rs:f']);
+  });
+
   it('links nothing when two globs bring in a module of that name', async () => {
     const graph = await index({
       'src/lib.rs': 'pub mod a;\npub mod b;\nuse crate::a::*;\nuse crate::b::*;\n\npub fn both() { gzip::write(); }\npub fn one() { tar::pack(); }\n',
