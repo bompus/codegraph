@@ -169,15 +169,21 @@ impl KernelResolver {
         let array = re!(r"(?i)^(?:packed\s+)?array\s*(?:\[[^\]]*\]\s*)?of\s+").find(&text);
         // An array property's declared type is its element's: `property Items[I: Integer]: TItem`.
         let head = Self::cached_regex(&format!(r"(?i)\bproperty\s+{}\s*\[", regex::escape(&member.name)))?;
-        let array_property = self.read_file(&member.file_path)
-            .is_some_and(|source| source.line((member.start_line - 1).max(0) as usize).is_some_and(|line| head.is_match(line)));
+        let array_property = head.is_match(&self.pascal_declaration_text(member));
         if indexed != (array.is_some() || array_property) {
             return Ok(None);
         }
         let element = &text[array.map_or(0, |m| m.end())..];
         // (A generic instance, `TList<TFoo>`, is no class the project declares by that name.)
         let name = re!(r"^&?([A-Za-z_][\w.]*)(\s*<)?").captures(element).filter(|m| m.get(2).is_none());
-        name.map_or(Ok(None), |name| self.pascal_class_named(&name[1], &member.file_path))
+        let Some(name) = name else { return Ok(None) };
+        let Some((unit, class)) = name[1].rsplit_once('.') else { return self.pascal_class_named(&name[1], &member.file_path) };
+        // `AttrA.TAttr` is that unit's.
+        let Some(unit) = self.pascal_unit_file_named(&unit.to_lowercase(), &member.file_path)? else { return Ok(None) };
+        let files = self.pascal_own_unit_files(&unit)?;
+        let there = self.pascal_named(&class.to_lowercase())?.into_iter();
+        let there = there.filter(|n| files.contains(&n.file_path) && matches!(n.kind.as_str(), "class" | "struct" | "interface"));
+        Ok(super::pascal_scope::pascal_declaration_of(there.collect()))
     }
 
     /// How many arguments a call passes, in the list after the called name;

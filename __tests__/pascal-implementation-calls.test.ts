@@ -362,12 +362,12 @@ ${one('Visit', 'Child[0].Visit();')}${one('Array_', 'FItems[0].Array_();')}${one
 
   it("finds the member's type as the declaring unit sees it, wherever it is written", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-pascal-indexed-types-'));
-    const attr = (unit: string) => `unit ${unit};\ninterface\ntype\n  TAttr = class\n    procedure Visit;\n    procedure Text;\n    procedure Wrapped;\n    procedure Nested;\n    procedure Included;\n  end;\nimplementation\n${['Visit', 'Text', 'Wrapped', 'Nested', 'Included'].map((name) => `procedure TAttr.${name};\nbegin\nend;\n`).join('')}end.\n`;
+    const attr = (unit: string) => `unit ${unit};\ninterface\ntype\n  TAttr = class\n    procedure Visit;\n    procedure Text;\n    procedure Wrapped;\n    procedure Nested;\n    procedure Included;\n    procedure InUnit;\n    procedure Paired;\n    procedure Lower;\n  end;\nimplementation\n${['Visit', 'Text', 'Wrapped', 'Nested', 'Included', 'InUnit', 'Paired', 'Lower'].map((name) => `procedure TAttr.${name};\nbegin\nend;\n`).join('')}end.\n`;
     fs.writeFileSync(path.join(dir, 'AttrA.pas'), attr('AttrA'));
     fs.writeFileSync(path.join(dir, 'AttrB.pas'), attr('AttrB'));
     fs.writeFileSync(path.join(dir, 'Tree.pas'), `unit Tree;
 interface
-uses AttrB;
+uses AttrA, AttrB;
 type
   TNode = class
   public
@@ -377,7 +377,15 @@ type
     procedure Outer;
     procedure Nested;
     procedure Included;
+    procedure InUnit;
+    procedure Paired;
+    procedure Lower;
     property Attribute[I: Integer]: tattr read GetAttribute;
+    property Theirs[I: Integer]: AttrA.TAttr read GetAttribute;
+    property Pairs[const Name: string;
+      Index: Integer]: TNode read GetPair;
+    property Below
+      [I: Integer]: TNode read GetBelow;
     property Values[I: Integer]: TNode read GetNode;
     property Values[S: string]: TAttr read GetAttr;
     property Child[I: Integer]:
@@ -396,6 +404,18 @@ end;
 procedure TNode.Wrapped;
 begin
   Child[0].Wrapped();
+end;
+procedure TNode.InUnit;
+begin
+  Theirs[0].InUnit();
+end;
+procedure TNode.Paired;
+begin
+  Pairs['k', 0].Paired();
+end;
+procedure TNode.Lower;
+begin
+  Below[0].Lower();
 end;
 procedure TNode.Nested;
 begin
@@ -418,6 +438,9 @@ end.
     };
     try {
       expect(called('TNode::Visit')).toEqual(['AttrB.pas TAttr::Visit']);
+      expect(called('TNode::InUnit')).toEqual(['AttrA.pas TAttr::InUnit']);
+      expect(called('TNode::Paired')).toEqual(['Tree.pas TNode::Paired']);
+      expect(called('TNode::Lower')).toEqual(['Tree.pas TNode::Lower']);
       // Which of the two an index means is not read.
       expect(called('TNode::Text')).toEqual([]);
       expect(called('TNode::Wrapped')).toEqual(['Tree.pas TNode::Wrapped']);

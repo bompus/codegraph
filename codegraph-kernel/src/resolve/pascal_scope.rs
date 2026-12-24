@@ -1204,7 +1204,7 @@ impl KernelResolver {
     // ------------------------------------------------------------------
 
     /// The Pascal nodes a name names, whatever their case.
-    fn pascal_named(&mut self, lower: &str) -> Res<Vec<Arc<KNode>>> {
+    pub(super) fn pascal_named(&mut self, lower: &str) -> Res<Vec<Arc<KNode>>> {
         Ok(self
             .nodes_by_lower_name(lower)?
             .iter()
@@ -1525,7 +1525,7 @@ impl KernelResolver {
     /// files it pulls in, so code in `mormot.core.os.pas` sees a variable
     /// `mormot.core.os.posix.inc` declares, and that file's code sees the
     /// unit's (see pascal_unit_files_of).
-    fn pascal_own_unit_files(&mut self, file_path: &str) -> Res<Rc<Vec<String>>> {
+    pub(super) fn pascal_own_unit_files(&mut self, file_path: &str) -> Res<Rc<Vec<String>>> {
         if let Some(hit) = self.pascal.own_files.get(file_path) {
             return Ok(hit.clone());
         }
@@ -1706,7 +1706,7 @@ impl KernelResolver {
 
     /// unitFileNamed — the file of the unit a name names, nearest to
     /// `from_file` when several units share it.
-    fn pascal_unit_file_named(
+    pub(super) fn pascal_unit_file_named(
         &mut self,
         lower: &str,
         from_file: &str,
@@ -1937,6 +1937,28 @@ impl KernelResolver {
         Ok(ty)
     }
 
+    /// The text of a declaration from its first line to the line that ends it,
+    /// up to six, without comments: a type can be written lines below the name.
+    pub(super) fn pascal_declaration_text(&mut self, node: &KNode) -> String {
+        let Some(source) = self.read_file(&node.file_path) else { return String::new() };
+        let strip = re!(r"//.*$|\{[^}]*\}|\(\*.*?\*\)");
+        let mut text = String::new();
+        let start = (node.start_line - 1).max(0) as usize;
+        for line in source.get(start..(start + 6).min(source.len())).unwrap_or_default() {
+            text.push(' ');
+            text.push_str(&strip.replace_all(line, " "));
+            let mut depth = 0i32;
+            let ended = text.chars().any(|c| {
+                depth += i32::from(matches!(c, '[' | '(')) - i32::from(matches!(c, ']' | ')'));
+                c == ';' && depth <= 0
+            });
+            if ended {
+                break;
+            }
+        }
+        text
+    }
+
     /// declaredTypeText — the text of the type a field, variable,
     /// constant or property declares, from its declaration on: `TFoo;
     /// // the foo` for `FFoo: TFoo; // the foo`. A name in a comma list
@@ -1944,9 +1966,6 @@ impl KernelResolver {
     /// ends with, a few lines down. Empty when none is written, as for a
     /// published `property OnClick;`.
     pub(super) fn pascal_declared_type_text(&mut self, node: &KNode) -> Res<String> {
-        let Some(source) = self.read_file(&node.file_path) else {
-            return Ok(String::new());
-        };
         let name = regex::escape(&node.name);
         // `:` that does not start `:=` — Rust regex has no lookahead, so
         // the colon is found first and the next byte checked by hand.
@@ -1959,21 +1978,11 @@ impl KernelResolver {
                 r"(?i)\b{name}\b(?:\s*,\s*[A-Za-z_]\w*)*\s*,?\s*:"
             ))?
         };
-        let strip = re!(r"//.*$|\{[^}]*\}|\(\*.*?\*\)");
-        let mut text = String::new();
-        let start = (node.start_line - 1).max(0) as usize;
-        for i in start..(start + 6).min(source.len()) {
-            text.push(' ');
-            text.push_str(&strip.replace_all(&source[i], " "));
-            if let Some(m) = rx.find(&text) {
-                let after = &text[m.end()..];
-                if !after.starts_with('=') && !after.trim().is_empty() {
-                    return Ok(after.trim().to_string());
-                }
-            }
-            // A list goes on only after a comma, and a type may follow its colon a line down.
-            if !re!(r"[,:]\s*$").is_match(&text) {
-                break;
+        let text = self.pascal_declaration_text(node);
+        for m in rx.find_iter(&text) {
+            let after = &text[m.end()..];
+            if !after.starts_with('=') {
+                return Ok(after.trim().to_string());
             }
         }
         Ok(String::new())
@@ -2227,7 +2236,7 @@ fn pascal_owner_of(node: &KNode) -> String {
 /// The class declaration among same-named nodes, not a forward
 /// declaration (`TFoo = class;`, which names no members or ancestors):
 /// the longest one.
-fn pascal_declaration_of(classes: Vec<Arc<KNode>>) -> Option<Arc<KNode>> {
+pub(super) fn pascal_declaration_of(classes: Vec<Arc<KNode>>) -> Option<Arc<KNode>> {
     classes
         .into_iter()
         .max_by_key(|c| c.end_line - c.start_line)
