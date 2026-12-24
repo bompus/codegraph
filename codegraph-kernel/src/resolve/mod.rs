@@ -418,11 +418,12 @@ pub(super) struct SourceFile {
     /// On a script's long lines: the type `infer_local_receiver_type` finds, by
     /// receiver, line and whether the name is kept as written, and what
     /// `js_binding_says_nothing` says, by name, its binding's line and the call's.
-    js_line_types: RefCell<HashMap<(String, i64, bool), Option<String>>>,
+    /// Both also by which nodes the reference sees (`node_view`).
+    js_line_types: RefCell<HashMap<(String, i64, bool, (bool, bool)), Option<String>>>,
     /// By receiver and whether the name is kept as written: a run of the lines
     /// that name it, as places in `lines_containing`, which say nothing of its type.
     untyping_lines: RefCell<HashMap<(String, bool), (usize, usize)>>,
-    js_says_nothing: RefCell<HashMap<(String, i64, i64), bool>>,
+    js_says_nothing: RefCell<HashMap<(String, i64, i64, (bool, bool)), bool>>,
     /// The object literals read from this text, by their extent.
     literals: RefCell<object_literal::LiteralReads>,
     /// UTF-16 units before each line, its line breaks counted.

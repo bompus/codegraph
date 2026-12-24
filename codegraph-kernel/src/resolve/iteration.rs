@@ -22,10 +22,6 @@ fn point16(text: &str, byte: usize, point: tree_sitter::Point) -> (usize, usize)
     (point.row, utf16_len(&text[start..byte]))
 }
 
-fn before(a: (usize, usize), b: (usize, usize)) -> bool {
-    a.0 < b.0 || (a.0 == b.0 && a.1 <= b.1)
-}
-
 /// descendantForPosition (tree.ts): descend into the first child, named or
 /// not, whose span contains the point, until none does. A child must end
 /// after the point, so where one token ends and the next begins (`)` then
@@ -52,6 +48,19 @@ pub(super) fn descendant_for_position<'t>(root: TsNode<'t>, text: &str, at: (usi
     };
     'down: loop {
         let mut cursor = node.walk();
+        // Among a line's thousands of children, straight to the one at the point.
+        if node.start_position().row == row || node.end_position().row == row {
+            let point = find(node);
+            if cursor.goto_first_child_for_point(point).is_some() {
+                let c = cursor.node();
+                if c.start_position() <= point && c.end_position() > point {
+                    if c.kind() == "simple_identifier" && node.kind() != "infix_expression" { return c; }
+                    node = c;
+                    continue 'down;
+                }
+                cursor = node.walk();
+            }
+        }
         // From the first child that reaches the row: a file can have as many
         // functions as it has references to look up. The search finds none
         // where a hidden node reaches the row by the line break it ends in.
@@ -827,6 +836,10 @@ mod tests {
 #[cfg(test)]
 mod position_tests {
     use super::*;
+
+    fn before(a: (usize, usize), b: (usize, usize)) -> bool {
+        a.0 < b.0 || (a.0 == b.0 && a.1 <= b.1)
+    }
 
     #[test]
     fn a_position_is_in_the_deepest_node_around_it() {

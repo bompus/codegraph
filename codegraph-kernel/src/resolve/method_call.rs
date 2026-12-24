@@ -2587,7 +2587,7 @@ if inferred.is_none() && r.language == "dart" {
         let Some(source) = self.read_file(&r.file_path) else { return Ok(true) };
         let Some(line) = source.get((binding.line - 1).max(0) as usize) else { return Ok(true) };
         if line.len() <= LONG_LINE { return self.js_line_says_nothing(&source, line, binding, name, r); }
-        let key = (name.to_string(), binding.line, r.line);
+        let key = (name.to_string(), binding.line, r.line, self.node_view());
         if let Some(hit) = source.js_says_nothing.borrow().get(&key) { return Ok(*hit); }
         let nothing = self.js_line_says_nothing(&source, line, binding, name, r)?;
         source.js_says_nothing.borrow_mut().insert(key, nothing);

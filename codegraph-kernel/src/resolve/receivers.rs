@@ -22,6 +22,11 @@ impl KernelResolver {
     // returns `Some` for a proven edge and `None` for a miss.
     // -----------------------------------------------------------------------
 
+    /// The nodes hidden from the current reference: class expressions' members, mocks.
+    pub(super) fn node_view(&self) -> (bool, bool) {
+        (self.class_expr_free.get(), self.mockless.get())
+    }
+
     /// enclosingScopeStartLine — 1-based start line of the tightest
     /// function/method node enclosing `line` in `file_path`.
     pub(super) fn enclosing_scope_start_line(
@@ -247,7 +252,7 @@ impl KernelResolver {
         let long_line = is_js_family(&site.language)
             && lines.get((site.line - 1).max(0) as usize).is_some_and(|l| l.len() > LONG_LINE);
         if long_line {
-            let key = (receiver.to_string(), site.line, preserve);
+            let key = (receiver.to_string(), site.line, preserve, self.node_view());
             if let Some(hit) = lines.js_line_types.borrow().get(&key) {
                 return Ok(hit.clone());
             }
