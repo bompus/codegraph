@@ -209,7 +209,7 @@ pub struct KernelResolverConfig {
 
 /// One unresolved_refs row — mirrors the UnresolvedReference/rowId shape.
 #[cfg_attr(feature = "addon", napi(object))]
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct ResolveRefIn {
     pub row_id: Option<i64>,
     pub from_node_id: String,
@@ -762,6 +762,7 @@ mod cpp_implicit_this;
 mod cpp_namespace;
 mod cpp_annotations;
 mod cpp_construction;
+mod cpp_template_lookups;
 mod cpp_overloads;
 mod c_feature_variants;
 mod cpp_specializations;
