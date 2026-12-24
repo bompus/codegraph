@@ -144,6 +144,15 @@ describe('linked git worktrees below the indexed folder (#3495)', () => {
       expect(scanDirectory(ws).sort()).toEqual(['api/a.ts', 'app/a.ts', 'docs/worktrees/d.ts', 'host/libs/core/l.ts', 'notes/n.ts']);
     });
 
+    it.runIf(process.platform !== 'win32')('never opens a `.git` that is a pipe, a device or no pointer by its size', () => {
+      for (const name of ['pipe', 'device', 'huge']) write(path.join(ws, name, 'n.ts'), 'export const n = 1;\n');
+      execFileSync('mkfifo', [path.join(ws, 'pipe/.git')]);
+      fs.symlinkSync('/dev/zero', path.join(ws, 'device/.git'));
+      write(path.join(ws, 'huge/.git'), 'gitdir: /repos/app/.git/worktrees/huge\n');
+      fs.truncateSync(path.join(ws, 'huge/.git'), 8 * 1024 ** 3); // sparse: takes no disk
+      expect(scanDirectory(ws).sort()).toEqual(['app/a.ts', 'device/n.ts', 'huge/n.ts', 'pipe/n.ts']);
+    });
+
     it('still indexes the worktrees of a bare repo, which has no other checkout', () => {
       const root = temp('bare');
       git(ws, 'clone', '-q', '--bare', 'app', path.join(root, 'app.git'));

@@ -941,6 +941,9 @@ function classifyGitDir(absDir: string): 'embedded' | 'worktree' | 'none' {
  */
 function gitFileNamesWorktree(gitFile: string): boolean {
   try {
+    // A pipe or a device would never end; a pointer is one line.
+    const st = fs.statSync(gitFile);
+    if (!st.isFile() || st.size > 65_536) return false;
     const gitdir = fs.readFileSync(gitFile, 'utf8').match(/^gitdir:\s*(.+)$/m)?.[1]?.trim();
     // A worktree's gitdir lives under some repo's `.git/worktrees/<name>` —
     // either the top-level repo's (`.git/worktrees/`) or, for a worktree of a
