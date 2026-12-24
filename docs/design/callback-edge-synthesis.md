@@ -69,7 +69,9 @@ direction is known, the `event` / `queue` / `method` / `href` it paired on, `lin
   client call; a tie between routes is nothing. A route matches only when one of its literal segments is one the
   request spells: a route of nothing but wildcards and parameters (`/*splat`, `/[...slug]`, `/:bucket/:object`, `/{any}`)
   has the shape of every request of its length, so it is evidence of none, while `/api/*path` still serves what is under
-  `/api` and `/` is `/`. No fan-out cap — the match is exact.
+  `/api` and `/` is `/`. An absolute URL whose host is written out and is neither a loopback address nor the client's own
+  base URL matches no route; it stays an external endpoint. The same matcher serves the `test-request` pass, which looks
+  only at routes in the test's own language family. No fan-out cap — the match is exact.
 - **`queue-job`** — `<queue>.add('job', …)` where the queue is named (`new Queue('email')`, `@InjectQueue('email') x`, in the
   file or its import) or queue-shaped → the `@Process('job')` method of the `@Processor('email')` class (a WorkerHost's
   `process` when there is none), `new Worker('email', handler)` (an inline handler → the enclosing function, else the
