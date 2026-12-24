@@ -375,6 +375,15 @@ pub fn is_js_space(c: char) -> bool {
             | '\u{3000}' | '\u{FEFF}'
     )
 }
+
+/// JS `s.trim()`.
+pub fn js_trim(s: &str) -> &str {
+    s.trim_matches(is_js_space)
+}
+
+/// JS regex `\s` as a `regex`-crate character class: the set `is_js_space` tests.
+pub const JS_SPACE_CLASS: &str = r"[[\s\x{FEFF}]--\x{85}]";
+
 /// The string with every JS `\s` character removed.
 pub fn strip_js_ws(s: &str) -> String {
     s.chars().filter(|c| !is_js_space(*c)).collect()

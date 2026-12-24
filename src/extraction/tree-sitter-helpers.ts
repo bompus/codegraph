@@ -151,7 +151,9 @@ function cleanCommentMarkers(comment: string): string {
     .replace(/^--\s?/gm, '') //        Lua/Luau line comments
     .replace(/^#\s?/gm, '') //         Python/Ruby/shell line comments
     .replace(/^%+\s?/gm, '') //        Erlang line comments (% / %% / %%%)
-    .replace(/^\s*\*\s?/gm, '') //     block-comment continuation (* foo)
+    // Block-comment continuation (* foo). A run of blank lines is matched whole,
+    // star or not: `^\s*\*` would read it again from each of its lines.
+    .replace(/^\s*(\*\s?)?/gm, (run, star) => (star ? '' : run))
     .trim();
 }
 
