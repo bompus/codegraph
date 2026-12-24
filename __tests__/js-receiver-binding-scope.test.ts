@@ -228,6 +228,25 @@ describe('a receiver is read by its binding in scope at the call', () => {
     expect(methodCalls(graph, 'src/scopes.ts')).toEqual(['argument -> Bad::paint', 'commented -> Other::paint', 'hoisted -> Other::paint', 'inner -> Other::paint', 'open -> Other::paint']);
   }, 120_000);
 
+  it('types each call on one line by the declarator of its own block', async () => {
+    const graph = await index({
+      'package.json': JSON.stringify({ name: 'app', dependencies: {} }),
+      'src/f.ts': 'export class X { paint() { return 1; } }\nexport class Y { paint() { return 2; } }\nexport function makeX(): X { return new X(); }\nexport function makeY(): Y { return new Y(); }\n',
+      'src/a.ts': [
+        "import { makeX, makeY } from './f';",
+        'export function siblingX() { { const ob = makeX(); ob.paint(); } { const ob = makeY(); } }',
+        'export function siblingY() { { const ob = makeX(); } { const ob = makeY(); ob.paint(); } }',
+        'export function afterBlock() { const ob = makeX(); { const ob = makeY(); } ob.paint(); }',
+        'export function afterLoop() { const ob = makeX(); for (let ob = makeY(); ;) { break; } ob.paint(); }',
+        'export function inLoop() { const ob = makeX(); for (let ob = makeY(); ;) { ob.paint(); } }',
+        '',
+      ].join('\n'),
+    });
+    expect(methodCalls(graph, 'src/a.ts')).toEqual([
+      'afterBlock -> X::paint', 'afterLoop -> X::paint', 'inLoop -> Y::paint', 'siblingX -> X::paint', 'siblingY -> Y::paint',
+    ]);
+  }, 120_000);
+
   it('types each call on one line by the declarator of its own function', async () => {
     const line = [
       'function a() { const ob = makeX(); ob.paint(); }', 'function b() { const ob = makeY(); ob.paint(); }',
