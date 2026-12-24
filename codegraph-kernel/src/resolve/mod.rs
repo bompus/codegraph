@@ -639,6 +639,7 @@ mod dart_local;
 mod dart_calls;
 mod lua_alias;
 mod member_scope;
+mod pascal_overloads;
 mod pascal_scope;
 mod ruby_paths;
 mod ruby_suites;

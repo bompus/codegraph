@@ -1143,7 +1143,10 @@ if super::lang_scope::is_dart_member_read(r) {
         // A Pascal name written without parentheses (#2514) links only to
         // a routine its scope reaches, or through a receiver to a method
         // of the receiver's declared type; data of that name links nothing.
-        if let Some(outcome) = self.resolve_pascal_parenless(r)? { return Ok(outcome); }
+        if let Some(outcome) = self.resolve_pascal_parenless(r)? {
+            // (`Make().Run(1, 2)` comes this way too, and passes arguments.)
+            return if r.reference_name.starts_with("{args") { self.fit_pascal_overload(outcome, r) } else { Ok(outcome) };
+        }
         // So does a Pascal call to a name the compiler or the System unit
         // gives meaning to (`SizeOf`, `TypeInfo`, `length(S)`, `Pointer(P)`),
         // whatever its case: only a declaration in the call's scope shadows
