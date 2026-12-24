@@ -164,6 +164,81 @@ describe('a local a call initializes takes the type the called function returns'
     ]);
   }, 60_000);
 
+  it('gives no type to a local something else may give a value: a second `var`, or another function', async () => {
+    const { graph } = await index({
+      'package.json': JSON.stringify({ name: 'app' }),
+      'src/lib.ts':
+        'export class Foo {\n  m() {}\n}\nexport class Bar {\n  m() {}\n}\n' +
+        'export function makeFoo() {\n  return new Foo();\n}\nexport function makeBar() {\n  return new Bar();\n}\n',
+      'src/use.ts': [
+        "import { makeFoo, makeBar } from './lib';",
+        'export function twice() { var s = makeFoo(); var s = makeBar(); s.m(); }', // 2
+        'export function below() { let s = makeFoo(); init(); s.m(); function init() { s = makeBar(); } }', // 3
+        'export function above() { function init() { s = makeBar(); } let s = makeFoo(); init(); s.m(); }', // 4
+        'export function outer() { let s = makeFoo(); return () => { s = makeBar(); s.m(); }; }', // 5
+        // Another local of the name is no assignment to this one.
+        'export function own() { const s = makeFoo(); function init() { let s = null; s = makeBar(); return s; } s.m(); init(); }', // 6
+        '',
+      ].join('\n'),
+    });
+    expect(methodCalls(graph, 'src/use.ts').filter((c) => / 0\.9$/.test(c))).toEqual(['6 s.m -> Foo::m 0.9']);
+  }, 60_000);
+
+  it('follows an edit to what the returned type extends, on a sync of its file', async () => {
+    const types = (base: string): string => `import { Bar, Baz } from './bases';\nexport interface Foo extends ${base} { own(): void }\n`;
+    const { graph, root } = await index({
+      'package.json': JSON.stringify({ name: 'app' }),
+      'src/bases.ts': 'export class Bar {\n  m() {}\n}\nexport class Baz {\n  m() {}\n}\n',
+      'src/types.ts': types('Bar'),
+      'src/make.ts': "import { Foo } from './types';\nexport function make(): Foo { return null as any; }\n",
+      'src/use.ts': "import { make } from './make';\nexport function run() { const x = make(); x.m(); }\n",
+    });
+    expect(methodCalls(graph, 'src/use.ts')).toEqual(['2 x.m -> Bar::m 0.9']);
+    fs.writeFileSync(path.join(root, 'src/types.ts'), types('Baz'));
+    await graph.sync();
+    expect(methodCalls(graph, 'src/use.ts')).toEqual(['2 x.m -> Baz::m 0.9']);
+  }, 60_000);
+
+  it('gives no type by a function whose name is assigned another', async () => {
+    const lib = 'export class Foo {\n  m() {}\n}\nexport class Bar {\n  m() {}\n}\n';
+    const { graph } = await index({
+      'package.json': JSON.stringify({ name: 'app' }),
+      'src/lib.ts': lib,
+      'src/a.js': "import { Foo, Bar } from './lib';\nfunction make() { return new Foo(); }\nmake = () => new Bar();\nexport function run() { const x = make(); x.m(); }\n",
+      'src/b.js': "import { Foo, Bar } from './lib';\nfunction make() { return new Foo(); }\nexport function swap() { make = () => new Bar(); }\nexport function run() { const x = make(); x.m(); }\n",
+      // Another `make`, not this one, is assigned.
+      'src/c.js': "import { Foo, Bar } from './lib';\nfunction make() { return new Foo(); }\nexport function swap() { let make; make = () => new Bar(); return make; }\nexport function run() { const x = make(); x.m(); }\n",
+    });
+    const sure = (file: string): string[] => methodCalls(graph, file).filter((c) => / 0\.9$/.test(c));
+    expect(sure('src/a.js')).toEqual([]);
+    expect(sure('src/b.js')).toEqual([]);
+    expect(sure('src/c.js')).toEqual(['4 x.m -> Foo::m 0.9']);
+  }, 60_000);
+
+  it('takes `new X()` for the class X, not for a value of that name, and reads a function merged with a namespace', async () => {
+    const { graph } = await index({
+      'package.json': JSON.stringify({ name: 'app' }),
+      'src/lib.ts':
+        "import { Foo } from './foo';\n" +
+        'export function given(props: any) {\n  const { Foo } = props.components;\n  return new Foo();\n}\n' +
+        'export function made() {\n  return new Foo();\n}\n' +
+        'export function merged(): Foo {\n  return new Foo();\n}\nexport namespace merged {\n  export const x = 1;\n}\n',
+      'src/foo.ts': 'export class Foo {\n  m() {}\n}\n',
+      // What a `require` hands out is an import, under another name too.
+      'src/cjs.js':
+        "const { Foo: Made } = require('./foo');\nfunction make() {\n  return new Made();\n}\nfunction run() {\n  const x = make();\n  x.m();\n}\n",
+      'src/use.ts': [
+        "import { given, made, merged } from './lib';",
+        'export function a() { const x = given({}); x.m(); }', // 2
+        'export function b() { const x = made(); x.m(); }', // 3
+        'export function c() { const x = merged(); x.m(); }', // 4
+        '',
+      ].join('\n'),
+    });
+    expect(methodCalls(graph, 'src/use.ts').filter((c) => / 0\.9$/.test(c))).toEqual(['3 x.m -> Foo::m 0.9', '4 x.m -> Foo::m 0.9']);
+    expect(methodCalls(graph, 'src/cjs.js').filter((c) => / 0\.9$/.test(c))).toEqual(['7 x.m -> Foo::m 0.9']);
+  }, 60_000);
+
   it("reads nothing new for an imported overloaded function, whose implementation's signature no caller sees (vscode's `timeout`)", async () => {
     const { graph } = await index({
       'package.json': JSON.stringify({ name: 'app' }),
