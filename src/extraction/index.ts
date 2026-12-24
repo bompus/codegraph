@@ -931,18 +931,26 @@ function classifyGitDir(absDir: string): 'embedded' | 'worktree' | 'none' {
   }
   if (st.isDirectory()) return 'embedded';
   if (!st.isFile()) return 'none';
+  return gitFileNamesWorktree(path.join(absDir, '.git')) ? 'worktree' : 'embedded';
+}
+
+/**
+ * Whether a `.git` FILE points at a worktree's gitdir (see classifyGitDir).
+ * An unreadable pointer, or a `.git` that is no file, is no worktree: the
+ * folder is indexed, as before.
+ */
+function gitFileNamesWorktree(gitFile: string): boolean {
   try {
-    const gitdir = fs.readFileSync(path.join(absDir, '.git'), 'utf8').match(/^gitdir:\s*(.+)$/m)?.[1]?.trim();
+    const gitdir = fs.readFileSync(gitFile, 'utf8').match(/^gitdir:\s*(.+)$/m)?.[1]?.trim();
     // A worktree's gitdir lives under some repo's `.git/worktrees/<name>` —
     // either the top-level repo's (`.git/worktrees/`) or, for a worktree of a
     // submodule, that submodule's gitdir (`.git/modules/<module>/worktrees/`).
     // The optional `modules/<module>` segment covers the submodule case (#945).
     // Match both separators so a Windows-style pointer is recognized too.
-    if (gitdir && /(^|[\\/])\.git[\\/](modules[\\/][^\\/]+[\\/])?worktrees[\\/]/.test(gitdir)) return 'worktree';
+    return !!gitdir && /(^|[\\/])\.git[\\/](modules[\\/][^\\/]+[\\/])?worktrees[\\/]/.test(gitdir);
   } catch {
-    // Unreadable `.git` pointer — fall back to the prior "index it" behavior.
+    return false;
   }
-  return 'embedded';
 }
 
 /**
@@ -2047,6 +2055,22 @@ function scanDirectoryWalk(
       entries = readDirEntries(dir);
     } catch (error) {
       logDebug('Skipping unreadable directory', { dir, error: String(error) });
+      return;
+    }
+
+    // A linked git worktree is a second working view of a repo, not more
+    // code: the git listing has skipped one since #848, and this walk indexed
+    // every symbol of it again, right beside its repo in a plain folder of
+    // repos (#3495). Its `.git` is a FILE among the entries just read, so a
+    // folder without one costs nothing more, and only that file is opened.
+    // The root is indexed whatever it is: CodeGraph run inside a worktree
+    // gets here when git cannot answer for it.
+    if (
+      dir !== rootDir &&
+      entries.some((entry) => entry.name === '.git' && !entry.isDirectory()) &&
+      gitFileNamesWorktree(path.join(dir, '.git'))
+    ) {
+      logDebug('Skipping linked git worktree', { dir });
       return;
     }
 
