@@ -66,4 +66,35 @@ describe('a name taken from a dynamic import in then()', () => {
     ]);
     expect(linksFrom(graph, 'await.ts')).toEqual(['first -calls-> lib/a.ts:encode', 'second -calls-> lib/b.ts:encode']);
   }, 120_000);
+
+  it('is nothing when the module lacks the export, and each function takes the export it names', async () => {
+    const graph = await index({
+      'lib/a.ts': 'export function a() { return 1; }\nexport function b() { return 2; }\n',
+      'lib/other.ts': 'export function other() { return 3; }\n',
+      // Not found as a node, yet exported: the name match still answers.
+      'mail/mailer.js': 'module.exports = class Mailer { send() {} };\n',
+      'mail/index.js': "exports.Mailer = require('./mailer');\n",
+      'forwarded.ts':
+        "import { serve } from 'pkg';\nexport default serve('mail', () => {\n  const { Mailer } = require('./mail');\n  return new Mailer();\n});\n",
+      // Named in the module, never exported.
+      'lib/named.ts': "// other\nimport { other } from './other';\nexport function own() { return other(); }\n",
+      'named.ts': "export function named() { return import('./lib/named').then(({ other }) => other()); }\n",
+      'missing.ts':
+        "export function one() { return import('./lib/a').then(({ other }) => other()); }\n" +
+        "export async function two() { const { other } = await import('./lib/a'); return other(); }\n",
+      'View.vue': "<template><p /></template>\n<script setup>\nfunction load() {\n  return import('./lib/a').then(({ other }) => other());\n}\n</script>\n",
+      'same.ts':
+        "export function first() { return import('./lib/a').then(({ a: fn }) => fn()); }\n" +
+        "export function second() { return import('./lib/a').then(({ b: fn }) => fn()); }\n" +
+        "export async function third() { const { a: fn } = await import('./lib/a'); return fn(); }\n" +
+        "export async function fourth() { const { b: fn } = await import('./lib/a'); return fn(); }\n",
+    });
+    expect(linksFrom(graph, 'missing.ts')).toEqual([]);
+    expect(linksFrom(graph, 'named.ts')).toEqual([]);
+    expect(linksFrom(graph, 'forwarded.ts')).toEqual(['forwarded.ts -instantiates-> mail/mailer.js:Mailer']);
+    expect(linksFrom(graph, 'View.vue').filter((l) => l.includes('other'))).toEqual([]);
+    expect(linksFrom(graph, 'same.ts')).toEqual([
+      'first -calls-> lib/a.ts:a', 'fourth -calls-> lib/a.ts:b', 'second -calls-> lib/a.ts:b', 'third -calls-> lib/a.ts:a',
+    ]);
+  }, 120_000);
 });

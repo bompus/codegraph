@@ -1308,11 +1308,11 @@ impl KernelResolver {
         // (`const { x } = await import('./a')`) bind it apart: the innermost
         // binding in scope is the ref's.
         let head = r.reference_name.split('.').next().unwrap_or("");
-        let scoped_source = if is_esm_import_language(&r.language) && imports.iter().filter(|i| i.local_name == head).count() > 1 {
+        let scoped = if is_esm_import_language(&r.language) && imports.iter().filter(|i| i.local_name == head).count() > 1 {
             self.bindings(&r.file_path)?.iter()
                 .filter(|b| b.kind == "import" && b.name == head && b.scope_start <= r.line && r.line <= b.scope_end)
                 .min_by_key(|b| b.scope_end - b.scope_start)
-                .and_then(|b| b.target_spec.clone())
+                .map(|b| (b.target_spec.clone().unwrap_or_default(), b.target_name.clone().unwrap_or_else(|| b.name.clone())))
         } else {
             None
         };
@@ -1320,7 +1320,7 @@ impl KernelResolver {
             let is_member = r
                 .reference_name
                 .starts_with(&format!("{}.", imp.local_name));
-            if imp.local_name != r.reference_name && !is_member || scoped_source.as_ref().is_some_and(|s| *s != imp.source) {
+            if imp.local_name != r.reference_name && !is_member || scoped.as_ref().is_some_and(|(source, name)| *source != imp.source || *name != imp.exported_name) {
                 continue;
             }
             let mut resolved_path =

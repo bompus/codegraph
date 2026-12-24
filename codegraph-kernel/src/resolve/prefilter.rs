@@ -471,6 +471,42 @@ impl KernelResolver {
 }
 
 impl KernelResolver {
+    /// Whether the name at the ref is one its function takes from an indexed
+    /// module that doesn't export it (the import resolver has looked): the
+    /// binding holds in a function or block alone, not in the whole script.
+    pub(super) fn is_missing_scoped_import(&mut self, r: &ResolveRefIn) -> Res<bool> {
+        if !is_esm_family(&r.language) || r.reference_name.contains('.') || self.is_member_call_site(r) {
+            return Ok(false);
+        }
+        let rows = self.bindings(&r.file_path)?;
+        let Some(b) = innermost_binding(&rows, &r.reference_name, Some(r.line)).filter(|b| b.kind == "import") else { return Ok(false) };
+        // Something declared around it holds longer. (A component's script is
+        // never the whole file, so its lines don't tell.)
+        let around = |o: &KBinding| o.scope_start <= b.scope_start && o.scope_end >= b.scope_end
+            && (o.scope_start, o.scope_end) != (b.scope_start, b.scope_end);
+        if !rows.iter().any(around) {
+            return Ok(false);
+        }
+        let Some(source) = b.target_spec.clone() else { return Ok(false) };
+        let name = b.target_name.clone().unwrap_or_else(|| b.name.clone());
+        let Some(module) = self.resolve_import_path(&source, &r.file_path, &r.language)?.filter(|f| self.known_file(f)) else { return Ok(false) };
+        Ok(!self.js_module_may_export(&module, &name)?)
+    }
+
+    /// Whether a module's text can export `name` in a way the index holds no
+    /// node for: `exports.Mailer = require('./mailer')`, an export clause or a
+    /// destructured `export const`, a star line, or a `module.exports` that is
+    /// no object literal.
+    fn js_module_may_export(&mut self, file: &str, name: &str) -> Res<bool> {
+        let Some(source) = self.read_file(file) else { return Ok(true) };
+        let text = super::awaited::strip_ts_comments(source.text());
+        let name = regex::escape(name);
+        Ok(re!(r"(?m)^[ \t]*export\s*\*|\bmodule\.exports\s*=\s*[^={\s]").is_match(&text)
+            || Self::cached_regex(&format!(
+                r#"\bexports\s*(?:\.\s*|\[\s*['"]){name}(?-u:\b)|(?m:^[ \t]*)export\s*(?:type\s*)?(?:const\s*|let\s*|var\s*)?[{{\[][^}}\]]*(?-u:\b){name}(?-u:\b)|\bmodule\.exports\s*=\s*\{{(?s:.*)(?-u:\b){name}(?-u:\b)"#
+            ))?.is_match(&text))
+    }
+
     /// A parameter binds the bare name at the ref line. It has no node, so
     /// the name has no target, not even a same-file declaration.
     pub(super) fn is_param_shadowed(&mut self, r: &ResolveRefIn) -> Res<bool> {
