@@ -7,6 +7,9 @@ import { describe, expect, it } from 'vitest';
 import { callDirectory, callsInLine, repoSlug } from '../scripts/agent-eval/harvest-queries.mjs';
 // @ts-expect-error untyped ESM script
 import { compareRow } from '../scripts/agent-eval/replay-queries.mjs';
+// @ts-expect-error untyped ESM script
+import { codeNames, namedDefinitions, shownDefinitions } from '../scripts/agent-eval/named-definitions.mjs';
+import CodeGraph from '../src/index';
 
 const row = (files: string[], over: Record<string, unknown> = {}) => ({
   id: 'q', chars: 100, sourceAt: 10, files, mustMatchAt: [], ...over,
@@ -39,6 +42,37 @@ describe('replay comparison', () => {
   it('counts a gained file as a change without loss', () => {
     const r = compareRow(row(['a.ts']), row(['a.ts', 'c.ts']));
     expect(r).toMatchObject({ regressed: false, changed: true, gainedFiles: ['c.ts'] });
+  });
+});
+
+describe('named definitions', () => {
+  it('takes a query\'s code names, not its words, paths or file names', () => {
+    expect(codeNames('who calls getNodeById in src/db/queryBuilder.ts or tool_defs.json? exact timeout match_by_name FTS_LIMIT CodeGraph Node getNodeById'))
+      .toEqual(['getNodeById', 'match_by_name', 'FTS_LIMIT', 'CodeGraph']);
+  });
+
+  it('finds them in the index, and in an answer only beside their line and file', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'named-definitions-'));
+    try {
+      writeFileSync(join(dir, 'a.ts'), 'export function openStore() {}\nexport function closeStore() { openStore(); }\n');
+      writeFileSync(join(dir, 'b.ts'), "import { openStore } from './a';\nexport class StoreUser { openStore() { openStore(); } }\n");
+      (await CodeGraph.init(dir, { index: true })).close();
+      const [named] = namedDefinitions(join(dir, '.codegraph', 'codegraph.db'), ['openStore closeStore missingName']);
+      expect(named).toEqual([{ name: 'openStore', file: 'a.ts', line: 1 }, { name: 'openStore', file: 'b.ts', line: 2 }, { name: 'closeStore', file: 'a.ts', line: 2 }]);
+      const shown = (text: string) => shownDefinitions(text, named).map((d: { name: string; file: string }) => `${d.name} ${d.file}`);
+      expect(shown('**`a.ts`** — openStore(function)\n- `openStore` (function) :1\n12\tcloseStore();')).toEqual(['openStore a.ts']);
+      expect(shown('- `closeStore` (a.ts:2) — 1 caller\n**`b.ts`**\n2\texport class StoreUser { openStore()')).toEqual(['openStore b.ts', 'closeStore a.ts']);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('flags one the candidate no longer places, and in a map only a lost file the query names', () => {
+    expect(compareRow(row(['a.ts']), row(['a.ts']), '', false, ['openStore a.ts:1'])).toMatchObject({ regressed: true, lostNames: ['openStore a.ts:1'] });
+    const map = (...mapFiles: string[]) => row([], { sourceAt: -1, compact: true, mapFiles });
+    expect(compareRow(map('a.ts', 'b.ts'), map('a.ts'), 'openStore', false)).toMatchObject({ regressed: false, changed: true, lostFiles: ['b.ts'] });
+    expect(compareRow(map('a.ts', 'b.ts'), map('a.ts'), 'openStore b.ts', false).regressed).toBe(true);
+    expect(compareRow(map('a.ts'), { ...map(), compact: false }, 'openStore', false)).toMatchObject({ regressed: false, lostFiles: ['a.ts'] });
   });
 });
 

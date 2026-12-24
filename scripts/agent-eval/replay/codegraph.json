@@ -1,6 +1,7 @@
 {
   "$comment": [
     "Real codegraph_explore queries agents asked about this repository, harvested by harvest-queries.mjs and reviewed by hand.",
+    "The own-* queries were written by hand: they name one symbol, or two or three, a shape the harvest has little of.",
     "Replay them against bompus/codegraph checked out at commit, indexed with either build: node scripts/agent-eval/replay-queries.mjs <checkout> --tasks scripts/agent-eval/replay/codegraph.json --base <build> --cand <build> --out <dir>."
   ],
   "repository": "bompus/codegraph",
@@ -218,6 +219,46 @@
       "id": "q-368e0f6b10",
       "prompt": "createDatabase SqliteDatabase src/db/schema.sql FTS5",
       "maxFiles": 2
+    },
+    {
+      "id": "own-1",
+      "prompt": "getExploreBudget"
+    },
+    {
+      "id": "own-2",
+      "prompt": "who calls getExploreOutputBudget"
+    },
+    {
+      "id": "own-3",
+      "prompt": "what breaks if QueryBuilder changes"
+    },
+    {
+      "id": "own-4",
+      "prompt": "FileLock"
+    },
+    {
+      "id": "own-5",
+      "prompt": "validatePathWithinRoot callers"
+    },
+    {
+      "id": "own-6",
+      "prompt": "LanguageExtractor"
+    },
+    {
+      "id": "own-7",
+      "prompt": "getExploreBudget getExploreOutputBudget"
+    },
+    {
+      "id": "own-8",
+      "prompt": "isTestCode isTestFile isTestPath"
+    },
+    {
+      "id": "own-9",
+      "prompt": "DatabaseConnection QueryBuilder getNodeById"
+    },
+    {
+      "id": "own-10",
+      "prompt": "formatNodeList edgeLabel getDaemonSocket"
     }
   ]
 }
