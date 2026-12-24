@@ -27,10 +27,7 @@ export const main = () => new FileStore();
   'src/twice.ts': `import { readStore } from './store';
 export function again() { return readStore('c'); }
 `,
-  'src/send.ts': `export function send(body: string) {
-  return body.trim();
-}
-`,
+  'src/send.ts': 'export function send(body: string) { return body.trim(); }\n',
   '__tests__/store.test.ts': `import { readStore } from '../src/store';
 export function checksReadStore() { return readStore('t'); }
 const res = { send: function (body: string) { return body; } };
@@ -46,8 +43,7 @@ res.send('x');
 };
 
 describe('codegraph_explore for one name', () => {
-  let dir: string;
-  let cg: CodeGraph;
+  let dir: string, cg: CodeGraph;
   let explore: (query: string, mode?: string) => Promise<string>;
   beforeAll(async () => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'codegraph-one-name-'));
@@ -90,12 +86,9 @@ describe('codegraph_explore for one name', () => {
     expect(text).toContain('No test uses it directly');
   });
 
-  it('names what a function calls and does not bring in functions that share a word', async () => {
+  it('names what a function calls, not functions that share a word, and says when nothing uses it', async () => {
     const text = await explore('getUser');
     expect(text.includes('Calls: `get` :8') && !text.includes('readStore'), text).toBe(true);
-  });
-
-  it('says when nothing uses it', async () => {
     expect(await explore('neverUsed')).toContain('**Nothing in the index uses it**');
   });
 
