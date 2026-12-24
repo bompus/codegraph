@@ -125,8 +125,7 @@ export function make(shape: Shape) { return new Widget(shape); }
     expect(members(g, 'codes.ts').length + members(g, 'codes.vue').length).toBe(12);
     expect(links(g)).toEqual(without);
     expect(without.some((l) => l.includes('-instantiates-> class ParseError'))).toBe(true);
-    // Nor is one dead code for having no link.
-    const report = buildDeadCodeReport(g, { kinds: ['field'] });
+    const report = buildDeadCodeReport(g, { kinds: ['field'] }); // Nor is one dead code for having no link.
     expect([report.entries, report.excluded.declarations]).toEqual([[], report.candidates]);
   });
 
