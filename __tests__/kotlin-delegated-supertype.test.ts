@@ -143,6 +143,22 @@ class FilterList(val list: List<String>) : List<String> by list {
     fun firstTwo() = list.take(2)
 }
 `,
+      // The same two supertypes on an object expression.
+      'src/main/kotlin/app/source/Objects.kt': `package app.source
+
+import app.events.Bus.Listener
+
+class Objects {
+    fun strings(list: List<String>) = object : List<String> by list {
+        fun firstTwo() = list.take(2)
+    }
+
+    fun relay(l: Listener) = object : Listener by l {
+        fun more() {
+        }
+    }
+}
+`,
       // A nested interface, reached from inside its owner and through an import.
       'src/main/kotlin/app/events/Bus.kt': `package app.events
 
@@ -225,6 +241,15 @@ class PlainHeaders : Headers {
   it("a `by` of Kotlin's own List is no project type's nested `object List`", () => {
     const filters = nodeIn('src/main/kotlin/app/source/FilterList.kt', 'FilterList');
     expect(targetsOf(filters.id).filter((t) => /^(extends|implements) /.test(t))).toEqual([]);
+  });
+
+  it('and so for an object expression, which also links from the function around it', () => {
+    const file = 'src/main/kotlin/app/source/Objects.kt';
+    const supertypes = (name: string) => targetsOf(nodeIn(file, name).id).filter((t) => /^(extends|implements|instantiates) /.test(t) && !t.includes('$anon'));
+    expect(supertypes('strings')).toEqual([]);
+    expect(supertypes('relay')).toEqual(['instantiates app.events::Bus::Listener']);
+    const anonymous = cg.getNodesInFile(file).filter((n) => n.name.includes('$anon'));
+    expect(anonymous.map((n) => supertypes(n.name))).toEqual([[], ['implements app.events::Bus::Listener']]);
   });
 
   it('a nested interface, from inside its owner or through an import', () => {
