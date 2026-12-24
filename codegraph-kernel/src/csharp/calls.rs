@@ -39,9 +39,15 @@ impl<'t> Walker<'t> {
             }
         } else {
             // Bare `Helper()`, generic `Generic<int>` kept verbatim,
-            // `nameof(...)` → a calls ref named `nameof`, `?.` chains raw,
+            // `nameof(...)` → a calls ref named `nameof`, `?.` chains (spelled with dots below),
             // `(myDel)(x)` → parenthesized text (normalized below).
             callee_name = self.text(func).to_string();
+        }
+
+        // `_maybe?.Send` and `_maybe!.Send` call what `_maybe.Send` does, and
+        // no receiver rule reads a `?` or `!` (#2906). `?[` stays as written.
+        if callee_name.contains(['?', '!']) {
+            callee_name = null_operator_re().replace_all(&callee_name, "$1").into_owned();
         }
 
         // Shared parenthesized-conversion normalization — the one shared
