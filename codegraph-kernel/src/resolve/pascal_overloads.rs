@@ -62,6 +62,19 @@ fn list_parts(text: &str, open: usize, separator: u8) -> Option<Vec<String>> {
     None
 }
 
+/// Whether the bracket that opens `text` closes at its end.
+fn closes_at_end(text: &str) -> bool {
+    let mut depth = 0usize;
+    text.char_indices().find(|(_, c)| {
+        match c {
+            '[' | '(' => depth += 1,
+            ']' | ')' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        depth == 0
+    }).is_some_and(|(at, _)| at + 1 == text.trim_end().len())
+}
+
 /// The fewest and most arguments a routine takes, by its signature: a
 /// parameter with a default may be left out.
 fn parameter_range(signature: &str) -> Option<(usize, usize)> {
@@ -104,6 +117,73 @@ impl KernelResolver {
             out.target_node_id = Some(n.id.clone());
         }
         Ok(out)
+    }
+
+    /// Of `candidates`, the routine a call on a member of the calling class
+    /// reaches, `Child[0].Visit()`: the one the member's declared type has, or
+    /// inherits first. None when the receiver is anything else, or its type or
+    /// its elements' is not known.
+    pub(super) fn pascal_member_receiver_routine(&mut self, candidates: &[Arc<KNode>], r: &ResolveRefIn) -> Res<Option<Arc<KNode>>> {
+        let Some((_, head)) = self.bare_call_receiver(r)? else { return Ok(None) };
+        let Some(m) = re!(r"(?is)^(?:self\s*\.\s*)?([a-z_]\w*)\s*(\[.*)?$").captures(&head) else { return Ok(None) };
+        let indexed = m.get(2);
+        // (`Rows[0].Cells[1]` is a member of an element.)
+        if indexed.is_some_and(|index| !closes_at_end(index.as_str())) || self.pascal_declared_in_routine(&m[1].to_lowercase(), r)? {
+            return Ok(None);
+        }
+        let Some(class) = self.pascal_class_of_call(r)? else { return Ok(None) };
+        let owned = |n: &KNode, class: &KNode| n.qualified_name.rsplit_once("::").is_some_and(|(owner, _)| owner.eq_ignore_ascii_case(&class.qualified_name));
+        let mut members = Vec::new();
+        for class in self.pascal_ancestors(&class)? {
+            let nodes = self.nodes_in_file(&class.file_path)?;
+            members.extend(nodes.iter().filter(|n| matches!(n.kind.as_str(), "property" | "field") && n.name.eq_ignore_ascii_case(&m[1]) && owned(n, &class)).cloned());
+            if !members.is_empty() {
+                break;
+            }
+        }
+        // Several are one property for indexes of several types: known when they agree.
+        let mut ty: Option<Arc<KNode>> = None;
+        for member in members {
+            let Some(found) = self.pascal_member_type(&member, indexed.is_some())? else { return Ok(None) };
+            if ty.as_ref().is_some_and(|ty| ty.id != found.id) {
+                return Ok(None);
+            }
+            ty = Some(found);
+        }
+        let Some(ty) = ty else { return Ok(None) };
+        for class in self.pascal_ancestors(&ty)? {
+            let routines: Vec<_> = candidates.iter().filter(|c| owned(c, &class)).collect();
+            // (Two units can each have a class of the name.)
+            let own = routines.iter().find(|c| c.file_path == class.file_path);
+            let routine = own.or(routines.first().filter(|first| routines.iter().all(|c| c.file_path == first.file_path)));
+            if !routines.is_empty() {
+                return Ok(routine.map(|c| (*c).clone()));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The class of a member's value, or of an element of it for an indexed one.
+    fn pascal_member_type(&mut self, member: &KNode, indexed: bool) -> Res<Option<Arc<KNode>>> {
+        let text = self.pascal_declared_type_text(member)?;
+        let array = re!(r"(?i)^(?:packed\s+)?array\s*(?:\[[^\]]*\]\s*)?of\s+").find(&text);
+        // An array property's declared type is its element's: `property Items[I: Integer]: TItem`.
+        let head = Self::cached_regex(&format!(r"(?i)\bproperty\s+{}\s*\[", regex::escape(&member.name)))?;
+        let array_property = head.is_match(&self.pascal_declaration_text(member));
+        if indexed != (array.is_some() || array_property) {
+            return Ok(None);
+        }
+        let element = &text[array.map_or(0, |m| m.end())..];
+        // (A generic instance, `TList<TFoo>`, is no class the project declares by that name.)
+        let name = re!(r"^&?([A-Za-z_][\w.]*)(\s*<)?").captures(element).filter(|m| m.get(2).is_none());
+        let Some(name) = name else { return Ok(None) };
+        let Some((unit, class)) = name[1].rsplit_once('.') else { return self.pascal_class_named(&name[1], &member.file_path) };
+        // `AttrA.TAttr` is that unit's.
+        let Some(unit) = self.pascal_unit_file_named(&unit.to_lowercase(), &member.file_path)? else { return Ok(None) };
+        let files = self.pascal_own_unit_files(&unit)?;
+        let there = self.pascal_named(&class.to_lowercase())?.into_iter();
+        let there = there.filter(|n| files.contains(&n.file_path) && matches!(n.kind.as_str(), "class" | "struct" | "interface"));
+        Ok(super::pascal_scope::pascal_declaration_of(there.collect()))
     }
 
     /// How many arguments a call passes, in the list after the called name;

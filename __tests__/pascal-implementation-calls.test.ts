@@ -305,4 +305,151 @@ end.
       'TWorker::Process(A, B: Integer)', 'TWorker::Process(A, B: Integer)', 'TWorker::Process(A: Integer)', 'TWorker::Process(A: Integer)',
     ]);
   });
+
+  it("types an indexed member by its declaration, and links that type's routine", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-pascal-indexed-member-'));
+    const one = (name: string, body: string) => `procedure TNode.${name};\nbegin\n  ${body}\nend;\n`;
+    fs.writeFileSync(path.join(dir, 'Tree.pas'), `unit Tree;
+interface
+type
+  TBase = class
+  protected
+    property Below[I: Integer]: TOther read GetBelow;
+  end;
+  TNode = class(TBase)
+  private
+    FItems: array of TNode;
+    FList: TNodeList;
+  public
+    procedure Visit;
+    procedure Array_;
+    procedure Leaf;
+    procedure Inherited_;
+    procedure List;
+    property Child[I: Integer]: TNode read GetChild; default;
+    property Leaves[I: Integer]: TLeaf read GetLeaf;
+  end;
+  TLeaf = class(TNode)
+  end;
+  TOther = class
+    procedure Visit;
+    procedure Array_;
+    procedure Leaf;
+    procedure Inherited_;
+    procedure List;
+  end;
+implementation
+${one('Visit', 'Child[0].Visit();')}${one('Array_', 'FItems[0].Array_();')}${one('Leaf', 'Self.Leaves[Count(1)].Leaf();')}${one('Inherited_', 'Below[0].Inherited_();')}${one('List', 'FList[0].List();')}${['Visit', 'Array_', 'Leaf', 'Inherited_', 'List'].map((name) => `procedure TOther.${name};\nbegin\nend;\n`).join('')}end.
+`);
+    const graph = await CodeGraph.init(dir, { index: true });
+    const called = (name: string) => {
+      const from = graph.getNodesInFile('Tree.pas').find((n) => n.qualifiedName === `TNode::${name}`)!;
+      return graph.getOutgoingEdges(from.id).filter((e) => e.kind === 'calls').map((e) => graph.getNode(e.target)!.qualifiedName);
+    };
+    try {
+      expect(called('Visit')).toEqual(['TNode::Visit']);
+      expect(called('Array_')).toEqual(['TNode::Array_']);
+      // TLeaf inherits it from the calling class.
+      expect(called('Leaf')).toEqual(['TNode::Leaf']);
+      expect(called('Inherited_')).toEqual(['TOther::Inherited_']);
+      // What a TNodeList holds is not known here.
+      expect(called('List')).toEqual([]);
+    } finally {
+      graph.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("finds the member's type as the declaring unit sees it, wherever it is written", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-pascal-indexed-types-'));
+    const attr = (unit: string) => `unit ${unit};\ninterface\ntype\n  TAttr = class\n    procedure Visit;\n    procedure Text;\n    procedure Wrapped;\n    procedure Nested;\n    procedure Included;\n    procedure InUnit;\n    procedure Paired;\n    procedure Lower;\n  end;\nimplementation\n${['Visit', 'Text', 'Wrapped', 'Nested', 'Included', 'InUnit', 'Paired', 'Lower'].map((name) => `procedure TAttr.${name};\nbegin\nend;\n`).join('')}end.\n`;
+    fs.writeFileSync(path.join(dir, 'AttrA.pas'), attr('AttrA'));
+    fs.writeFileSync(path.join(dir, 'AttrB.pas'), attr('AttrB'));
+    fs.writeFileSync(path.join(dir, 'Tree.pas'), `unit Tree;
+interface
+uses AttrA, AttrB;
+type
+  TNode = class
+  public
+    procedure Visit;
+    procedure Text;
+    procedure Wrapped;
+    procedure Outer;
+    procedure Nested;
+    procedure Included;
+    procedure InUnit;
+    procedure Paired;
+    procedure Lower;
+    property Attribute[I: Integer]: tattr read GetAttribute;
+    property Theirs[I: Integer]: AttrA.TAttr read GetAttribute;
+    property Pairs[const Name: string;
+      Index: Integer]: TNode read GetPair;
+    property Below
+      [I: Integer]: TNode read GetBelow;
+    property Values[I: Integer]: TNode read GetNode;
+    property Values[S: string]: TAttr read GetAttr;
+    property Child[I: Integer]:
+      TNode read GetChild;
+  end;
+implementation
+{$I tree.inc}
+procedure TNode.Visit;
+begin
+  Attribute[0].Visit();
+end;
+procedure TNode.Text;
+begin
+  Values['k'].Text();
+end;
+procedure TNode.Wrapped;
+begin
+  Child[0].Wrapped();
+end;
+procedure TNode.InUnit;
+begin
+  Theirs[0].InUnit();
+end;
+procedure TNode.Paired;
+begin
+  Pairs['k', 0].Paired();
+end;
+procedure TNode.Lower;
+begin
+  Below[0].Lower();
+end;
+procedure TNode.Nested;
+begin
+end;
+procedure TNode.Outer;
+  procedure Nested;
+  begin
+    Child[0].Nested();
+  end;
+begin
+  Nested;
+end;
+end.
+`);
+    fs.writeFileSync(path.join(dir, 'tree.inc'), 'procedure TNode.Included;\nbegin\n  Child[0].Included();\nend;\n');
+    const graph = await CodeGraph.init(dir, { index: true });
+    const called = (name: string) => {
+      const from = [...graph.getNodesInFile('Tree.pas'), ...graph.getNodesInFile('tree.inc')].filter((n) => n.qualifiedName.endsWith(name));
+      return from.flatMap((n) => graph.getOutgoingEdges(n.id)).filter((e) => e.kind === 'calls').map((e) => graph.getNode(e.target)!).map((n) => `${n.filePath} ${n.qualifiedName}`);
+    };
+    try {
+      expect(called('TNode::Visit')).toEqual(['AttrB.pas TAttr::Visit']);
+      expect(called('TNode::InUnit')).toEqual(['AttrA.pas TAttr::InUnit']);
+      expect(called('TNode::Paired')).toEqual(['Tree.pas TNode::Paired']);
+      expect(called('TNode::Lower')).toEqual(['Tree.pas TNode::Lower']);
+      // Which of the two an index means is not read.
+      expect(called('TNode::Text')).toEqual([]);
+      expect(called('TNode::Wrapped')).toEqual(['Tree.pas TNode::Wrapped']);
+      expect(called('Outer::Nested')).toEqual(['Tree.pas TNode::Nested']);
+      // The include file holds the call: its routine has no declaration there.
+      expect(called('tree.inc').map((c) => c.split(' ')[1])).toEqual(['TNode::Included']);
+    } finally {
+      graph.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
