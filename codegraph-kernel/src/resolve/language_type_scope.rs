@@ -158,6 +158,9 @@ impl KernelResolver {
         if n.language != r.language {
             return Ok(true);
         }
+        if r.language == "kotlin" && is_inheritance_ref(&r.reference_kind) {
+            return self.kotlin_supertype_visible(n, r);
+        }
         if r.language == "scala" {
             if r.reference_kind == "references"
                 && !r
