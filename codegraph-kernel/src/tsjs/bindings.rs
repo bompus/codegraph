@@ -127,6 +127,14 @@ impl<'t> Walker<'t> {
                 }
                 "object_pattern" => {
                     self.push_import_pattern(name_node, &spec, range, scoped);
+                    // What those rows leave out, the names inside a nested pattern
+                    // and the rest, is no export of the module.
+                    for p in named_kids(name_node).filter(|&p| module_name(p).is_none()) {
+                        let value = if p.kind() == "pair_pattern" { p.child_by_field_name("value") } else { Some(p) };
+                        if let Some(value) = value {
+                            self.emit_pattern_bindings(value, BINDING_LOCAL, range);
+                        }
+                    }
                 }
                 _ => {}
             }
