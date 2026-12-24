@@ -62,6 +62,14 @@ describe('written template arguments', () => {
     expect(read('Map<Key, Box<A, B>, (N > 1), decltype(f)->x>')).toEqual(['Key@4', 'Box<A, B>@9', '(N > 1)@20', 'decltype(f)->x@29']);
   });
 
+  it('counts no operator as an angle: one in parentheses, or an arrow', () => {
+    expect(read('Map<(N < 1), Key>')).toEqual(['(N < 1)@4', 'Key@13']);
+    expect(cppTypeSegments('Foo<(N > 1)>')).toEqual(['Foo']);
+    expect(cppTypeSegments('Map<decltype(f)->x>')).toEqual(['Map']);
+    expect(qualifiersBefore('Foo<(N > 1)>::f()', 'Foo<(N > 1)>::'.length)).toEqual([{ name: 'Foo', args: ['(N > 1)'] }]);
+    expect(qualifiersBefore('Foo<decltype(f)->x>::f()', 'Foo<decltype(f)->x>::'.length)).toEqual([{ name: 'Foo', args: ['decltype(f)->x'] }]);
+  });
+
   it('takes no comparison for a list', () => {
     expect(closingAngle('a < b; c > d', 2)).toBe(-1);
     expect(closingAngle('if (a < b) { c > d; }', 6)).toBe(-1);
@@ -100,6 +108,26 @@ describe('a template head', () => {
   it('reads past specifiers and macros, and no other declaration', () => {
     expect(heads('template <class T>', 'MY_INLINE_MACRO static', 'T* Create();')).toHaveLength(1);
     expect(heads('template <class T> struct A;', 'struct B {')).toHaveLength(0);
+  });
+
+  it.each([
+    ['requires Integral<T>'],
+    ['requires (sizeof(T) > 1) && std::integral<T>'],
+    ['requires requires(T t) { t.x(); } || !Small<T>'],
+    ['__attribute__((visibility("default")))'],
+    ['__declspec(dllexport) static'],
+  ])('reads past %s', (between) => {
+    expect(heads(`template <class T> ${between}`, 'class C {').map((h) => h.map((p) => p.name))).toEqual([['T']]);
+  });
+
+  it('reads a head that takes a line per parameter', () => {
+    const names = Array.from({ length: 20 }, (_, i) => `P${i}`);
+    expect(heads('template <', ...names.map((n, i) => `    class ${n}${i < 19 ? ',' : ''}`), '>', 'class C {')[0]!.map((p) => p.name)).toEqual(names);
+  });
+
+  it("gives a parameter its own default, not one of a template it is, nor a comparison's", () => {
+    expect(heads('template <template <typename U = int> class TT = Foo, int N = (1 < 2 ? 3 : 4), class Z>', 'class C {')[0]!.map((p) => `${p.name}=${p.fallback}`))
+      .toEqual(['TT=Foo', 'N=(1 < 2 ? 3 : 4)', 'Z=null']);
   });
 
   it('collects the names a file declares as parameters or aliases', () => {

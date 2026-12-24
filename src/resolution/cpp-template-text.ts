@@ -20,15 +20,33 @@ export function cppCodeText(text: string): string {
   return text.replace(literal, (all) => all.replace(/[^\n\r]/g, ' '));
 }
 
+/**
+ * Visit each character of `text` from `from` on with how deep it is in
+ * template arguments and in other brackets, itself counted, until `visit`
+ * returns true; the index it stopped at, or -1. A `<` or `>` in parentheses
+ * compares, and the `>` of `->` closes nothing.
+ */
+function walk(text: string, from: number, end: number, visit: (c: string, i: number, angles: number, others: number) => boolean | void): number {
+  let angles = 0;
+  let others = 0;
+  for (let i = from; i < end; i++) {
+    const c = text[i]!;
+    let closes = 0;
+    if (c === '(' || c === '[' || c === '{') others++;
+    else if (c === ')' || c === ']' || c === '}') closes = 1;
+    else if (others === 0 && c === '<') angles++;
+    else if (others === 0 && c === '>' && text[i - 1] !== '-') closes = 2;
+    if (visit(c, i, angles, others)) return i;
+    if (closes === 1) others = Math.max(0, others - 1);
+    else if (closes === 2) angles = Math.max(0, angles - 1);
+  }
+  return -1;
+}
+
 /** `SkipList<const char*, Cmp<int>>::Iterator` → `SkipList::Iterator`. */
 export function stripCppTemplateArguments(text: string): string {
   let out = '';
-  let depth = 0;
-  for (const c of text) {
-    if (c === '<') depth++;
-    else if (c === '>') depth = Math.max(0, depth - 1);
-    else if (depth === 0) out += c;
-  }
+  walk(text, 0, text.length, (c, _i, angles) => { if (angles === 0) out += c; });
   return out;
 }
 
@@ -42,46 +60,28 @@ export function cppTypeSegments(raw: string): string[] | null {
 /** Split `text` on commas outside `<>`, `()`, `[]` and `{}`. */
 function splitTopLevel(text: string): string[] {
   const parts: string[] = [];
-  let depth = 0;
   let start = 0;
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i]!;
-    if ('<([{'.includes(c)) depth++;
-    else if ('>)]}'.includes(c)) depth = Math.max(0, depth - 1);
-    else if (c === ',' && depth === 0) {
-      parts.push(text.slice(start, i));
-      start = i + 1;
-    }
-  }
+  walk(text, 0, text.length, (c, i, angles, others) => {
+    if (c !== ',' || angles > 0 || others > 0) return;
+    parts.push(text.slice(start, i));
+    start = i + 1;
+  });
   parts.push(text.slice(start));
   return parts;
 }
 
 /** The `>` closing the argument list opened at `open`, or -1 when `<` opens none there. (What is in parentheses compares: `N > 0`.) */
 export function closingAngle(text: string, open: number, limit = MAX_ARGUMENT_LIST): number {
-  let depth = 0;
-  let parens = 0;
-  const end = Math.min(text.length, open + limit);
-  for (let i = open; i < end; i++) {
-    const c = text[i]!;
-    if (c === '(' || c === '[') parens++;
-    else if (c === ')' || c === ']') {
-      if (--parens < 0) return -1;
-    } else if (parens > 0) continue;
-    else if (c === '<') depth++;
-    else if (c === '>') {
-      if (text[i - 1] === '-') continue;
-      if (--depth === 0) return i;
-    } else if (c === ';' || c === '{' || c === '}') return -1;
-  }
-  return -1;
+  const at = walk(text, open, Math.min(text.length, open + limit), (c, i, angles, others) =>
+    (others === 0 && ((c === '>' && angles === 1 && text[i - 1] !== '-') || c === ')' || c === ']' || c === '}' || c === ';')) || (others === 1 && c === '{'));
+  return at >= 0 && text[at] === '>' ? at : -1;
 }
 
 /** The arguments between the `<` at `open` and the `>` at `close`, each with where it starts. */
 export function argumentsBetween(text: string, open: number, close: number): Array<{ text: string; offset: number }> {
   const out: Array<{ text: string; offset: number }> = [];
   let at = open + 1;
-  for (const part of splitTopLevel(text.slice(at, close).replace(/->/g, '  '))) {
+  for (const part of splitTopLevel(text.slice(at, close))) {
     const raw = text.slice(at, at + part.length);
     const written = raw.trim();
     if (written) out.push({ text: written, offset: at + raw.indexOf(written) });
@@ -113,12 +113,16 @@ export function qualifiersBefore(text: string, end: number): Array<{ name: strin
     back(isSpace);
     let args: string[] | null = null;
     if (text[at - 1] === '>') {
-      let depth = 0;
+      let angles = 0;
+      let others = 0;
       let i = at - 1;
       const floor = Math.max(0, at - MAX_ARGUMENT_LIST);
       for (; i >= floor; i--) {
-        if (text[i] === '>') depth++;
-        else if (text[i] === '<' && --depth === 0) break;
+        if (text[i] === ')' || text[i] === ']') others++;
+        else if (text[i] === '(' || text[i] === '[') others--;
+        else if (others > 0) continue;
+        else if (text[i] === '>' && text[i - 1] !== '-') angles++;
+        else if (text[i] === '<' && --angles === 0) break;
       }
       if (i < floor) return out;
       args = argumentsBetween(text, i, at - 1).map((a) => a.text);
@@ -145,20 +149,40 @@ export interface CppTemplateParameter {
 export function cppTemplateParametersIn(inner: string): CppTemplateParameter[] {
   if (!inner.trim()) return [];
   return splitTopLevel(inner).map((item) => {
-    const declared = stripCppTemplateArguments(item);
-    const at = declared.indexOf('=');
-    const name = /([A-Za-z_]\w*)\s*$/.exec(at < 0 ? declared : declared.slice(0, at))?.[1];
+    const own = walk(item, 0, item.length, (c, _i, angles, others) => c === '=' && angles === 0 && others === 0);
+    const declared = stripCppTemplateArguments(own < 0 ? item : item.slice(0, own));
+    const name = /([A-Za-z_]\w*)\s*$/.exec(declared)?.[1];
     return {
       name: name && name !== 'typename' && name !== 'class' ? name : null,
       pack: declared.includes('...'),
-      // (A default can hold a `=` of its own, so it is read from the item as written.)
-      fallback: at < 0 ? null : item.slice(item.indexOf('=') + 1).trim(),
+      fallback: own < 0 ? null : item.slice(own + 1).trim(),
     };
   });
 }
 
 /** What may come between a head and its declaration: protobuf's `template <…>` / `PROTOBUF_NDEBUG_INLINE static T* Create(…)`. */
-const ONLY_SPECIFIERS = /^(?:\s*(?:\[\[[^\]]*\]\]|(?:static|inline|constexpr|consteval|virtual|explicit|friend|extern)\b|[A-Z][A-Z0-9]*_[A-Z0-9_]*\b(?:\s*\([^()]*\))?))*\s*$/;
+const ONLY_SPECIFIERS = /^(?:\s*(?:\[\[[^\]]*\]\]|__attribute__\s*\(\((?:[^()]|\([^()]*\))*\)\)|__declspec\s*\([^()]*\)|(?:static|inline|constexpr|consteval|virtual|explicit|friend|extern)\b|[A-Z][A-Z0-9]*_[A-Z0-9_]*\b(?:\s*\([^()]*\))?))*\s*$/;
+
+/** `text` past the `requires` clause it starts with, if any: operands, each in parentheses, a `requires(…) {…}` or a named constraint, joined by `&&` and `||`. */
+function pastRequires(text: string): string {
+  let at = /^\s*requires\b/.exec(text)?.[0].length ?? 0;
+  if (at === 0) return text;
+  for (;;) {
+    at += /^\s*(?:!\s*)?(?:(?:::\s*)?[A-Za-z_]\w*(?:\s*::\s*[A-Za-z_]\w*)*)?/.exec(text.slice(at))![0].length;
+    for (let open = /^\s*[<({]/.exec(text.slice(at)); open; open = /^\s*[<({]/.exec(text.slice(at))) {
+      const from = at + open[0].length - 1;
+      const close = walk(text, from, text.length, (c, i, angles, others) => i > from && (text[from] === '<' ? c === '>' && angles === 1 && others === 0 : ')}'.includes(c) && others === 1));
+      if (close < 0) return text;
+      at = close + 1;
+    }
+    const joined = /^\s*(?:&&|\|\|)/.exec(text.slice(at));
+    if (!joined) return text.slice(at);
+    at += joined[0].length;
+  }
+}
+
+/** How many lines a head may take: one per parameter, for a long one. */
+const HEAD_LINES = 40;
 
 /**
  * The `template <…>` heads right before the declaration that starts at a
@@ -166,13 +190,13 @@ const ONLY_SPECIFIERS = /^(?:\s*(?:\[\[[^\]]*\]\]|(?:static|inline|constexpr|con
  * member template defined outside its class template.
  */
 export function cppTemplateHeads(lines: readonly string[], startLine: number, startColumn: number): CppTemplateParameter[][] {
-  const before = [...lines.slice(Math.max(0, startLine - 13), startLine - 1), (lines[startLine - 1] ?? '').slice(0, startColumn)].join('\n');
+  const before = [...lines.slice(Math.max(0, startLine - 1 - HEAD_LINES), startLine - 1), (lines[startLine - 1] ?? '').slice(0, startColumn)].join('\n');
   const heads: CppTemplateParameter[][] = [];
   let end = before.length;
   for (const m of [...before.matchAll(/\btemplate\s*</g)].reverse()) {
     const open = m.index! + m[0].length - 1;
     const close = closingAngle(before, open, MAX_TEMPLATE_HEAD);
-    if (close < 0 || !ONLY_SPECIFIERS.test(before.slice(close + 1, end))) break;
+    if (close < 0 || !ONLY_SPECIFIERS.test(pastRequires(before.slice(close + 1, end)))) continue; // (or it is a parameter of the head around it)
     heads.unshift(cppTemplateParametersIn(before.slice(open + 1, close)));
     end = m.index!;
   }
