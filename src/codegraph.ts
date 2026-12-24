@@ -1170,13 +1170,14 @@ export class CodeGraph {
   /**
    * The same, only when the snapshot differs from the stored one: a config
    * changed, or resolution read one the index had not recorded. `checked` is
-   * what the sync compared with the index's, and so has acted on.
+   * what the sync compared with the index's, and so has acted on: it is stamped
+   * as it was then, so that an edit made since is a change to the next sync.
    */
   private stampModuleConfigSnapshotIfMoved(checked: ModuleConfigSnapshot): void {
     try {
       const stored = this.queries.getMetadata(MODULE_CONFIG_METADATA_KEY);
       const known = { ...resolution().parseModuleConfigSnapshot(stored), ...checked };
-      const now = JSON.stringify(this.resolver.getModuleConfigSnapshot(JSON.stringify(known)));
+      const now = JSON.stringify({ ...this.resolver.getModuleConfigSnapshot(JSON.stringify(known)), ...checked });
       if (now !== stored) this.queries.setMetadata(MODULE_CONFIG_METADATA_KEY, now);
     } catch { /* metadata is advisory */ }
   }
@@ -1870,11 +1871,19 @@ export class CodeGraph {
             if (changed.length > 0) {
               this.resolver.resetModuleConfig();
               let reopened = 0;
-              for (const language of resolution().moduleConfigLanguages(changed)) reopened += this.orchestrator.resurrectResolutionEdgesForLanguage(language);
+              const languages = resolution().moduleConfigLanguages(changed);
+              for (const language of languages) reopened += this.orchestrator.resurrectResolutionEdgesForLanguage(language);
               this.queries.setSynthesisPending(true);
               if (process.env.CODEGRAPH_SYNTH_TIMINGS) {
                 console.error(`[phase-timing] sync-module-config: ${Date.now() - tConfig}ms (${changed.join(', ')} changed, ${reopened} refs re-opened)`);
               }
+              // Every script is resolved again below, by every folder's manifest as it is now.
+              if (!fullReconcile && languages.has('typescript')) checkedConfigs = this.resolver.getModuleConfigSnapshot(JSON.stringify(snapshot), false, true);
+            } else if (!fullReconcile) {
+              // The manifests the synced scripts met, read here and not when the
+              // sync ends: one edited in between is a change to the next sync.
+              const scripts = (result.changedFilePaths ?? []).filter(resolution().isModuleScript);
+              if (scripts.length > 0) checkedConfigs = this.resolver.withPartlyFollowedManifests(snapshot, scripts);
             }
           } finally {
             this.resolver.closeKernel();
