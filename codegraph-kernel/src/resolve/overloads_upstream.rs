@@ -1218,6 +1218,10 @@ impl KernelResolver {
         if is_self_receiver(head) {
             return Ok(false);
         }
+        if r.language == "pascal" {
+            let caller: Vec<_> = self.node_by_id(&r.from_node_id)?.into_iter().collect();
+            return Ok(self.pascal_member_receiver_routine(&caller, r)?.is_none());
+        }
         // Same-type field recursion (`this.next.visit()` on Node.next: Node).
         if is_js_family(&r.language) {
             if let Some(chain) =

@@ -62,6 +62,19 @@ fn list_parts(text: &str, open: usize, separator: u8) -> Option<Vec<String>> {
     None
 }
 
+/// Whether the bracket that opens `text` closes at its end.
+fn closes_at_end(text: &str) -> bool {
+    let mut depth = 0usize;
+    text.char_indices().find(|(_, c)| {
+        match c {
+            '[' | '(' => depth += 1,
+            ']' | ')' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        depth == 0
+    }).is_some_and(|(at, _)| at + 1 == text.trim_end().len())
+}
+
 /// The fewest and most arguments a routine takes, by its signature: a
 /// parameter with a default may be left out.
 fn parameter_range(signature: &str) -> Option<(usize, usize)> {
@@ -104,6 +117,67 @@ impl KernelResolver {
             out.target_node_id = Some(n.id.clone());
         }
         Ok(out)
+    }
+
+    /// Of `candidates`, the routine a call on a member of the calling class
+    /// reaches, `Child[0].Visit()`: the one the member's declared type has, or
+    /// inherits first. None when the receiver is anything else, or its type or
+    /// its elements' is not known.
+    pub(super) fn pascal_member_receiver_routine(&mut self, candidates: &[Arc<KNode>], r: &ResolveRefIn) -> Res<Option<Arc<KNode>>> {
+        let Some((_, head)) = self.bare_call_receiver(r)? else { return Ok(None) };
+        let Some(m) = re!(r"(?is)^(?:self\s*\.\s*)?([a-z_]\w*)\s*(\[.*)?$").captures(&head) else { return Ok(None) };
+        let indexed = m.get(2);
+        // (`Rows[0].Cells[1]` is a member of an element.)
+        if indexed.is_some_and(|index| !closes_at_end(index.as_str())) || self.pascal_declared_in_routine(&m[1].to_lowercase(), r)? {
+            return Ok(None);
+        }
+        let Some(caller) = self.node_by_id(&r.from_node_id)? else { return Ok(None) };
+        let owner = caller.qualified_name.rsplit_once("::").map_or("", |(owner, _)| owner);
+        let classes = self.nodes_by_qualified_name(owner)?.iter().filter(|c| c.language == "pascal" && c.file_path == caller.file_path).cloned().collect();
+        let mut ty = None;
+        for class in self.pascal_lineage(classes)? {
+            let nodes = self.nodes_in_file(&class.file_path)?;
+            let member = nodes.iter().find(|n| {
+                matches!(n.kind.as_str(), "property" | "field")
+                    && n.name.eq_ignore_ascii_case(&m[1])
+                    && n.qualified_name.rsplit_once("::").is_some_and(|(owner, _)| owner == class.qualified_name)
+            });
+            let Some(member) = member else { continue };
+            let Some(source) = self.read_file(&member.file_path) else { return Ok(None) };
+            let line = source.line((member.start_line - 1).max(0) as usize).unwrap_or("");
+            let declared = Self::cached_regex(&format!(
+                r"(?i)\b{}\b\s*(\[[^\]]*\])?(?:\s*,\s*\w+)*\s*:\s*(array\s*(?:\[[^\]]*\]\s*)?of\s+)?&?([a-z_][\w.]*)\s*(<)?",
+                regex::escape(&member.name)
+            ))?;
+            ty = declared.captures(line)
+                .filter(|d| d.get(4).is_none() && indexed.is_some() == (d.get(1).is_some() || d.get(2).is_some()))
+                .map(|d| d[3].rsplit('.').next().unwrap_or("").to_string());
+            break;
+        }
+        let Some(ty) = ty else { return Ok(None) };
+        let types = self.nodes_by_name(&ty)?.iter().filter(|t| t.language == "pascal" && matches!(t.kind.as_str(), "class" | "struct" | "interface")).cloned().collect();
+        for class in self.pascal_lineage(types)? {
+            let routine = candidates.iter().find(|c| c.qualified_name.rsplit_once("::").is_some_and(|(owner, _)| owner == class.qualified_name));
+            if routine.is_some() {
+                return Ok(routine.cloned());
+            }
+        }
+        Ok(None)
+    }
+
+    /// `classes`, then what they derive from, nearest first.
+    fn pascal_lineage(&mut self, classes: Vec<Arc<KNode>>) -> Res<Vec<Arc<KNode>>> {
+        let mut lineage = classes;
+        let mut at = 0;
+        while at < lineage.len() && lineage.len() < 40 {
+            for class in self.supertype_nodes(&lineage[at].id.clone())? {
+                if !lineage.iter().any(|c| c.id == class.id) {
+                    lineage.push(class);
+                }
+            }
+            at += 1;
+        }
+        Ok(lineage)
     }
 
     /// How many arguments a call passes, in the list after the called name;

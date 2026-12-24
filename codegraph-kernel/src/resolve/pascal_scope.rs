@@ -747,7 +747,7 @@ impl KernelResolver {
     /// called name itself, as a parameter, a local or a nested routine
     /// (`function Hash(Item: Pointer; Hasher: THasher)` calling
     /// `Hasher(0, Item, 4)`): from the routine's header down to the call.
-    fn pascal_declared_in_routine(
+    pub(super) fn pascal_declared_in_routine(
         &mut self,
         lower: &str,
         r: &ResolveRefIn,

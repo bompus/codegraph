@@ -305,4 +305,58 @@ end.
       'TWorker::Process(A, B: Integer)', 'TWorker::Process(A, B: Integer)', 'TWorker::Process(A: Integer)', 'TWorker::Process(A: Integer)',
     ]);
   });
+
+  it("types an indexed member by its declaration, and links that type's routine", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-pascal-indexed-member-'));
+    const one = (name: string, body: string) => `procedure TNode.${name};\nbegin\n  ${body}\nend;\n`;
+    fs.writeFileSync(path.join(dir, 'Tree.pas'), `unit Tree;
+interface
+type
+  TBase = class
+  protected
+    property Below[I: Integer]: TOther read GetBelow;
+  end;
+  TNode = class(TBase)
+  private
+    FItems: array of TNode;
+    FList: TNodeList;
+  public
+    procedure Visit;
+    procedure Array_;
+    procedure Leaf;
+    procedure Inherited_;
+    procedure List;
+    property Child[I: Integer]: TNode read GetChild; default;
+    property Leaves[I: Integer]: TLeaf read GetLeaf;
+  end;
+  TLeaf = class(TNode)
+  end;
+  TOther = class
+    procedure Visit;
+    procedure Array_;
+    procedure Leaf;
+    procedure Inherited_;
+    procedure List;
+  end;
+implementation
+${one('Visit', 'Child[0].Visit();')}${one('Array_', 'FItems[0].Array_();')}${one('Leaf', 'Self.Leaves[Count(1)].Leaf();')}${one('Inherited_', 'Below[0].Inherited_();')}${one('List', 'FList[0].List();')}${['Visit', 'Array_', 'Leaf', 'Inherited_', 'List'].map((name) => `procedure TOther.${name};\nbegin\nend;\n`).join('')}end.
+`);
+    const graph = await CodeGraph.init(dir, { index: true });
+    const called = (name: string) => {
+      const from = graph.getNodesInFile('Tree.pas').find((n) => n.qualifiedName === `TNode::${name}`)!;
+      return graph.getOutgoingEdges(from.id).filter((e) => e.kind === 'calls').map((e) => graph.getNode(e.target)!.qualifiedName);
+    };
+    try {
+      expect(called('Visit')).toEqual(['TNode::Visit']);
+      expect(called('Array_')).toEqual(['TNode::Array_']);
+      // TLeaf inherits it from the calling class.
+      expect(called('Leaf')).toEqual(['TNode::Leaf']);
+      expect(called('Inherited_')).toEqual(['TOther::Inherited_']);
+      // What a TNodeList holds is not known here.
+      expect(called('List')).toEqual([]);
+    } finally {
+      graph.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
