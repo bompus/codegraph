@@ -193,6 +193,32 @@ describe('a receiver is read by its binding in scope at the call', () => {
     expect(methodCalls(graph, 'src/outer.tsx')).toEqual([]);
   }, 120_000);
 
+  it('reads a later declarator by its own scope and value', async () => {
+    const graph = await index({
+      'package.json': JSON.stringify({ name: 'app', dependencies: {} }),
+      'src/Other.ts': 'export class Other { paint() { return 2; } }\nexport class Bad { paint() { return 3; } }\nexport function makeOther(): Other { return new Other(); }\nexport function makeBad(): Bad { return new Bad(); }\n',
+      'src/scopes.ts': [
+        "import { makeOther, makeBad } from './Other';",
+        'declare function g(...a: any[]): any;',
+        // A default in a pattern is no initializer: `ob` is `o`'s own when it has one.
+        'export function pattern(o: any) {',
+        '  const { id,',
+        '    ob = makeOther() } = o;',
+        '  ob.paint(id);',
+        '}',
+        // The comma of an argument is no declarator's.
+        'export function argument() { var ob; var a = g(1, ob = makeOther(), 2), ob = makeBad(); ob.paint(a); }',
+        // A `var` in a block is its function's, and a brace in a comment closes nothing.
+        'export function hoisted(x: boolean) { if (x) { var n = 0, ob = makeOther(); } ob.paint(n); }',
+        'export function commented() { const n = 0, ob = makeOther(); /* } */ ob.paint(n); }',
+        // An inner function's own, closed before the call, whatever is assigned after it.
+        'export function closed(ob: any) { function inner() { let a = 0, ob = makeOther(); return ob; } ob = inner; ob.paint(); }',
+        '',
+      ].join('\n'),
+    });
+    expect(methodCalls(graph, 'src/scopes.ts')).toEqual(['argument -> Bad::paint', 'commented -> Other::paint', 'hoisted -> Other::paint']);
+  }, 120_000);
+
   it("keeps a later declarator's var in scope through its function for a bare call (#3293, #3352)", async () => {
     const graph = await index({
       'globals.d.ts':

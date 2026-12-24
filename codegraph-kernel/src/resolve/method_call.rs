@@ -272,9 +272,6 @@ impl KernelResolver {
         method: &str,
         r: &ResolveRefIn,
     ) -> Res<Option<KCand>> {
-        if self.declared_in_closed_block(binding, root, r) {
-            return Ok(None);
-        }
         let parsed = self.factory_initializer(binding, root, r)?;
         let (awaited, callee_name, owner_name) = (parsed.awaited, parsed.callee.clone(), parsed.owner.clone());
         let Some(callee_name) = callee_name else {
@@ -404,21 +401,32 @@ impl KernelResolver {
         self.match_bound_type_member(&ty, method, &site)
     }
 
-    /// Whether the call is on the binding's own line, after the block that holds
-    /// the binding: `function f() { let a = 0, ob = make() } ob.paint()`.
-    fn declared_in_closed_block(&mut self, binding: &KBinding, root: &str, r: &ResolveRefIn) -> bool {
-        if binding.line != r.line { return false; }
-        let Some(lines) = self.read_file(&r.file_path) else { return false };
-        let Some(line) = lines.get((r.line - 1).max(0) as usize) else { return false };
-        let before = names::js_prefix(line, r.column.max(0) as usize);
-        let Some(at) = super::affix::occurrences(before, root, 0)
-            .filter(|&at| before[at + root.len()..].trim_start().starts_with('='))
-            .last() else { return false };
-        let mut depth = 0i32;
-        super::awaited::blank_string_contents(&before[at..]).bytes().any(|b| {
-            match b { b'{' => depth += 1, b'}' => depth -= 1, _ => {} }
-            depth < 0
-        })
+    /// The value a declarator after the first gives `root` on the binding's line:
+    /// `let n = 0, ob = make()`. Read from the tree, which tells one from a comma
+    /// in a pattern, an argument or a type, and whose scope says whether the call
+    /// sees it: on one line, a function before the call may have closed.
+    fn later_declarator_value(&mut self, binding: &KBinding, root: &str, r: &ResolveRefIn) -> Option<String> {
+        if !is_js_family(&r.language) { return None; }
+        let file = self.read_file(&r.file_path)?;
+        let row = (binding.line - 1).max(0) as usize;
+        let line = file.get(row)?;
+        // A minified script's line has a short name thousands of times, asked for by each call on it.
+        if super::affix::occurrences(line, root, 0).nth(MAX_NAMES_ON_LINE).is_some() { return None; }
+        let tree = self.parsed_tree(&file, r)?;
+        let text = file.text();
+        let call = tree_sitter::Point::new((r.line - 1).max(0) as usize,
+            names::js_unit_to_byte(file.get((r.line - 1).max(0) as usize)?, r.column.max(0) as usize));
+        let mut found = None;
+        for (at, _) in line.match_indices(root) {
+            let point = tree_sitter::Point::new(row, at);
+            let Some(name) = tree.root_node().descendant_for_point_range(point, point) else { continue };
+            let Some(declarator) = name.parent().filter(|p| p.kind() == "variable_declarator" && p.child_by_field_name("name") == Some(name)) else { continue };
+            if name.utf8_text(text.as_bytes()) != Ok(root) { continue; }
+            let seen = js_scope_upstream::binding_scope(declarator).is_none_or(|(start, end)| call >= start && call < end);
+            let Some(value) = declarator.child_by_field_name("value").filter(|_| seen) else { continue };
+            found = value.utf8_text(text.as_bytes()).ok().map(|value| format!("= {value};"));
+        }
+        found
     }
 
     /// The factory call a binding's initializer ends in — `= f(…)` or
@@ -429,23 +437,18 @@ impl KernelResolver {
         if let Some(hit) = self.factory_init_memo.get(&key) {
             return Ok(hit.clone());
         }
+        let mut keep = true;
         let value = self.node_by_opt_id(binding.node_id.as_deref())?;
         // `\b(?:const|let|var)\s+ROOT\s*=` and its `(=…)` capture form.
         static DECLARES: LazyLock<Affix> =
             LazyLock::new(|| Affix::new(r"(?-u:\b)(?:const|let|var)\s+", r"\s*=", false, false, false));
         static DECLARED_INIT: LazyLock<Affix> =
             LazyLock::new(|| Affix::new(r"(?-u:\b)(?:const|let|var)\s+", r"\s*(=[\s\S]+)", false, false, false));
-        // A declarator after the first, on its line or its own: `let n = 0, ob =
-        // make()`. The binding row says the line declares the name.
-        static LATER_DECLARES: LazyLock<Affix> =
-            LazyLock::new(|| Affix::new(r"(?:^|,)\s*", r"\s*=(?:[^=>]|$)", false, false, false));
-        static LATER_INIT: LazyLock<Affix> =
-            LazyLock::new(|| Affix::new(r"(?:^|,)\s*", r"\s*(=[^=>][\s\S]*)", false, false, false));
         let lines = self.read_file(&r.file_path);
-        let line = lines.as_ref().and_then(|ls| ls.get((binding.line - 1) as usize));
-        let first = line.is_some_and(|l| DECLARES.is_match(l, root));
-        let declares_value = first || line.is_some_and(|l| LATER_DECLARES.is_match(l, root));
-        let declared_init: &'static Affix = if first { &DECLARED_INIT } else { &LATER_INIT };
+        let declares_value = lines
+            .as_ref()
+            .and_then(|ls| ls.get((binding.line - 1) as usize))
+            .is_some_and(|l| DECLARES.is_match(l, root));
         let declaration = if declares_value {
             lines.as_ref().map(|ls| {
                 let lo = (binding.line - 1).max(0) as usize;
@@ -459,7 +462,15 @@ impl KernelResolver {
             Some(s) => Some(s),
             None => declaration
                 .as_deref()
-                .and_then(|d| declared_init.capture(d, root).map(str::to_string)),
+                .and_then(|d| DECLARED_INIT.capture(d, root).map(str::to_string)),
+        };
+        // (Which of a line's scopes a call on it is in depends on its column.)
+        let signature = match signature {
+            None if !declares_value => {
+                keep = binding.line != r.line;
+                self.later_declarator_value(binding, root, r)
+            }
+            signature => signature,
         };
         let init = signature.unwrap_or_default();
         let awaited_re = re!(r"^=\s*await(?-u:\b)");
@@ -497,7 +508,7 @@ impl KernelResolver {
             }
         }
         let parsed = Rc::new(FactoryInit { awaited, callee: callee_name, owner: owner_name });
-        self.factory_init_memo.insert(key, parsed.clone());
+        if keep { self.factory_init_memo.insert(key, parsed.clone()); }
         Ok(parsed)
     }
 
@@ -2701,7 +2712,7 @@ fn ends_initializer(init_s: &str, call_end: i64) -> bool {
         return true;
     }
     let t = tail.trim_start_matches([' ', '\t']);
-    if t.starts_with([';', ',', '}', ']']) {
+    if t.starts_with([';', ',', '}']) {
         return true;
     }
     if let Some(rest) = t.strip_prefix("\r\n").or_else(|| t.strip_prefix('\n')) {
@@ -2718,6 +2729,9 @@ fn ends_initializer(init_s: &str, call_end: i64) -> bool {
 /// the closing paren of a multi-line call, which the tail rule needs
 /// (name-matcher.ts FACTORY_DECLARATION_LINES).
 const FACTORY_DECLARATION_LINES: usize = 40;
+
+/// A line that has a name more often than this isn't searched for its later declarator.
+const MAX_NAMES_ON_LINE: usize = 256;
 
 /// REACT_LIFECYCLE_METHODS (#2589): method names React itself calls on a
 /// class component — a guess must never claim them for an untyped receiver.
