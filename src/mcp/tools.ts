@@ -5465,7 +5465,7 @@ export class ToolHandler {
    * answers, with its handling of changed files.
    */
   private oneNameMap(cg: CodeGraph, query: string, nodeServed: boolean): ToolResult | null {
-    const symbol = onlyNamed(query, (name) => cg.getNodesByName(name));
+    const symbol = onlyNamed(query, (name) => cg.getNodesByName(name), goPackageReaderFor(cg));
     if (!symbol) return null;
     const isTest = this.testCodeReading(cg);
     const heading = `**Exploration: ${query.replace(/\s+/g, ' ').trim().slice(0, 160)}**\n\n`;
@@ -9949,7 +9949,7 @@ export class ToolHandler {
         if (rows.length > 0) tables.set(fp, rows);
       }
       finalText = injectCompactSymbolTables(finalText, tables);
-      const named = mode === 'map' ? namedSymbols(matchQuery, (name) => cg.getNodesByName(name)) : [];
+      const named = mode === 'map' ? namedSymbols(matchQuery, (name) => cg.getNodesByName(name), goPackageReaderFor(cg)) : [];
       const compact = (text: string) => compactExploreText(text, mode, nodeServed, named);
       // (A file that changed since it was indexed has other lines at the indexed
       // places: the full map handles it.)
