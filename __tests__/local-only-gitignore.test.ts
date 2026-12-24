@@ -185,6 +185,25 @@ describe('local-only .codegraph/.gitignore', () => {
       expect(git('status', '--porcelain')).toBe('');
     });
 
+    it('does the same in a worktree that starts from a sibling\'s index', () => {
+      initRepo();
+      expect(codegraph('init', '-y', '--local-only').code).toBe(0);
+      const main = dir;
+      const worktree = `${main}-worktree`;
+      git('worktree', 'add', '-q', '-b', 'feature', worktree);
+      try {
+        dir = worktree;
+        const { code, output } = codegraph('init', '-y', '--local-only');
+        expect(code).toBe(0);
+        expect(output).toContain('from the index in');
+        expect(output).toContain('.codegraph/.gitignore now ignores itself');
+        expect(git('status', '--porcelain')).toBe('');
+      } finally {
+        dir = main;
+        fs.rmSync(worktree, { recursive: true, force: true });
+      }
+    });
+
     it('still builds the index', () => {
       codegraph('init', '-y', '--local-only');
 

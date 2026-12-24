@@ -344,6 +344,22 @@ describe.runIf(posix)('a FIFO under a name CodeGraph reads (#3308)', () => {
       }
     });
 
+    it('`init --local-only` warns about a FIFO at .codegraph/.gitignore and indexes the project', async () => {
+      const project = path.join(dir, 'local-only');
+      writeProject(project, { 'a.ts': 'export function indexed() {}\n' });
+      const fifo = makeFifo(project, '.codegraph/.gitignore');
+      const run = await cli('init', '--local-only', '-y', project);
+      expectFinished(run, 'init --local-only');
+      expect(run.output).toMatch(/Left \.codegraph\/\.gitignore as it is because it could not be written/);
+      expect(fs.lstatSync(fifo).isFIFO()).toBe(true);
+      const cg = CodeGraph.openSync(project);
+      try {
+        expect(cg.getNodesByName('indexed')).toHaveLength(1);
+      } finally {
+        cg.close();
+      }
+    });
+
     it('.codegraph/.gitignore: neither the repair on open nor `--local-only` writes into a FIFO', async () => {
       const project = path.join(dir, 'ignore');
       fs.mkdirSync(path.join(project, '.codegraph'), { recursive: true });
