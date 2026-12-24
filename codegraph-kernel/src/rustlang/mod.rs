@@ -45,6 +45,7 @@
 //!
 //! Files with parse errors are walked like any other (tree-sitter's recovery is canonical; buffers::parse_collapse_warning reports a collapsed parse).
 
+mod macros;
 mod uses;
 mod refs;
 use crate::buffers::{
@@ -375,6 +376,8 @@ impl<'t> Walker<'t> {
             // importTypes branch never sets skipChildren.
         } else if kind == "call_expression" {
             self.extract_call(node);
+        } else if kind == "macro_invocation" {
+            self.extract_macro_arg_refs(node);
         } else if kind == "struct_expression" {
             self.extract_instantiation(node);
         } else if kind == "impl_item" {
@@ -774,6 +777,13 @@ impl<'t> Walker<'t> {
         }
     }
 
+    fn extract_macro_arg_refs(&mut self, node: Node<'t>) {
+        let from = self.top_row();
+        for (name, kind, at) in macros::arg_refs(node, self.src) {
+            self.push_ref_at(from, &name, kind, at);
+        }
+    }
+
     /// extractRustRouteMacro — body-walker-only; bare `routes`/`catchers`
     /// identifiers only (`rocket::routes![…]` is skipped); identifier runs in
     /// the token tree join with `::`, flushed on `,` and at end.
@@ -926,6 +936,7 @@ impl<'t> Walker<'t> {
         // Rocket route macros: handler paths live in a raw token tree.
         if kind == "macro_invocation" {
             self.extract_rust_route_macro(node);
+            self.extract_macro_arg_refs(node);
         }
 
         if kind == "call_expression" {
