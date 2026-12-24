@@ -670,6 +670,7 @@ mod kotlin_receiver;
 mod this_member;
 mod member_fn_ref;
 mod python_globals;
+mod python_import_paths;
 mod python_expression_scope;
 mod python_calls;
 mod object_literal;
@@ -757,7 +758,7 @@ pub struct KernelResolver {
     class_expr_only: OnceCell<Rc<HashSet<String>>>,
     /// A file's bindings rows. Lookups cluster by file, so 128 files keep
     /// nearly every hit: unbounded, n8n's workers held 86-140 MB each.
-    bindings_cache: Lru<Rc<Vec<KBinding>>>,
+    bindings_cache: Lru<Rc<Bindings>>,
     import_map_cache: HashMap<String, Rc<Vec<KImport>>>,
     reexport_cache: HashMap<String, Rc<Vec<KReExport>>>,
     lua_declaration_memo: HashMap<String, Arc<Vec<Arc<KNode>>>>,
@@ -937,6 +938,7 @@ pub struct KernelResolver {
     /// The value keeps the target identifier's byte range so a caller that
     /// needs the node itself can re-derive it from the tree.
     go_local_decl_memo: HashMap<(String, String, usize), go_asserted::GoDeclHit>,
+    go_blocks: HashMap<String, go_asserted::GoBlocks>,
     /// go_asserted_local_type, by (file, name, line, column) — the asserted
     /// receiver check runs again inside go_named_local_written.
     go_asserted_type_memo: HashMap<(String, String, i64, i64), Option<String>>,
@@ -1006,6 +1008,12 @@ pub struct KernelResolver {
     python_hierarchies: HashMap<String, Rc<Vec<Arc<KNode>>>>,
     /// Whether a Python class rebinds a name as an attribute, by (class id, name).
     python_rebinds: HashMap<(String, String), bool>,
+    /// The last Python name looked up by `python_bound_in_function`: file, line, name.
+    python_local: Option<python_calls::PythonLocalLookup>,
+    /// And by `python_expression_binds`: file, line, column, name.
+    python_expression: Option<((String, i64, i64, String), bool)>,
+    /// What each Python class binds to its attributes, by class id.
+    python_attributes: HashMap<String, Rc<HashMap<String, Vec<python_calls::PythonAttributeValue>>>>,
     file_cache: FileCache,
     /// Trees the iteration and guard inference walk, by language and file.
     tree_cache: TreeCache,
@@ -1245,6 +1253,7 @@ impl KernelResolver {
             gen_path_memo: HashMap::new(),
             local_decl_scope_memo: HashMap::new(),
             go_local_decl_memo: HashMap::new(),
+            go_blocks: HashMap::new(),
             go_asserted_type_memo: HashMap::new(),
             language_type_scope_memo: HashMap::new(),
             scala_package_object_membership_memo: HashMap::new(),
@@ -1290,6 +1299,9 @@ impl KernelResolver {
             inherited_class_methods: HashMap::new(),
             python_hierarchies: HashMap::new(),
             python_rebinds: HashMap::new(),
+            python_local: None,
+            python_expression: None,
+            python_attributes: HashMap::new(),
             file_cache: FileCache::new(1024),
             ref_line: None,
             tree_cache: TreeCache::new(32),
@@ -1314,6 +1326,9 @@ impl KernelResolver {
         self.ref_line = None;
         self.bindings_cache.clear();
         self.js_objects.clear();
+        self.python_local = None;
+        self.python_expression = None;
+        self.python_attributes.clear();
         self.vb = Default::default();
     }
 

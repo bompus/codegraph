@@ -287,8 +287,7 @@ impl<'t> Walker<'t> {
 
     pub(super) fn extract_decorators_for(&mut self, decl: Node<'t>, decorated_row: u32) {
         // 1. Direct children (method/property style).
-        for i in 0..decl.named_child_count() {
-            let Some(child) = decl.named_child(i) else { continue };
+        for child in crate::walker::named_kids(decl) {
             self.consider_decorator(child, decorated_row);
             if child.kind() == "modifiers" {
                 for m in named_kids(child) {
@@ -299,30 +298,8 @@ impl<'t> Walker<'t> {
         // 2. Preceding siblings (TypeScript class style), stopping at the
         //    first non-decorator so an earlier declaration's decorators never
         //    leak in. Matching by startIndex, not object identity.
-        let Some(parent) = decl.parent() else { return };
-        let decl_start = decl.start_byte();
-        let mut decl_idx: isize = -1;
-        for i in 0..parent.named_child_count() {
-            if let Some(sib) = parent.named_child(i) {
-                if sib.start_byte() == decl_start {
-                    decl_idx = i as isize;
-                    break;
-                }
-            }
-        }
-        if decl_idx > 0 {
-            let mut j = decl_idx - 1;
-            while j >= 0 {
-                let Some(sib) = parent.named_child(j as usize) else {
-                    j -= 1;
-                    continue;
-                };
-                if !matches!(sib.kind(), "decorator" | "annotation" | "marker_annotation") {
-                    break;
-                }
-                self.consider_decorator(sib, decorated_row);
-                j -= 1;
-            }
+        for sib in crate::walker::decorators_before(decl, &[]) {
+            self.consider_decorator(sib, decorated_row);
         }
     }
 
@@ -331,8 +308,7 @@ impl<'t> Walker<'t> {
             return;
         }
         let mut target: Option<Node> = None;
-        for i in 0..n.named_child_count() {
-            let Some(child) = n.named_child(i) else { continue };
+        for child in crate::walker::named_kids(n) {
             if child.kind() == "call_expression" {
                 target = child.child_by_field_name("function").or_else(|| child.named_child(0));
                 if target.is_some() {
@@ -360,8 +336,7 @@ impl<'t> Walker<'t> {
         stack_guard!();
         let extends_kind = crate::buffers::EDGE_EXTENDS;
         let implements_kind = crate::buffers::EDGE_IMPLEMENTS;
-        for i in 0..node.named_child_count() {
-            let Some(child) = node.named_child(i) else { continue };
+        for child in crate::walker::named_kids(node) {
             match child.kind() {
                 // TS `extends_clause` (the other spellings are other grammars').
                 "extends_clause" | "superclass" | "base_clause" | "extends_interfaces" => {

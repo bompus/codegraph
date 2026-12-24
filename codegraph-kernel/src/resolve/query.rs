@@ -382,7 +382,7 @@ impl KernelResolver {
     }
 
     /// queries.getBindings — ORDER BY rowid.
-    pub(super) fn bindings(&mut self, file_path: &str) -> Res<Rc<Vec<KBinding>>> {
+    pub(super) fn bindings(&mut self, file_path: &str) -> Res<Rc<Bindings>> {
         if let Some(v) = self.bindings_cache.get(file_path) {
             return Ok(v.clone());
         }
@@ -415,7 +415,7 @@ impl KernelResolver {
             v.push(b.map_err(|e| Error::from_reason(e.to_string()))?);
         }
         drop(stmt); // release the self.conn borrow before the cache write
-        let v = Rc::new(v);
+        let v = Rc::new(Bindings::new(v));
         self.bindings_cache.put(file_path.to_string(), v.clone());
         Ok(v)
     }

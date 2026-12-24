@@ -123,7 +123,7 @@ impl KernelResolver {
     /// Go: does `r` sit on the right of a `:=` that declares `name`? The name
     /// there is not yet the new local. The right side runs to the next `;`:
     /// a call after it is a later statement and sees the local.
-    pub(super) fn go_declares_on_line(&mut self, name: &str, r: &ResolveRefIn, rows: &[KBinding]) -> bool {
+    pub(super) fn go_declares_on_line(&mut self, name: &str, r: &ResolveRefIn, rows: &Bindings) -> bool {
         let declared = r.language == "go"
             && innermost_binding(rows, name, Some(r.line)).is_some_and(|b| b.kind == "local" && b.line == r.line);
         let Some(text) = declared

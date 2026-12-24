@@ -31,8 +31,7 @@ impl<'t> Walker<'t> {
     pub(super) fn synthesize_record_components(&mut self, record_node: Node<'t>, record_row: u32) {
         let Some(params) = record_node.child_by_field_name("parameters") else { return };
         let (mut taken_methods, mut taken_fields) = self.declared_member_names(record_row);
-        for i in 0..params.named_child_count() {
-            let Some(param) = params.named_child(i) else { continue };
+        for param in crate::walker::named_kids(params) {
             if param.kind() != "formal_parameter" {
                 continue;
             }

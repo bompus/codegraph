@@ -204,8 +204,7 @@ impl<'t> Walker<'t> {
         }
         let mut instantiates = false;
         let mut arities = Vec::new();
-        for i in 0..node.named_child_count() {
-            let Some(child) = node.named_child(i) else { continue };
+        for child in crate::walker::named_kids(node) {
             if child.kind() == "storage_class_specifier" && self.text(child) == "extern" {
                 return none;
             }
@@ -326,12 +325,10 @@ impl<'t> Walker<'t> {
     pub(super) fn extract_inheritance(&mut self, node: Node<'t>, class_row: u32) {
         stack_guard!();
         let extends_kind = crate::buffers::EDGE_EXTENDS;
-        for i in 0..node.named_child_count() {
-            let Some(child) = node.named_child(i) else { continue };
+        for child in crate::walker::named_kids(node) {
             match child.kind() {
                 "base_class_clause" => {
-                    for j in 0..child.named_child_count() {
-                        let Some(t) = child.named_child(j) else { continue };
+                    for t in crate::walker::named_kids(child) {
                         if matches!(
                             t.kind(),
                             "type_identifier" | "qualified_identifier" | "template_type"
