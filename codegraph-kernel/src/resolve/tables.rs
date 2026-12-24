@@ -476,6 +476,16 @@ pub(super) fn objcpp_reaches(node: &KNode, caller: &ResolveRefIn) -> bool {
         || (caller.language == "cpp" && objcpp(&node.language, &node.file_path))
 }
 
+/// `site` as a C++ call, when it is Objective-C code of a `.mm` file and every
+/// member it can mean is C++: its overload is picked as in C++ code.
+pub(super) fn as_cpp_site(site: &ResolveRefIn, members: &[Arc<KNode>]) -> Option<ResolveRefIn> {
+    (site.language == "objc" && !members.is_empty() && members.iter().all(|m| objcpp_reaches(m, site))).then(|| {
+        let mut cpp = site.clone();
+        cpp.language = "cpp".to_string();
+        cpp
+    })
+}
+
 /// sameRankingLanguage (name-matcher.ts, upstream 6d3804cf): the very language
 /// first, C, C++ and Objective-C as one. Ranking other families by family
 /// moved same-named declarations beside a caller in front of the one meant.

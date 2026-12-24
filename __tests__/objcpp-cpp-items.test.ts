@@ -265,6 +265,13 @@ int Tracker::total() const { return n_; }
 @end
 `;
 
+/** Overloads a C++ file defines, called from an Objective-C method. */
+const OVERLOADS: Record<string, string> = {
+  'Tracker.h': '#pragma once\nnamespace app {\nclass Tracker {\n public:\n  int bump();\n  int bump(int by);\n};\n}\n',
+  'Tracker.cpp': '#include "Tracker.h"\nnamespace app {\nint Tracker::bump() { return 1; }\nint Tracker::bump(int by) { return by; }\n}\n',
+  'Greeter.mm': '#import <Foundation/Foundation.h>\n#include "Tracker.h"\n@interface Greeter : NSObject\n@end\n@implementation Greeter\n- (int)one:(app::Tracker *)tracker { return tracker->bump(1); }\n- (int)none:(app::Tracker *)tracker { return tracker->bump(); }\n@end\n',
+};
+
 /** Namespaces opened or closed in the branches of an `#if`, and plain C after them. */
 const BRANCHES = `#import <Foundation/Foundation.h>
 #if NEW
@@ -314,6 +321,7 @@ describe('C++ in an Objective-C++ file', () => {
     await project('plain.m', { 'Plain.m': OBJC_ONLY });
     await project('blocks', BLOCKS);
     await project('receivers', { 'Greeter.mm': RECEIVERS });
+    await project('overloads', OVERLOADS);
     await project('branches', { 'Branches.mm': BRANCHES });
     await project('conditional', { 'Conditional.mm': CONDITIONAL });
   }, 120_000);
@@ -505,6 +513,13 @@ describe('C++ in an Objective-C++ file', () => {
       'Greeter::reference: -calls-> app::Tracker::total',
       'Greeter::value -calls-> app::Tracker::total',
     ]);
+  });
+
+  it('takes the C++ overload the arguments fit, in an Objective-C method too', () => {
+    const cg = graphs.get('overloads')!;
+    const lines = Object.fromEntries(cg.getNodesInFile('Greeter.mm').filter((n) => n.kind === 'method').map((n) =>
+      [n.name, cg.getOutgoingEdges(n.id).filter((e) => e.kind === 'calls').map((e) => cg.getNode(e.target)!).map((t) => `${t.filePath}:${t.startLine}`)]));
+    expect(lines).toEqual({ 'one:': ['Tracker.cpp:4'], 'none:': ['Tracker.cpp:3'] });
   });
 
   describe('conditional compilation', () => {
