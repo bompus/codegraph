@@ -130,8 +130,8 @@ const MAX_TYPE_PARAMETERS_SPAN = 8000;
  * for them (upstream tree-sitter-typescript#370): the modifier parsed as an
  * error, and although the declaration itself was still read, references later
  * in a file with many of them were lost, and the kernel handed every such file
- * to the wasm parser (#3276). Variance changes nothing the graph records, so
- * the list reads as `<A, E>` to both engines (the kernel's preParse hoist).
+ * to the generic walker (#3276). Variance changes nothing the graph records, so
+ * the list reads as `<A, E>` to both walkers (the kernel's preParse hoist).
  *
  * Only the type parameter list of a declaration that starts a statement is
  * read, so prose in a comment, a string or JSX text (`in, out there,`) keeps
