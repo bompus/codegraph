@@ -27,7 +27,7 @@ pub(super) fn closing(text: &str, open: usize) -> Option<usize> {
         match code[at] {
             b'(' | b'[' => depth += 1,
             b')' | b']' => {
-                depth -= 1;
+                depth = depth.checked_sub(1)?;
                 if depth == 0 {
                     return Some(at);
                 }
@@ -98,7 +98,7 @@ impl KernelResolver {
         let lower = head.name.to_lowercase();
         let file = r.file_path.as_str();
         let (mut ty, mut class_ref) = if lower == "self" {
-            (cls.map(|c| Arc::new(c.clone())), false)
+            (cls.filter(|_| !head.indexed).map(|c| Arc::new(c.clone())), false)
         } else if lower == "result" || (!head.called && self.pascal_declared_in_routine(&lower, r)?) {
             return Ok(None);
         } else if let Some(outer) = outer {
@@ -114,7 +114,7 @@ impl KernelResolver {
             }
         } else if re!(r"^T[A-Z]").is_match(&head.name) {
             // A class the unit's `uses` don't show, by its name alone.
-            (self.pascal_class_named(&head.name, file)?, !head.called)
+            (self.pascal_class_named(&head.name, file)?.filter(|_| !head.indexed), !head.called)
         } else {
             (None, false)
         };
@@ -141,7 +141,12 @@ impl KernelResolver {
 
     /// What a link that names a declaration reaches: the class (a value of it when called, a typecast), or a value of a type.
     fn pascal_reached(&mut self, decl: &KNode, link: &Link) -> Res<Reached> {
-        if CLASS_KINDS.contains(&decl.kind.as_str()) {
+        let is_class = CLASS_KINDS.contains(&decl.kind.as_str());
+        // (`TList(X)[0]` is an element, not the list.)
+        if link.indexed && (is_class || decl.kind == "type_alias") {
+            return Ok((None, false));
+        }
+        if is_class {
             return Ok((Some(Arc::new(decl.clone())), !link.called));
         }
         if decl.kind == "type_alias" {
@@ -182,10 +187,21 @@ impl KernelResolver {
         name.map_or(Ok(None), |name| self.pascal_class_written(&name[1], from_file))
     }
 
-    /// The class a written name means in `from_file`: `Unit.TFoo` is that unit's.
+    /// The class a written name means in `from_file`: `Unit.TFoo` is that
+    /// unit's, whose name may leave out a namespace (`Vcl.Forms`), and
+    /// `TOuter.TInner` the class nested in that one. None for another unit's.
     fn pascal_class_written(&mut self, name: &str, from_file: &str) -> Res<Option<Arc<KNode>>> {
         let Some((unit, class)) = name.rsplit_once('.') else { return self.pascal_class_named(name, from_file) };
-        let Some(unit) = self.pascal_unit_file_named(&unit.to_lowercase(), from_file)? else { return self.pascal_class_named(name, from_file) };
+        let unit = unit.to_lowercase();
+        let mut file = self.pascal_unit_file_named(&unit, from_file)?;
+        if let (None, Some((_, last))) = (&file, unit.rsplit_once('.')) {
+            file = self.pascal_unit_file_named(last, from_file)?;
+        }
+        let Some(unit) = file else {
+            let nested = name.replace('.', "::");
+            let named: Vec<_> = self.pascal_named(&class.to_lowercase())?.into_iter().filter(|n| n.qualified_name.eq_ignore_ascii_case(&nested)).collect();
+            return Ok(pascal_declaration_of(self.pascal_visible_named(&named, CLASS_KINDS, from_file)?));
+        };
         let files = self.pascal_own_unit_files(&unit)?;
         let there = self.pascal_named(&class.to_lowercase())?.into_iter();
         Ok(pascal_declaration_of(there.filter(|n| files.contains(&n.file_path) && CLASS_KINDS.contains(&n.kind.as_str())).collect()))

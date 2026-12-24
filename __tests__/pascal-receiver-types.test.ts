@@ -17,6 +17,14 @@ const CALLS: Array<[string, string | null]> = [
   ['FBoxes[1].Writers[0]', 'TWriter'],
   ['FBoxes[1].Theirs[0]', 'TNames'],
   ['FUnknown[0]', null],
+  // The element's type, not the list's own `Add`.
+  ['TWriterList(Obj)[0]', null],
+  ['TListAlias(Obj)[0]', null],
+  ['Self[0]', null],
+  // A type of a unit outside the project is not a project class of its name.
+  ['(Obj as Vcl.Controls.TNames)', null],
+  ['(Obj as System.Writers.TWriter)', 'TWriter'],
+  ['(Obj as TBox.TInner)', 'TBox::TInner'],
 ];
 const body = (header: string, lines = '') => `procedure ${header};\nbegin\n${lines}end;\n`;
 const FILES: Record<string, string> = {
@@ -27,9 +35,16 @@ type
     procedure Add(const S: string);
   end;
   TWriterList = class
+    procedure Add(const S: string);
     property Items[I: Integer]: TWriter read GetItem;
   end;
+  TListAlias = TWriterList;
   TBox = class
+  type
+    TInner = class
+      procedure Add(const S: string);
+    end;
+  var
     Writers: array of TWriter;
     Theirs: array of Jobs.TNames;
   end;
