@@ -4,6 +4,7 @@
  * Defines the tools exposed by the CodeGraph MCP server.
  */
 
+import { readRegularFileSync } from '../file-limits';
 import type CodeGraph from '../index';
 import { isBusyAnswer, type QueryPool } from './query-pool';
 import { CodeGraphPackageVersion } from './version';
@@ -499,7 +500,7 @@ export function exploreModeOption(value: unknown): ExploreMode | undefined {
 
 function projectExploreMode(projectRoot: string): ExploreMode | undefined {
   try {
-    const parsed = JSON.parse(readFileSync(resolvePath(projectRoot, 'codegraph.json'), 'utf8')) as {
+    const parsed = JSON.parse(readRegularFileSync(resolvePath(projectRoot, 'codegraph.json'), 'utf8')) as {
       explore?: { mode?: unknown };
     };
     return exploreModeOption(parsed?.explore?.mode);

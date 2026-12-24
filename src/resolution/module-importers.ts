@@ -17,8 +17,8 @@
  * too, as deep as the resolver chases a name through such modules.
  */
 
-import * as fs from 'fs';
 import * as path from 'path';
+import { readRegularFileSync } from '../file-limits';
 import type { QueryBuilder } from '../db/queries';
 import type { Binding, Edge, Language, UnresolvedReference } from '../types';
 import type { ImportMapping, ReExport } from './types';
@@ -137,7 +137,7 @@ export function createImportReader(rootDir: string, queries: QueryBuilder): Impo
       if (!stars) {
         let content = '';
         try {
-          content = fs.readFileSync(path.join(rootDir, file), 'utf8');
+          content = readRegularFileSync(path.join(rootDir, file), 'utf8');
         } catch {
           // Gone or unreadable: it imports nothing.
         }
@@ -249,7 +249,7 @@ export function reopenReferencesThroughDeclaredPackages(
     if (!/\.d\.[cm]?ts$/i.test(file)) continue;
     let content = '';
     try {
-      content = fs.readFileSync(path.join(rootDir, file), 'utf8');
+      content = readRegularFileSync(path.join(rootDir, file), 'utf8');
     } catch {
       continue;
     }
