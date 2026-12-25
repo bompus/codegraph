@@ -5,6 +5,8 @@ use tree_sitter::{Node, Point};
 pub(super) struct JsBindingIndex {
     source: Rc<SourceFile>,
     by_name: HashMap<String, Vec<JsBindingFact>>,
+    /// Each function and loop whose parameters or loop variable may bind the name.
+    heads: HashMap<String, Vec<(Point, Point)>>,
 }
 
 struct JsBindingFact {
@@ -45,6 +47,21 @@ pub(super) fn binding_scope(node: Node<'_>) -> Option<(Point, Point)> {
         current = scope.parent();
     }
     None
+}
+
+/// The nodes in a binding pattern that are a name it binds, and in a parameter
+/// also the names its default value and its type read.
+fn pattern_names(pattern: Node<'_>) -> Vec<Node<'_>> {
+    let (mut found, mut names) = (Vec::new(), vec![pattern]);
+    while let Some(name) = names.pop() {
+        match name.kind() {
+            "identifier" | "shorthand_property_identifier_pattern" => found.push(name),
+            "pair_pattern" => names.extend(name.child_by_field_name("value")),
+            "assignment_pattern" | "object_assignment_pattern" => names.extend(name.child_by_field_name("left")),
+            _ => names.extend(super::iteration::named_children(name)),
+        }
+    }
+    found
 }
 
 fn visible(scope: Option<(Point, Point)>, point: Point) -> bool {
@@ -103,6 +120,7 @@ impl KernelResolver {
     }
 
     pub(super) fn js_parameter_scope(&mut self, r: &ResolveRefIn, name: &str) -> Option<(Point, Point)> {
+        if !self.js_head_may_bind(r, name) { return None; }
         let source = self.read_file(&r.file_path)?;
         let tree = self.js_binding_tree(&source, r)?;
         let line = source.get((r.line - 1).max(0) as usize)?;
@@ -128,11 +146,12 @@ impl KernelResolver {
             || matches!(r.language.as_str(), "javascript" | "jsx")
             || r.reference_kind != "calls"
             || !re!(r"^[A-Za-z_$][\w$]*$").is_match(&r.reference_name)
+            || !self.js_may_bind(&r.file_path, &r.reference_name)
             || !self.is_receiver_less_call(r)?
+            || !self.js_head_may_bind(r, &r.reference_name)
         {
             return Ok(None);
         }
-        self.js_source_local_binding_within(r, None);
         let Some(source) = self.read_file(&r.file_path) else {
             return Ok(None);
         };
@@ -385,6 +404,7 @@ impl KernelResolver {
         if !is_js_family(&r.language) || !re!(r"^[A-Za-z_$][\w$]*$").is_match(&r.reference_name) {
             return false;
         }
+        if !self.js_may_bind(&r.file_path, &r.reference_name) { return false; }
         if self.resolve_via_import(r).ok().flatten().is_some() {
             return false;
         }
@@ -401,6 +421,17 @@ impl KernelResolver {
                 })
             })
     }
+
+    /// Whether a function or a loop around the reference may bind `name` in its
+    /// parameters or as its variable. False is certain, and needs no tree once
+    /// the file is indexed.
+    fn js_head_may_bind(&mut self, r: &ResolveRefIn, name: &str) -> bool {
+        if !self.js_may_bind(&r.file_path, name) { return false; }
+        let Some((key, point)) = self.js_binding_index(r) else { return false };
+        self.upstream_js_bindings.get(&key).and_then(|index| index.heads.get(name))
+            .is_some_and(|spans| spans.iter().any(|span| visible(Some(*span), point)))
+    }
+
     fn js_binding_index(&mut self, r: &ResolveRefIn) -> Option<(String, Point)> {
         let source = self.read_file(&r.file_path)?;
         let key = format!("{}\0{}", r.language, r.file_path);
@@ -411,6 +442,7 @@ impl KernelResolver {
         {
             let tree = self.js_binding_tree(&source, r)?;
             let mut by_name: HashMap<String, Vec<JsBindingFact>> = HashMap::new();
+            let mut heads: HashMap<String, Vec<(Point, Point)>> = HashMap::new();
             let mut queue = vec![tree.root_node()];
             while let Some(node) = queue.pop() {
                 if matches!(
@@ -446,49 +478,33 @@ impl KernelResolver {
                     node.child_by_field_name("left")
                 } else { None };
                 if let Some(pattern) = pattern {
-                        let mut names = vec![pattern];
                         let scope = binding_scope(node);
                         let value = node.child_by_field_name("value").map(|value| value.byte_range());
-                        while let Some(name) = names.pop() {
-                            if matches!(
-                                name.kind(),
-                                "identifier" | "shorthand_property_identifier_pattern"
-                            ) {
-                                by_name
-                                    .entry(
-                                        source.text()[name.start_byte()..name.end_byte()]
-                                            .to_string(),
-                                    )
-                                    .or_default()
-                                    .push(JsBindingFact {
-                                        start: node.start_position(),
-                                        end: node.end_position(),
-                                        scope,
-                                        value: value.clone().filter(|_| name == pattern),
-                                    });
-                            } else if name.kind() == "pair_pattern" {
-                                if let Some(value) = name.child_by_field_name("value") {
-                                    names.push(value);
-                                }
-                            } else if matches!(
-                                name.kind(),
-                                "assignment_pattern" | "object_assignment_pattern"
-                            ) {
-                                if let Some(left) = name.child_by_field_name("left") {
-                                    names.push(left);
-                                }
-                            } else {
-                                names.extend(super::iteration::named_children(name));
-                            }
+                        for name in pattern_names(pattern) {
+                            by_name.entry(source.text()[name.byte_range()].to_string()).or_default().push(JsBindingFact {
+                                start: node.start_position(),
+                                end: node.end_position(),
+                                scope,
+                                value: value.clone().filter(|_| name == pattern),
+                            });
                         }
+                }
+                let head = node.child_by_field_name("parameters")
+                    .or_else(|| node.child_by_field_name("parameter"))
+                    .or_else(|| pattern.filter(|_| node.kind() == "for_in_statement"));
+                for name in head.map(pattern_names).unwrap_or_default() {
+                    let spans: &mut Vec<_> = heads.entry(source.text()[name.byte_range()].to_string()).or_default();
+                    let span = (node.start_position(), node.end_position());
+                    if spans.last() != Some(&span) { spans.push(span); }
                 }
                 queue.extend(super::iteration::named_children(node));
             }
-            self.upstream_js_bindings.insert(
+            self.upstream_js_bindings.put(
                 key.clone(),
                 JsBindingIndex {
                     source: source.clone(),
                     by_name,
+                    heads,
                 },
             );
         }
@@ -518,13 +534,10 @@ impl KernelResolver {
     }
 
     pub(super) fn js_loop_binding(&mut self, r: &ResolveRefIn, name: &str) -> bool {
+        if !self.js_head_may_bind(r, name) { return false; }
         let Some(source) = self.read_file(&r.file_path) else { return false };
-        let row = (r.line - 1).max(0) as usize;
-        // Most files bind no such name in a loop at or above the reference: no need to parse those.
-        if !source.js_loop_heads().iter().any(|(line, bound)| *line <= row && bound.as_deref().is_none_or(|b| b == name)) {
-            return false;
-        }
         let Some(tree) = self.js_binding_tree(&source, r) else { return false };
+        let row = (r.line - 1).max(0) as usize;
         let Some(line) = source.get(row) else { return false };
         let point = Point::new(row, super::names::js_unit_to_byte(line, r.column.max(0) as usize));
         // A nonempty range selects the token starting here, rather than its
@@ -543,6 +556,7 @@ impl KernelResolver {
     }
 
     pub(super) fn js_root_binding_scope(&mut self, r: &ResolveRefIn, name: &str) -> Option<(Point, Point)> {
+        if !self.js_may_bind(&r.file_path, name) { return None; }
         let parameter = self.js_parameter_scope(r, name);
         let (key, point) = self.js_binding_index(r)?;
         self.upstream_js_bindings.get(&key).and_then(|index| index.by_name.get(name))

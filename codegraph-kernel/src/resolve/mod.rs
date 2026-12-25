@@ -454,9 +454,14 @@ pub(super) struct SourceFile {
     js_braces: OnceCell<object_literal::BraceScopes>,
     /// The names a JS file hangs on the global object, `window.btoa = …`.
     js_global_assignments: OnceCell<HashSet<String>>,
-    /// Where a `for … of` or `for … in` that declares its variable may open, by
-    /// line, with the one name it binds when that is all it can bind.
-    js_loop_heads: OnceCell<Vec<(usize, Option<String>)>>,
+    /// The names a JS file destructures from a call's result, `const { x } = f(`.
+    js_destructured_call_names: OnceCell<HashSet<String>>,
+    /// Whether a TS text may hold `import A = B.C`, comments and all.
+    ts_has_import_alias: OnceCell<bool>,
+    /// See `js_may_bind.rs`.
+    js_may_bind: OnceCell<HashSet<Box<str>>>,
+    /// `import A = B.C;`, as `(A, B.C)`, in the order written.
+    ts_import_equals: OnceCell<Vec<(String, String)>>,
     /// The `using`s of a C# scope.
     csharp_directives: RefCell<HashMap<NodeSpan, Rc<language_type_scope::CsharpDirectives>>>,
     /// By name and scope, `scala_closed_binder`'s answer, and by name and node, the
@@ -495,7 +500,10 @@ impl SourceFile {
             line_units: OnceCell::new(),
             js_braces: OnceCell::new(),
             js_global_assignments: OnceCell::new(),
-            js_loop_heads: OnceCell::new(),
+            js_destructured_call_names: OnceCell::new(),
+            ts_has_import_alias: OnceCell::new(),
+            js_may_bind: OnceCell::new(),
+            ts_import_equals: OnceCell::new(),
             csharp_directives: RefCell::default(),
             scala_closed_binders: RefCell::default(),
             scala_binders: RefCell::default(),
@@ -508,29 +516,6 @@ impl SourceFile {
     /// The lines rejoined with `\n` (CRLF already normalized).
     pub(super) fn text(&self) -> &str {
         self.text.get_or_init(|| self.lines.join("\n"))
-    }
-
-    /// Every loop head the grammar can read as a declaring `for … of`/`in`,
-    /// and some it can't: a head in a comment or a string counts too.
-    pub(super) fn js_loop_heads(&self) -> &[(usize, Option<String>)] {
-        self.js_loop_heads.get_or_init(|| {
-            let text = self.text();
-            let (mut line, mut at) = (0, 0);
-            re!(r"(?-u:\b)for(?:[\s(]|await(?-u:\b)|/\*[\s\S]*?\*/|//[^\n]*)*(const|let|var|using)(?-u:\b)(?:\s+([\w$]+)\s*(=|,|;|(?:of|in)(?-u:\b))?)?")
-                .captures_iter(text)
-                .filter_map(|m| {
-                    let start = m.get(0)?.start();
-                    line += text[at..start].matches('\n').count();
-                    at = start;
-                    match m.get(3).map(|next| next.as_str()) {
-                        Some("of" | "in") => Some((line, Some(m[2].to_string()))),
-                        // `for (let i = 0;`. Only a `var` may have a value before its `in`.
-                        Some(_) if &m[1] != "var" => None,
-                        _ => Some((line, None)),
-                    }
-                })
-                .collect()
-        })
     }
 
     /// The 0-based line, or None past the file's end.
@@ -730,6 +715,7 @@ mod names;
 mod name_scope;
 mod language_type_scope;
 mod resolver_upstream;
+mod js_may_bind;
 mod js_modules;
 mod js_scope_upstream;
 mod js_objects_upstream;
@@ -1084,7 +1070,7 @@ pub struct KernelResolver {
     scala_package_object_supers: Option<HashMap<String, Vec<String>>>,
     language_jvm_packages: Option<HashSet<String>>,
     kotlin_lambda_receiver_memo: HashMap<String, Option<String>>,
-    upstream_js_bindings: HashMap<String, js_scope_upstream::JsBindingIndex>,
+    upstream_js_bindings: Lru<js_scope_upstream::JsBindingIndex>,
     csharp_namespace_globals_memo: HashMap<Option<String>, Rc<HashSet<String>>>,
     upstream_scope_memo: HashMap<String, bool>,
     upstream_rust_uses: HashMap<String, resolver_upstream::RustUseFacts>,
@@ -1098,7 +1084,6 @@ pub struct KernelResolver {
     swift_owner_memo: HashMap<String, Option<String>>,
     root_import_memo: HashMap<String, bool>,
     /// matchSelectedStoreCall's per-file selector names (`const a = f((s) =>`).
-    destructured_call_names_memo: HashMap<String, (Rc<SourceFile>, HashSet<String>)>,
     selector_names_memo: HashMap<String, Rc<HashSet<String>>>,
     /// inferEsmAwaitedCallType's per-file index (`None`: no awaited binding).
     awaited_files: HashMap<String, Option<Rc<awaited::AwaitedFile>>>,
@@ -1409,7 +1394,7 @@ impl KernelResolver {
             scala_package_object_supers: None,
             language_jvm_packages: None,
             kotlin_lambda_receiver_memo: HashMap::new(),
-            upstream_js_bindings: HashMap::new(),
+            upstream_js_bindings: Lru::new(1024),
             csharp_namespace_globals_memo: HashMap::new(),
             upstream_scope_memo: HashMap::new(),
             upstream_rust_uses: HashMap::new(),
@@ -1419,7 +1404,6 @@ impl KernelResolver {
             swift_conformance_memo: HashMap::new(),
             swift_owner_memo: HashMap::new(),
             root_import_memo: HashMap::new(),
-            destructured_call_names_memo: HashMap::new(),
             selector_names_memo: HashMap::new(),
             awaited_files: HashMap::new(),
             cobol_copybooks: None,

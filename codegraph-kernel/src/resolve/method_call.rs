@@ -2508,11 +2508,10 @@ if inferred.is_none() && r.language == "dart" {
     /// { root: any }`) reads its own position: followed by ` }`, it is
     /// unannotated; only a plain `name: T` pins a type.
     fn js_name_annotated(&mut self, line: &str, name: &str) -> Res<bool> {
-        let escaped = regex::escape(name);
-        let Some(m) = Self::cached_regex(&format!(r"(?:^|[^\w$]){escaped}(?-u:\b)"))?.find(line) else {
-            return Ok(false);
-        };
-        Ok(re!(r"^[!?]?\s*:").is_match(&line[m.end()..]))
+        let first = occurrences(line, name, 0).find(|at| {
+            !line[..*at].chars().next_back().is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '$')) && word_boundary_at(line, at + name.len())
+        });
+        Ok(first.is_some_and(|at| re!(r"^[!?]?\s*:").is_match(&line[at + name.len()..])))
     }
 
     /// Whether a `param`/`local` row whose line scope contains the call was
@@ -2558,7 +2557,6 @@ if inferred.is_none() && r.language == "dart" {
     }
 
     fn js_line_says_nothing(&mut self, source: &SourceFile, line: &str, binding: &KBinding, name: &str, r: &ResolveRefIn) -> Res<bool> {
-        let escaped = regex::escape(name);
         if self.js_name_annotated(line, name)? {
             return Ok(false);
         }
@@ -2571,6 +2569,8 @@ if inferred.is_none() && r.language == "dart" {
         {
             return Ok(false);
         }
+        if !line.contains("new") { return Ok(false); }
+        let escaped = regex::escape(name);
         if let Some(m) = Self::cached_regex(&format!(
             r"(?:^|[^\w$]){escaped}[^=;]*=\s*new\s+([A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)*)\s*(?:<[^;(){{}}]*>\s*)?\(",
         ))?.captures(line) {
