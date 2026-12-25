@@ -274,7 +274,7 @@ function aliasesOf(search: string): Map<string, string> {
       if (!call) continue;
       end = call.close + 1;
     }
-    if (/^[ \t]*(?:;|\r?$|(?:as|satisfies)\b)/m.test(search.slice(end, end + 80))) out.set(m[1]!, m[2]!);
+    if (/^[ \t]*(?:;|\r?(?:\n|$)|(?:as|satisfies)\b)/.test(search.slice(end, end + 80))) out.set(m[1]!, m[2]!);
   }
   return out;
 }

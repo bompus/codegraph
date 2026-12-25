@@ -301,14 +301,16 @@ export const users = new Elysia({ prefix: '/users' })
       'src/users.ts': `${USERS}export const routes = users\n`,
       'src/made.ts': "import { Elysia } from 'elysia'\nconst create = () => new Elysia({ prefix: '/made' }).get('/:id', h)\nexport const made = create()\n",
       'src/long.ts': "import { Elysia } from 'elysia'\nconst create = (db, cache) => new Elysia({ prefix: '/long' }).get('/:id', h)\nexport const long = create(\n  connect(url),\n  cache,\n)\n",
+      // A member's call is no other name for what holds the member, whatever line follows.
+      'src/wrapped.ts': "import { Elysia } from 'elysia'\nconst config = { wrap: (x) => x }\nexport const wrapped = config.wrap(new Elysia().get('/wrapped', h))\n\nexport const after = 1\n",
       // Two names that hold each other end at nothing.
       'src/loop.ts': "import { Elysia } from 'elysia'\nexport const a = b\nexport const b = a\nexport const own = new Elysia().get('/own', h)\n",
       'src/index.ts':
-        "import { Elysia } from 'elysia'\nimport { routes } from './users'\nimport { made } from './made'\nimport { long } from './long'\nimport { a } from './loop'\n" +
-        "const again = routes\nexport const app = new Elysia({ prefix: '/api' }).use(again).use(made).use(long).use(a)\n",
+        "import { Elysia } from 'elysia'\nimport { routes } from './users'\nimport { made } from './made'\nimport { long } from './long'\nimport { wrapped } from './wrapped'\nimport { a } from './loop'\n" +
+        "const again = routes\nexport const app = new Elysia({ prefix: '/api' }).use(again).use(made).use(long).use(wrapped).use(a)\n",
     }), { index: true });
     try {
-      expect(cg.getNodesByKind('route').map((n) => n.name).sort()).toEqual(['GET /api/long/:id', 'GET /api/made/:id', 'GET /api/users/:id', 'GET /own', 'POST /api/users']);
+      expect(cg.getNodesByKind('route').map((n) => n.name).sort()).toEqual(['GET /api/long/:id', 'GET /api/made/:id', 'GET /api/users/:id', 'GET /api/wrapped', 'GET /own', 'POST /api/users']);
     } finally {
       cg.close();
     }
