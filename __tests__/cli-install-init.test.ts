@@ -177,7 +177,7 @@ describe('codegraph init on an index whose last run did not finish (#3228)', () 
     const r = runCodegraph(['init', '--yes'], tempDir);
     expect(r.status, r.stdout + r.stderr).toBe(0);
     expect(r.stdout).toContain('Already initialized');
-    expect(r.stdout).toContain('An index rebuild ("codegraph index") is running in another process');
+    expect(r.stdout).toContain('A full index ("codegraph init" or "codegraph index") is running in another process');
     expect(r.stdout).not.toContain('never finished');
 
     // The same lock left by a process that is gone is no rebuild.
