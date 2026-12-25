@@ -1658,12 +1658,12 @@ impl KernelResolver {
         }
         if written.contains('.') {
             // Several apps in one repository each declare their own `App.Locals`:
-            // the declaration nearest the reference, then the first by path.
+            // the file's own, then the nearest to it, then the first by path.
             let name = written.rsplit('.').next().unwrap_or(&written);
             let mut files: Vec<String> = self.nodes_by_name(name)?.iter().map(|n| n.file_path.clone())
                 .filter(|f| *f == r.file_path || re!(r"\.d\.[cm]?ts$").is_match(f)).collect();
             files.dedup();
-            files.sort_by_key(|f| std::cmp::Reverse(super::names::shared_dir_depth(f, &r.file_path)));
+            files.sort_by_key(|f| (*f != r.file_path, std::cmp::Reverse(super::names::shared_dir_depth(f, &r.file_path))));
             for file in &files {
                 if is_test_path(file) && !is_test_path(&r.file_path) { continue; }
                 if let Some(node) = self.ts_namespace_member(file, &written, r, false)? {

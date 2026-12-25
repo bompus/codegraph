@@ -178,6 +178,8 @@ export function uriOf(doc: vscode.TextDocument): string {
     [`apps/${app}/src/app.d.ts`, 'declare global {\n  namespace App {\n    interface Platform { env: string }\n  }\n}\n\nexport {};\n'],
     [`apps/${app}/src/routes/api/server.ts`, 'export function load(platform: App.Platform) {\n  return platform.env;\n}\n'],
   ])),
+  // Beside a global `App`, a file with its own.
+  'apps/web/src/own.ts': 'namespace App {\n  export interface Platform { local: boolean }\n}\n\nexport function own(platform: App.Platform) {\n  return platform.local;\n}\n',
 };
 
 beforeAll(async () => {
@@ -261,6 +263,10 @@ describe('the last name of a qualified type', () => {
     for (const app of ['admin', 'shop', 'web']) {
       expect(targets(node(`apps/${app}/src/routes/api/server.ts`, 'load'), 'Platform')).toEqual([`interface:Platform@apps/${app}/src/app.d.ts`]);
     }
+  });
+
+  it("is the member of the file's own namespace before a global one beside it", () => {
+    expect(targets(node('apps/web/src/own.ts', 'own'), 'Platform')).toEqual(['interface:Platform@apps/web/src/own.ts']);
   });
 
   it('is the member of a package module the project declares', () => {
