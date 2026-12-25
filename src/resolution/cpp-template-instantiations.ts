@@ -180,6 +180,13 @@ const plainArgument = (text: string): string => text.replace(/^(?:(?:typename|cl
 /** Do two arguments name one type, for all that is written? (One side may spell a scope the other leaves out: `ns::Foo` and `Foo`.) */
 const sameArgument = (a: string, b: string): boolean => a === b || a.endsWith(`::${b}`) || b.endsWith(`::${a}`);
 
+/** One template argument, as a pattern: `Foo` or `Box<A, B>`, but not `Foo, int`; brackets nest five deep. */
+const ONE_ARGUMENT = (() => {
+  let inner = '[^<>()]*';
+  for (let depth = 1; depth < 5; depth++) inner = String.raw`(?:[^<>()]|<${inner}>|\(${inner}\))*`;
+  return String.raw`(?:[^<>(),]|<${inner}>|\(${inner}\))+`;
+})();
+
 /** A specialization, from the arguments it writes and its head. */
 function specializationOf(args: readonly string[], parameters: readonly CppTemplateParameter[]): Specialization {
   const own = new Set(parameters.flatMap((p) => (p.name ? [p.name] : [])));
@@ -188,9 +195,12 @@ function specializationOf(args: readonly string[], parameters: readonly CppTempl
     if (own.has(bare)) return { text, names: [bare], pack: bare !== text, shape: null };
     const names = (text.match(/[A-Za-z_]\w*/g) ?? []).filter((w) => own.has(w));
     if (names.length > 0 && CONDITION.test(text)) return { text, names: [], pack: false, shape: null };
-    // (`Box<T>` written in `ns` takes `ns::Box<Foo>`.)
-    const scope = /^[A-Za-z_]/.test(text) && !own.has(/^\w+/.exec(text)![0]) ? String.raw`(?:[\w:]+::)?` : '';
-    return { text, names, pack: false, shape: new RegExp(`^${scope}${text.split(/([A-Za-z_]\w*)/).map((part) => (own.has(part) ? '(.+)' : escapeRegExp(part))).join('')}$`) };
+    const shape = (s: string): string => s.split(/([A-Za-z_]\w*)/).map((part) => (own.has(part) ? `(${ONE_ARGUMENT})` : escapeRegExp(part))).join('');
+    // (`const Box<T>` written in `ns` takes `const ns::Box<Foo>`.)
+    const cv = /^(?:(?:const|volatile) )*/.exec(text)![0];
+    const first = /^[A-Za-z_]\w*/.exec(text.slice(cv.length))?.[0];
+    const scope = first && !own.has(first) ? String.raw`(?:[\w:]+::)?` : '';
+    return { text, names, pack: false, shape: new RegExp(`^${cv}${scope}${shape(text.slice(cv.length))}$`) };
   });
   return { written: args.join(), items };
 }
@@ -204,7 +214,21 @@ function specializationOf(args: readonly string[], parameters: readonly CppTempl
 function bindings({ items }: Specialization, primary: readonly CppTemplateParameter[], args: readonly string[]): { bound: Map<string, string[]>; defaults: Set<string> } | null {
   const bound = new Map<string, string[]>();
   const defaults = new Set<string>();
-  const defaultOf = (i: number): string | null => (primary[i]?.fallback ? plainArgument(cppTemplateArgumentKey(primary[i]!.fallback!)) : null);
+  // The defaults written with an argument: `class U = Box<T>` is `Box<Foo>` where `T` is `Foo`.
+  const filled = new Set<number>();
+  const defaultOf = (i: number): string | null => {
+    if (!primary[i]?.fallback) return null;
+    let known = true;
+    const text = cppTemplateArgumentKey(primary[i]!.fallback!).replace(/(?<!::)\b[A-Za-z_]\w*/g, (word) => {
+      const at = primary.findIndex((p) => p.name === word);
+      if (at < 0 || at >= i) return word;
+      const value = args[at] ?? defaultOf(at);
+      if (value === null) known = false;
+      if (args[at] !== undefined || filled.has(at)) filled.add(i);
+      return value ?? word;
+    });
+    return known ? plainArgument(text) : null;
+  };
   for (const [i, { shape, text, names, pack }] of items.entries()) {
     const given = args[i] ?? defaultOf(i);
     let values: string[][];
@@ -222,15 +246,14 @@ function bindings({ items }: Specialization, primary: readonly CppTemplateParame
       if (before && !(before.length === value.length && before.every((b, n) => sameArgument(b, value[n]!)))) return null;
       if (before) continue;
       bound.set(names[k]!, value);
-      if (args[i] === undefined) defaults.add(names[k]!);
+      if (args[i] === undefined && !filled.has(i)) defaults.add(names[k]!);
     }
   }
   // An argument past those it writes has to be the template's default for it.
   if (primary.length > 0 && !items[items.length - 1]?.pack) {
     for (let i = items.length; i < args.length; i++) {
       const fallback = defaultOf(i);
-      const depends = fallback !== null && primary.some((p) => p.name && new RegExp(String.raw`\b${p.name}\b`).test(fallback));
-      if (fallback === null || (!depends && !sameArgument(fallback, args[i]!))) return null;
+      if (fallback === null || (!filled.has(i) && !sameArgument(fallback, args[i]!))) return null;
     }
   }
   return { bound, defaults };
