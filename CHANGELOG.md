@@ -384,6 +384,8 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - A background sync after editing a widely imported file no longer leaves the MCP daemon holding about 19 GB (n8n, one new export in a barrel imported from 335 files). Re-checking the importers built a native resolver per binding and the process kept about 2.5 MB of each; they now share one. That check went from 38.7 s to 0.5 s, and idle memory after the edit from 19.4 GB to 1.4 GB.
 - On Windows, indexing no longer stops partway in rare cases with exit code 0xC0000409 and a `UV_HANDLE_CLOSING` assertion.
+- `codegraph init` and `codegraph index` no longer fail with "database is locked", leaving an incomplete index, when an agent's CodeGraph server starts or answers a call, or `codegraph sync` runs, while the full index is being built. Calls made meanwhile say that the index is being built.
+- A CodeGraph server without the shared daemon (`CODEGRAPH_NO_DAEMON=1`) that starts during `codegraph index` no longer exits: it serves the project as soon as the index is done.
 - On Windows, Git sync hooks from older installs are recognized across drive-letter casing and short directory names.
 
 - JSX child components keep their render links when plain text or a line break precedes the tag.
@@ -548,6 +550,7 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `codegraph_explore` answers about 15% faster on large projects. Its name lookups read a narrower index instead of every matching row, and it no longer counts every edge by kind on each call to size its answer. Its full-text search now ranks matches before reading their rows, which takes less than half the time it did. An existing index is upgraded the next time it is opened for writing, such as by `codegraph sync`.
 - `codegraph_explore` answers faster with several calls at once, most on Bun. Checks that want one kind of edge, such as the type that contains a method, ask the database for that kind instead of reading every edge of the node; the fuzzy name fallback keeps its list of names until the index changes instead of reading it again on each call; and file and symbol lookups that need a few columns no longer read whole rows.
 - `codegraph_explore` answers faster because it no longer looks up did-you-mean suggestions it never shows for words in the question that name no symbol, such as "the" or "and".
+- A one-file sync no longer re-reads every file to record which ones feed the inferred links, nor parses whole files to rule out a loop variable named like an import. On a TypeScript project of 34,000 files `codegraph sync` after one edit takes 6.4 s instead of 11.4 s and peaks at 1.4 GB of memory instead of 1.9 GB.
 - The index takes less disk space: three database indexes that repeated others are gone. Existing indexes drop them the first time this version opens them, and later writes reuse the space.
 - A one-file sync is faster on large JavaScript and TypeScript projects: codegraph remembers which files each inference step and the framework check found nothing in and skips them until they change, and reads only the symbols each step can use. Checking the project's files against `.gitignore` and preparing source text for the inference steps also take less time. Syncs also use less memory.
 

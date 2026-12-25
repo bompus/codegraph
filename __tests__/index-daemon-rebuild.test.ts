@@ -5,7 +5,8 @@ import * as os from 'os';
 import * as path from 'path';
 import { CodeGraph } from '../src';
 import { stopDaemonAt, isProcessAlive } from '../src/mcp/daemon-registry';
-import { readWriterLock, releaseWriterLock, tryAcquireWriterLock } from '../src/mcp/writer-lock';
+import { MCPEngine } from '../src/mcp/engine';
+import { getWriterPidPath, readWriterLock, releaseWriterLock, tryAcquireWriterLock } from '../src/mcp/writer-lock';
 import { recordedPids, recordSpawns, removeSpawnLog } from './daemon-candidates';
 
 const bin = path.resolve(__dirname, '../dist/bin/codegraph.js');
@@ -23,11 +24,11 @@ async function until<T>(fn: () => T, timeout = 20000): Promise<NonNullable<T>> {
   }
   throw new Error('Timed out waiting for process/response');
 }
-function start(args: string[]) {
+function start(args: string[], extraEnv: NodeJS.ProcessEnv = {}, preload: string[] = []) {
   // Record the daemons a launcher spawns, for the teardown.
   const recorder = recordSpawns(root);
-  const child = spawn(process.execPath, ['--liftoff-only', ...recorder.args, bin, ...args],
-    { cwd: root, env: { ...env, ...recorder.env } });
+  const child = spawn(process.execPath, ['--liftoff-only', ...recorder.args, ...preload.flatMap(p => ['--require', p]), bin, ...args],
+    { cwd: root, env: { ...env, ...recorder.env, ...extraEnv } });
   children.push(child);
   let out = '', err = '';
   child.stdout.on('data', b => out += b);
@@ -111,7 +112,7 @@ it('keeps an active client from reopening SQLite during rebuild and serves the n
   expect((await stopDaemonAt(root)).outcome).toMatch(/term|kill/);
   await until(() => server.errors().includes('connection lost'));
   send(server, 3, 'tools/call', { name: 'codegraph_explore', arguments: { query: 'originalSymbol' } });
-  expect((await response(server, 3)).error.message).toContain('rebuild is in progress');
+  expect((await response(server, 3)).error.message).toContain('is being built right now');
   expect(readWriterLock(root)?.mode).not.toBe('fallback');
   releaseWriterLock(root, 'rebuild.pid');
   fs.writeFileSync(path.join(root, 'app.ts'), 'export function replacementSymbol() {}\n');
@@ -134,4 +135,87 @@ it('preserves a foreign writer and the existing database', async () => {
     expect(readWriterLock(root)?.pid).toBe(process.pid);
     expect(fs.readFileSync(path.join(root, '.codegraph/codegraph.db'))).toEqual(before);
   } finally { releaseWriterLock(root); }
+});
+
+/** A first `codegraph init` stopped at its most fragile moment, until `finish` lets it go on or `kill` ends it. */
+async function heldInit() {
+  fs.rmSync(path.join(root, '.codegraph'), { recursive: true, force: true });
+  fs.writeFileSync(path.join(root, 'app.ts'), 'export function originalSymbol() { return helperSymbol(); }\nexport function helperSymbol() {}\n');
+  const hold = `${root}-hold`;
+  const init = start(['init', '--yes'], { CODEGRAPH_PARALLEL_RESOLVE_MIN: '0', CG_TEST_HOLD: hold },
+    [path.resolve(__dirname, 'fixtures/hold-index.cjs')]);
+  await until(() => fs.existsSync(`${hold}.held`), 60000);
+  const end = async (go: () => void) => {
+    go();
+    await until(() => init.child.exitCode !== null || init.child.signalCode !== null, 60000);
+    for (const f of ['held', 'go']) fs.rmSync(`${hold}.${f}`, { force: true });
+  };
+  return { ...init, kill: () => end(() => init.child.kill('SIGKILL')), finish: () => end(() => fs.writeFileSync(`${hold}.go`, '')) };
+}
+
+it.each(['finish', 'kill'] as const)('a direct server started during a first `codegraph init` says so, then serves the project (%s)', async (ending) => {
+  const init = await heldInit();
+  const server = start(['serve', '--mcp', '--path', root], { CODEGRAPH_NO_DAEMON: '1' });
+  let id = 0;
+  const ask = async (method: string, params: unknown) => {
+    send(server, ++id, method, params);
+    return response(server, id);
+  };
+  const explore = () => ask('tools/call', { name: 'codegraph_explore', arguments: { query: 'originalSymbol' } });
+  try {
+    await ask('initialize', { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'rebuild-test', version: '1' } });
+    const during = await explore();
+    expect(during.result.isError).not.toBe(true);
+    expect(during.result.content[0].text).toContain('is being built right now');
+  } finally { await init[ending](); }
+  if (ending === 'finish') expect(init.child.exitCode, init.output()).toBe(0);
+  // Without a call to prompt it, the server takes the writer slot and opens the project.
+  await until(() => readWriterLock(root)?.pid === server.child.pid && readWriterLock(root)?.ready, 30000);
+  expect((await explore()).result.content[0].text).toContain('function originalSymbol');
+}, 120000);
+
+it('`codegraph sync` leaves a running first `codegraph init` alone', async () => {
+  const init = await heldInit();
+  try {
+    for (const flags of [[], ['--quiet']]) {
+      const sync = start(['sync', ...flags]);
+      await until(() => sync.child.exitCode !== null, 60000);
+      expect(sync.child.exitCode, sync.output() + sync.errors()).toBe(0);
+      expect(sync.output().includes('nothing was synced')).toBe(flags.length === 0);
+    }
+  } finally { await init.finish(); }
+  expect(init.child.exitCode, init.output()).toBe(0);
+  expect(readWriterLock(root, 'rebuild.pid')).toBeNull();
+}, 120000);
+
+it('a direct server leaves the writer slot free when the full index it waited for left no database', async () => {
+  expect(tryAcquireWriterLock(root, 'rebuild', 'rebuild.pid').kind).toBe('acquired');
+  const server = start(['serve', '--mcp', '--path', root], { CODEGRAPH_NO_DAEMON: '1' });
+  send(server, 1, 'initialize', { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'rebuild-test', version: '1' } });
+  await response(server, 1);
+  for (const f of fs.readdirSync(path.join(root, '.codegraph'))) if (f.startsWith('codegraph.db')) fs.rmSync(path.join(root, '.codegraph', f));
+  releaseWriterLock(root, 'rebuild.pid');
+  await new Promise(r => setTimeout(r, 1000)); // four looks at the lock
+  expect(readWriterLock(root)).toBeNull();
+  const init = start(['init', '--yes']);
+  await until(() => init.child.exitCode !== null, 60000);
+  expect(init.child.exitCode, init.output()).toBe(0);
+}, 90000);
+
+it('keeps saying that a sub-project is being indexed between two scans for it', async () => {
+  const workspace = path.join(root, 'workspace');
+  const app = path.join(workspace, 'app');
+  fs.mkdirSync(app, { recursive: true });
+  fs.writeFileSync(path.join(workspace, 'package.json'), '{}');
+  fs.renameSync(path.join(root, '.codegraph'), path.join(app, '.codegraph'));
+  // Another live process, as the lock's own does not count.
+  fs.writeFileSync(getWriterPidPath(app, 'rebuild.pid'), JSON.stringify({ pid: process.ppid, mode: 'rebuild', startedAt: Date.now() }));
+  const engine = new MCPEngine({ watch: false });
+  try {
+    for (let call = 0; call < 2; call++) {
+      engine.retryInitializeSync(workspace);
+      const answer = await engine.getToolHandler().execute('codegraph_explore', { query: 'originalSymbol' });
+      expect(answer.content[0]!.text).toContain('is being built right now');
+    }
+  } finally { await engine.stop(); }
 });

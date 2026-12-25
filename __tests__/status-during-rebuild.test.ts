@@ -109,7 +109,7 @@ describe('codegraph status during an index rebuild (#2913)', () => {
 
   it('says a rebuild is running, and not when its lock belongs to a dead process', () => {
     holdRebuildLocks(process.pid);
-    expect(runStatus(dir, false)).toContain('An index rebuild ("codegraph index") is running in another process');
+    expect(runStatus(dir, false)).toContain('A full index ("codegraph init" or "codegraph index") is running in another process');
 
     // A pid no process has: the lock is stale, not a rebuild.
     holdRebuildLocks(2_147_483_000);

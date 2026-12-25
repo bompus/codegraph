@@ -519,8 +519,12 @@ impl KernelResolver {
 
     pub(super) fn js_loop_binding(&mut self, r: &ResolveRefIn, name: &str) -> bool {
         let Some(source) = self.read_file(&r.file_path) else { return false };
-        let Some(tree) = self.js_binding_tree(&source, r) else { return false };
         let row = (r.line - 1).max(0) as usize;
+        // Most files bind no such name in a loop at or above the reference: no need to parse those.
+        if !source.js_loop_heads().iter().any(|(line, bound)| *line <= row && bound.as_deref().is_none_or(|b| b == name)) {
+            return false;
+        }
+        let Some(tree) = self.js_binding_tree(&source, r) else { return false };
         let Some(line) = source.get(row) else { return false };
         let point = Point::new(row, super::names::js_unit_to_byte(line, r.column.max(0) as usize));
         // A nonempty range selects the token starting here, rather than its

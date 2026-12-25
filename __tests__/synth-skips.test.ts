@@ -6,12 +6,11 @@
  * wrong: a skipped file gaining a registry, reverting to its skipped bytes,
  * being deleted, and a build-version change.
  */
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { CodeGraph } from '../src';
-import { DETECT_SKIP_PASSES } from '../src/resolution/frameworks';
 
 let dir: string;
 const write = (rel: string, body: string) => {
@@ -123,6 +122,89 @@ describe('content-only synthesis skips', () => {
   });
 });
 
+describe('the list of files that feed synthesis', () => {
+  let cg: CodeGraph;
+  const inputs = (g: CodeGraph): string[] =>
+    (dbOf(g).prepare('SELECT file_path AS path FROM synthesis_inputs ORDER BY file_path').all() as Array<{ path: string }>).map((r) => r.path);
+  /** The list a sync makes by reading every file. */
+  const relisted = async (): Promise<string[]> => {
+    dbOf(cg).exec("DELETE FROM synthesis_inputs; UPDATE project_metadata SET value = 'relist' WHERE key = 'synthesis_pending'");
+    await cg.sync();
+    return inputs(cg);
+  };
+  const refreshes = () => vi.spyOn((cg as unknown as { resolver: { resynthesize(): Promise<number> } }).resolver, 'resynthesize');
+
+  beforeEach(async () => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'synthesis-inputs-'));
+    write('package.json', JSON.stringify({ name: 'app', dependencies: { react: '^18' } }));
+    write('src/registry.ts', REGISTRY);
+    write('src/plain.ts', PLAIN);
+    write('src/card.ts', "import { createElement } from 'react';\nexport default function Card() {\n  return createElement('div');\n}\n");
+    write('src/index.ts', "import Card from './card';\nexport default Card;\n");
+    write('src/page.tsx', "import Card from './index';\nexport function Page() {\n  return <Card />;\n}\n");
+    cg = await CodeGraph.init(dir, { silent: true });
+    await cg.indexAll();
+  });
+
+  afterEach(() => {
+    try { cg.close(); } catch { /* already closed */ }
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('follows each edit without reading the unchanged files, and matches a whole listing', async () => {
+    expect(inputs(cg)).not.toContain('src/plain.ts');
+    // The modules a tag is read through, which hold no pattern of their own.
+    expect(inputs(cg)).toEqual(expect.arrayContaining(['src/card.ts', 'src/index.ts', 'src/page.tsx']));
+    write('src/plain.ts', LATER);
+    write('src/index.ts', "import Card from './card';\n\nexport default Card;\n");
+    await cg.sync();
+    expect(inputs(cg)).toEqual(expect.arrayContaining(['src/plain.ts', 'src/index.ts']));
+    write('src/plain.ts', PLAIN);
+    await cg.sync();
+    expect(inputs(cg)).not.toContain('src/plain.ts');
+    const kept = inputs(cg);
+    expect(kept).toEqual(await relisted());
+  });
+
+  it('is made again by the first sync of another build, and after storing files outside a sync', async () => {
+    dbOf(cg).prepare("UPDATE project_metadata SET value = 'older-build' WHERE key = 'synth_skips_version'").run();
+    dbOf(cg).prepare("DELETE FROM synthesis_inputs WHERE file_path = 'src/registry.ts'").run();
+    write('src/plain.ts', PLAIN + '\n');
+    await cg.sync();
+    expect(inputs(cg)).toContain('src/registry.ts');
+    expect(inputs(cg)).not.toContain('src/plain.ts');
+
+    write('src/registry.ts', REGISTRY + '\n');
+    await cg.indexFiles(['src/registry.ts']);
+    write('src/plain.ts', PLAIN);
+    await cg.sync();
+    expect(inputs(cg)).toContain('src/registry.ts');
+  });
+
+  it('may be empty: an edit that feeds nothing still rebuilds nothing', async () => {
+    for (const file of ['src/registry.ts', 'src/card.ts', 'src/index.ts', 'src/page.tsx']) fs.rmSync(path.join(dir, file));
+    await cg.sync();
+    expect(inputs(cg)).toEqual([]);
+    const spy = refreshes();
+    write('src/plain.ts', PLAIN + '\n');
+    await cg.sync();
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it('keeps a route file that a sync stores again without an edit to it', async () => {
+    write('package.json', JSON.stringify({ name: 'app', dependencies: { '@solidjs/start': '^1', 'solid-js': '^1' } }));
+    write('src/routes/about.tsx', 'export default function About() {\n  return <main />;\n}\n');
+    await cg.sync();
+    expect(inputs(cg)).toContain('src/routes/about.tsx');
+    write('src/plain.ts', PLAIN + '\n');
+    const result = await cg.sync();
+    expect(result.changedFilePaths).toContain('src/routes/about.tsx');
+    expect(inputs(cg)).toContain('src/routes/about.tsx');
+    const kept = inputs(cg);
+    expect(kept).toEqual(await relisted());
+  });
+});
+
 describe('content-only framework detection skips', () => {
   let cg: CodeGraph;
   const routes = (g: CodeGraph): string[] =>
@@ -178,7 +260,6 @@ describe('content-only framework detection skips', () => {
 
   it('detects Elysia the same way where no manifest declares anything, and loads its skips', async () => {
     expect(skipped(cg, 'detect:elysia')).toContain('src/app.ts');
-    expect(DETECT_SKIP_PASSES).toContain('detect:elysia');
     write('src/app.ts', "import { Elysia } from 'elysia';\nimport { listUsers } from './users';\nexport const app = new Elysia().get('/users', listUsers);\n");
     await cg.sync();
     expect(routes(cg).some((r) => r.includes('/users'))).toBe(true);

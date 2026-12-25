@@ -179,6 +179,8 @@ export interface ResolutionContext {
    * Set only while synthesis passes run; absent everywhere else.
    */
   synthSkips?: import('./synth-skips').SynthSkips;
+  /** Where the JSX pass notes each file it reads an imported tag's component through. */
+  tagReads?: Set<string>;
   /**
    * The names of a language's nodes of the given kinds, nothing else decoded:
    * a cheap pre-filter before lookups by name. Optional for external/test

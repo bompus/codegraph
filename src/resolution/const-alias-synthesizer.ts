@@ -62,6 +62,9 @@ const MAX_NAMES_LOOKED_UP = 64;
 /** An initializer that opens as an object, an array, a string, a number or a `new`, which is no name. */
 const OPENS_AS_NO_NAME = /^(?:[{['"`\d]|new\s)/;
 
+/** The checks `initializerOf` opens with, for the query: most values never become a row. */
+const MAY_ALIAS = `qualified_name = name AND signature LIKE '= %' AND substr(signature, 3, 1) NOT IN ('[', '{', '''', '"', '\`', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9')`;
+
 /** `createIcon(`, `nls.localize(`, `register<State>(`: the paren an initializer's call opens with. */
 const OPENS_AS_CALL = /^[\w$.]+(?:<[^(]*>)?\s*\(/;
 
@@ -251,7 +254,7 @@ export function aliasMayName(queries: QueryBuilder, defined: readonly Node[]): b
 export async function constAliasEdges(queries: QueryBuilder, ctx: ResolutionContext, onYield: MaybeYield): Promise<Edge[]> {
   const named = new Map<string, { alias: Node; links: Array<{ target: Node; via: string }> }>();
   let scanned = 0;
-  for (const alias of queries.iterateNodesByKindIn(ALIAS_KINDS, ALIAS_LANGUAGES)) {
+  for (const alias of queries.iterateNodesByKindIn(ALIAS_KINDS, ALIAS_LANGUAGES, MAY_ALIAS)) {
     if ((++scanned & 255) === 0) await onYield();
     const initializer = initializerOf(alias, ctx);
     const paths = initializer === null ? [] : aliasedPaths(initializer);
