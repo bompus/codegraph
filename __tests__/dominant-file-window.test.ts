@@ -85,6 +85,23 @@ describe('getDominantFile looks past the test and generated files that outrank t
     expect(dominant!.edgeCount).toBeLessThan(3 * dominant!.nextEdgeCount);
   }, 60_000);
 
+  it('ranks by the edges that stay in a file, not by those that start in it', async () => {
+    // `hub` starts the most edges, but most leave it; `core` keeps the most.
+    const lib = Array.from({ length: 90 }, (_, i) => `export function lib${i}() { return ${i}; }`).join('\n');
+    const names = Array.from({ length: 90 }, (_, i) => `lib${i}`);
+    const g = await project({
+      'src/lib.ts': lib,
+      'src/hub.ts': `import { ${names.join(', ')} } from './lib';\n`
+        + names.map((n, i) => `export function hub${i}() { return ${n}(); }`).join('\n'),
+      'src/core.ts': chain('core', 70),
+      'src/second.ts': chain('second', 55),
+    });
+    const files = ['src/lib.ts', 'src/hub.ts', 'src/core.ts', 'src/second.ts'];
+    const [first, next] = files.map((f) => ({ f, n: inFileEdges(g, f) })).sort((a, b) => b.n - a.n);
+    expect(first!.f).toBe('src/core.ts');
+    expect(queries(g).getDominantFile()).toEqual({ filePath: first!.f, edgeCount: first!.n, nextEdgeCount: next!.n });
+  }, 60_000);
+
   it('looks past files whose header says they are generated, beyond the first batch', async () => {
     const files: Record<string, string> = {
       'src/core.ts': chain('core', 60),
