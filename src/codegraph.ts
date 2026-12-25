@@ -35,6 +35,7 @@ import {
 } from './types';
 import { DatabaseConnection, getDatabasePath, removeDatabaseFiles } from './db';
 import { WalCheckpointValve, resolveWalValveMb } from './db/wal-valve';
+import { leaveWalForFastInit } from './db/fast-init';
 import { isObjectDataMember, withoutObjectDataMembers } from './resolution/object-members';
 import { isQualifiedSymbol, lastQualifierPart, matchesSymbol } from './graph/symbol-lookup';
 import { listedMemberOwner } from './search/object-member-names';
@@ -734,13 +735,9 @@ export class CodeGraph {
       // (re-index/sync) never take this path. Kill switch:
       // CODEGRAPH_NO_FAST_INIT=1 (same pattern as CODEGRAPH_NO_WAL_DEFER).
       const freshDb = this.queries.getNodeAndEdgeCount().nodes === 0;
-      const fastInit = process.env.CODEGRAPH_NO_FAST_INIT !== '1' && freshDb;
-      if (fastInit) {
-        try {
-          this.db.getDb().pragma('journal_mode = MEMORY');
-          this.db.getDb().pragma('synchronous = OFF');
-        } catch { /* keep WAL */ }
-      }
+      // False too when SQLite refused because another process has the file open:
+      // then this is an ordinary bulk run in WAL, for the store worker as well.
+      const fastInit = process.env.CODEGRAPH_NO_FAST_INIT !== '1' && freshDb && leaveWalForFastInit(this.db.getDb());
       const deferWal = !fastInit && process.env.CODEGRAPH_NO_WAL_DEFER !== '1' && this.db.getJournalMode() === 'wal';
       let walValve: WalCheckpointValve | null = null;
       let priorAutocheckpoint = 1000;
