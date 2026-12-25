@@ -311,6 +311,7 @@ impl KernelResolver {
             self.node_by_opt_id(callee_id.as_deref())?
         };
         let Some(callee) = callee else { return Ok(None) };
+        if callee.kind == "function" && self.is_overloaded_function(&callee, r) { return Ok(None); }
         let ret_re = re!(r"\)\s*:\s*([A-Za-z0-9_$]+(?:<[A-Za-z0-9_$]+>)?)\s*$");
         let return_type = callee.return_type.clone().or_else(|| {
             callee
@@ -347,7 +348,7 @@ impl KernelResolver {
             return Ok(None);
         };
         // Read once: a script's one line has its factory's body and all the calls on what it makes.
-        let span = (callee.start_line, callee.end_line);
+        let span = (callee.start_line, callee.start_column);
         let known = source.js_returned.borrow().get(&span).cloned();
         let Some((ident, line)) = known.unwrap_or_else(|| {
             let returned = returned_name(&source, callee);
@@ -2673,28 +2674,35 @@ const REACT_LIFECYCLE_METHODS: &[&str] = &[
 pub(super) type ReturnedName = Option<(String, i64)>;
 
 /// What a function's only `return` hands back, where that is a name.
-fn returned_name(lines: &SourceFile, callee: &KNode) -> ReturnedName {
-    let lo = (callee.start_line - 1).max(0) as usize;
-    let hi = (callee.end_line.max(callee.start_line) as usize).min(lines.len());
-    if lo >= hi {
+fn returned_name(source: &SourceFile, callee: &KNode) -> ReturnedName {
+    let first = (callee.start_line - 1).max(0) as usize;
+    let end = (callee.end_line.max(callee.start_line) as usize).min(source.len());
+    if first >= end {
         return None;
     }
+    // The function's own text: another can stand on its first line or its last.
+    let mut lines: Vec<&str> = source[first..end].iter().map(String::as_str).collect();
+    if callee.end_column > 0 {
+        let last = lines.len() - 1;
+        lines[last] = names::js_prefix(lines[last], callee.end_column as usize);
+    }
+    lines[0] = names::js_slice(lines[0], callee.start_column.max(0) as usize);
     let return_kw = re!(r"(?-u:\b)return(?-u:\b)");
     // `return x;` as a line of its own or after the `{` of a one-line body.
     let return_ident = re!(r"(?:^|[{;])\s*return\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*(;|\})?\s*\}?\s*(?://.*)?$");
     // Without a `;` the statement runs on when the next line continues
     // the expression (`return plain\n  .clone()`), as JavaScript's ASI does.
     let continues = re!(r"^\s*(?:[.?(\[+\-*/%&|^<>=,:`]|(?:as|satisfies|instanceof|in)(?-u:\b))");
-    let own_lines = own_return_lines(&lines[lo..hi].join("\n"));
+    let own_lines = own_return_lines(&lines.join("\n"));
     let mut returned: Option<(String, i64)> = None;
-    for (i, line) in lines[lo..hi].iter().enumerate() {
+    for (i, line) in lines.iter().enumerate() {
         // A `return` inside a nested callback returns from the callback.
         if !return_kw.is_match(line) || !own_lines.contains(&i) {
             continue;
         }
         let m = return_ident.captures(line)?;
         if m.get(2).is_none() {
-            let next = lines[lo + i + 1..hi].iter().find(|l| !l.trim().is_empty());
+            let next = lines[i + 1..].iter().find(|l| !l.trim().is_empty());
             if next.is_some_and(|l| continues.is_match(l)) {
                 return None;
             }
@@ -2702,7 +2710,7 @@ fn returned_name(lines: &SourceFile, callee: &KNode) -> ReturnedName {
         if returned.is_some() {
             return None;
         }
-        returned = Some((m[1].to_string(), (lo + i + 1) as i64));
+        returned = Some((m[1].to_string(), (first + i + 1) as i64));
     }
     returned
 }

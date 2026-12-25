@@ -1322,12 +1322,8 @@ impl KernelResolver {
             }
         }
         if r.language == "python" {
-            for imp in imports.iter().filter(|m| !m.is_namespace && m.local_name == r.reference_name) {
-                if let Some(file) = self.python_module_path(&imp.source, &r.file_path)? {
-                    if let Some(node) = self.python_module_symbol(&file, &imp.exported_name, 0, &mut HashSet::new())? {
-                        return Ok(Some(KCand { node, confidence: 0.9, resolved_by: "import" }));
-                    }
-                }
+            if let Some(node) = self.python_imported_symbol(r, &imports)? {
+                return Ok(Some(KCand { node, confidence: 0.9, resolved_by: "import" }));
             }
             if let Some(c) = self.resolve_python_module_member(r, &imports)? {
                 return Ok(Some(c));
@@ -2294,6 +2290,18 @@ impl KernelResolver {
             node = current.parent();
         }
         false
+    }
+
+    /// The declaration one of a Python file's `imports` gives the name of `r`, whatever hides it there.
+    pub(super) fn python_imported_symbol(&mut self, r: &ResolveRefIn, imports: &[KImport]) -> Res<Option<Arc<KNode>>> {
+        for imp in imports.iter().filter(|m| !m.is_namespace && m.local_name == r.reference_name) {
+            if let Some(file) = self.python_module_path(&imp.source, &r.file_path)? {
+                if let Some(node) = self.python_module_symbol(&file, &imp.exported_name, 0, &mut HashSet::new())? {
+                    return Ok(Some(node));
+                }
+            }
+        }
+        Ok(None)
     }
 
     /// resolvePythonModuleMember (import-resolver.ts): `mod.func` after
