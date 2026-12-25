@@ -145,6 +145,23 @@ describe('a local a member call fills in takes the type the member returns (#342
     }
   });
 
+  it("reads the receiver's type by its import, never as a type of the calling file with that name", async () => {
+    const { graph } = await index({
+      'package.json': JSON.stringify({ name: 'app', dependencies: { 'some-ui': '^1.0.0' } }),
+      'src/shapes.ts': SHAPES + 'type Renamed = {\n\tmake: () => Circle2;\n};\nexport class Circle2 {\n\tarea(): number {\n\t\treturn 2;\n\t}\n}\n',
+      'src/other.ts': OTHER,
+      'src/use.ts':
+        "import type * as UI from 'some-ui';\nimport type { MakerFn as Renamed, Shape } from './shapes';\n" +
+        'type Helper = {\n\tmake: () => Shape;\n};\n' +
+        'export function outside(m: UI.Helper) {\n\tconst s = m.make();\n\treturn s.area();\n}\n' +
+        'export function renamed(m: Renamed) {\n\tconst s = m.make();\n\treturn s.area();\n}\n' +
+        'export function own(m: Helper) {\n\tconst s = m.make();\n\treturn s.area();\n}\n',
+    });
+    expect(calls(graph, 'outside', 'area')).toEqual([]);
+    expect(calls(graph, 'renamed', 'area')).toEqual(['Shape::area (src/shapes.ts:2) 0.9']);
+    expect(calls(graph, 'own', 'area')).toEqual(['Shape::area (src/shapes.ts:2) 0.9']);
+  });
+
   it('still takes the one method of the name when the project has no other', async () => {
     const { graph } = await index({ 'src/shapes.ts': SHAPES, 'src/use.ts': USE });
     for (const fn of ['viaClass', 'viaInterface', 'viaProperty', 'annotated']) {
