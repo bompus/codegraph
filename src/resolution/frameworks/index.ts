@@ -152,11 +152,8 @@ export function detectFrameworks(context: ResolutionContext): FrameworkResolver[
   });
 }
 
-/** Detectors that record content-only skips, one pass name each. */
-export const DETECT_SKIP_PASSES = ['detect:http-routing', 'detect:elysia'] as const;
-
 interface SkipStore {
-  loadSynthSkips(version: string, pass?: string): Map<string, Set<string>>;
+  loadSynthSkips(version: string): Map<string, ReadonlySet<string>>;
   saveSynthSkips(version: string, rows: ReadonlyArray<readonly [string, string, string]>): void;
 }
 
@@ -174,18 +171,11 @@ export function detectFrameworksWithSkips(
   store: SkipStore,
   options: { stale?: ReadonlySet<string>; persist?: boolean; onSkipped?: (file: string) => void } = {}
 ): FrameworkResolver[] {
-  let known = new Map<string, Set<string>>();
-  try {
-    for (const pass of DETECT_SKIP_PASSES) {
-      const files = store.loadSynthSkips(SYNTH_SKIPS_VERSION, pass).get(pass);
-      if (!files) continue;
-      if (options.stale) for (const file of options.stale) files.delete(file);
-      known.set(pass, files);
-    }
-  } catch {
-    known = new Map(); // No skip table yet: detect from the files alone.
-  }
-  const skips = new SynthSkips(known, options.onSkipped);
+  const skips = new SynthSkips(() => {
+    const known = store.loadSynthSkips(SYNTH_SKIPS_VERSION);
+    for (const file of options.stale ?? []) known.delete(file);
+    return known;
+  }, options.onSkipped);
   const detected = detectFrameworks({ ...context, synthSkips: skips });
   const rows = skips.take();
   if (options.persist !== false && rows.length > 0) {

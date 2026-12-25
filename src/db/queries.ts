@@ -51,7 +51,7 @@ function isLowValueFile(filePath: string, generated?: ReadonlySet<string>): bool
 
 const SQLITE_PARAM_CHUNK_SIZE = 500;
 /** project_metadata key naming the build that wrote the synth_skips rows. */
-const SYNTH_SKIPS_VERSION_KEY = 'synth_skips_version';
+export const SYNTH_SKIPS_VERSION_KEY = 'synth_skips_version';
 
 /** The outgoing edges past which a walk reads only those to the kinds it keeps (getOutgoingEdgesToKinds). */
 const WIDE_NODE_EDGES = 256;
@@ -1864,11 +1864,12 @@ export class QueryBuilder {
     yield* prepareNodeStatement(this.db, sql).iterate(...params);
   }
 
-  *iterateNodesByKindIn(kind: NodeKind | readonly NodeKind[], languages: readonly string[]): IterableIterator<Node> {
+  /** `where` narrows the scan further: an SQL test of the caller's own, never input. */
+  *iterateNodesByKindIn(kind: NodeKind | readonly NodeKind[], languages: readonly string[], where = ''): IterableIterator<Node> {
     const kinds: readonly NodeKind[] = typeof kind === 'string' ? [kind] : kind;
     if (kinds.length === 0 || languages.length === 0) return;
     const kindTest = kinds.length === 1 ? 'kind = ?' : `kind IN (${kinds.map(() => '?').join(', ')})`;
-    const sql = `SELECT * FROM nodes WHERE ${kindTest} AND language IN (${languages.map(() => '?').join(', ')}) ORDER BY file_path, start_line, id`;
+    const sql = `SELECT * FROM nodes WHERE ${kindTest} AND language IN (${languages.map(() => '?').join(', ')})${where && ` AND ${where}`} ORDER BY file_path, start_line, id`;
     yield* prepareNodeStatement(this.db, sql).iterate(...kinds, ...languages);
   }
 
@@ -6198,11 +6199,24 @@ export class QueryBuilder {
    * or was killed and the graph is missing those edges; sync retries it.
    */
   setSynthesisPending(pending: boolean): void {
+    if (pending && this.synthesisInputsStale()) return;
     this.setMetadata('synthesis_pending', pending ? '1' : '0');
   }
 
   isSynthesisPending(): boolean {
-    return this.getMetadata('synthesis_pending') === '1';
+    return this.getMetadata('synthesis_pending') === '1' || this.synthesisInputsStale();
+  }
+
+  /**
+   * As pending, and the rebuild must list the synthesis inputs from every file:
+   * another build made the list, or files were stored without being listed.
+   */
+  markSynthesisInputsStale(): void {
+    this.setMetadata('synthesis_pending', 'relist');
+  }
+
+  synthesisInputsStale(): boolean {
+    return this.getMetadata('synthesis_pending') === 'relist';
   }
 
   deleteAllSynthesizedEdges(): number {
@@ -6256,8 +6270,13 @@ export class QueryBuilder {
 
   /** Replace the synthesis-input set with the files a completed run read. */
   replaceSynthesisInputs(files: readonly string[]): void {
+    this.addSynthesisInputs(files, true);
+  }
+
+  addSynthesisInputs(files: readonly string[], replace = false): void {
+    if (files.length === 0 && !replace) return;
     const tx = this.db.transaction((list: readonly string[]) => {
-      this.db.exec('DELETE FROM synthesis_inputs');
+      if (replace) this.db.exec('DELETE FROM synthesis_inputs');
       const insert = this.db.prepare(
         'INSERT OR IGNORE INTO synthesis_inputs(file_path) SELECT path FROM files WHERE path = ?'
       );
@@ -6442,24 +6461,23 @@ export class QueryBuilder {
   }
 
   /**
-   * The files each synthesis pass skipped for content-only reasons, valid for
+   * The passes that skipped each file for content-only reasons, valid for
    * `version`: a row counts while its hash still equals the file's current
    * hash. A different stored version means an older build wrote the rows, so
    * none apply.
    */
-  loadSynthSkips(version: string, pass?: string): Map<string, Set<string>> {
-    const out = new Map<string, Set<string>>();
+  loadSynthSkips(version: string): Map<string, ReadonlySet<string>> {
+    const out = new Map<string, ReadonlySet<string>>();
     if (this.getMetadata(SYNTH_SKIPS_VERSION_KEY) !== version) return out;
     const rows = this.db
       .prepare('SELECT s.path AS path, s.passes AS passes FROM synth_skips s JOIN files f ON f.path = s.path AND f.content_hash = s.content_hash')
       .iterate() as Iterable<{ path: string; passes: string }>;
+    // A handful of distinct pass lists covers a whole repository.
+    const lists = new Map<string, ReadonlySet<string>>();
     for (const row of rows) {
-      for (const name of row.passes.split(' ')) {
-        if (pass !== undefined && name !== pass) continue;
-        let set = out.get(name);
-        if (!set) out.set(name, (set = new Set()));
-        set.add(row.path);
-      }
+      let passes = lists.get(row.passes);
+      if (!passes) lists.set(row.passes, (passes = new Set(row.passes.split(' '))));
+      out.set(row.path, passes);
     }
     return out;
   }
@@ -6474,6 +6492,8 @@ export class QueryBuilder {
     this.db.transaction(() => {
       if (this.getMetadata(SYNTH_SKIPS_VERSION_KEY) !== version) {
         this.db.exec('DELETE FROM synth_skips');
+        // What feeds a pass is this build's to say, too.
+        this.markSynthesisInputsStale();
         this.setMetadata(SYNTH_SKIPS_VERSION_KEY, version);
       }
       const byFile = new Map<string, { hash: string; passes: Set<string> }>();

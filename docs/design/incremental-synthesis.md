@@ -447,6 +447,28 @@ tier from 600 to 540 ms; the second syncs went from 4.5–4.6 s to 3.9–4.2 s
 Tier's remaining time is its HTTP, queue and event regexes over files whose
 results depend on other files. Cutting it needs a per-file result cache.
 
+## Sixth round: the list of inputs, loop variables, one skip list (2026-12-24)
+
+On a TypeScript project of 34,000 files, more than a third of a refresh went to
+listing the files that feed synthesis (`synthesis_inputs`), read from disk
+again each time. A sync now lists the changed files as it stores them, and the
+JSX pass notes the modules it read tags through; the whole project is read only
+for the first sync of a new build and after `indexFiles` (`synthesis_pending`
+is then `relist`). The list can keep a
+module no tag is read through any more, which costs one refresh when that file
+changes.
+
+- The const-alias pass asks the kernel what an import means, and the kernel
+  parsed each file to look for a loop variable of that name. It now parses only
+  a file whose text holds a `for … of` or `for … in` that can bind the name.
+- The skip list is loaded once per use as file → passes, not once per pass, and
+  the React Native module and Vuex collection scans record skips too.
+
+`codegraph sync` after one edit, Hyperfine 2.0.0, Node 24.24.0, three runs per
+build in turn, median (range): 11.62 s (11.28 to 11.66) before, 6.41 s (6.28 to
+6.60) after; the old build measured again gave 11.18 s. CPU 13.25 to 7.61 s,
+peak memory 1,945 to 1,376 MiB. Every edge is the same.
+
 ## Costs and risks
 
 - **Size.** The contribution tables add rows proportional to registrations,

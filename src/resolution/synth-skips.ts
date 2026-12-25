@@ -50,15 +50,28 @@ export class SynthSkips {
   private readonly recorded: Array<[string, string, string]> = [];
   private readonly hashes = new Map<string, string>();
 
-  /** `onSkipped` hears of each file a skip answered for, so a caller can tell what the run depended on. */
+  private known: ReadonlyMap<string, ReadonlySet<string>> | null = null;
+
+  /**
+   * `load` gives the passes that skipped each file, asked for once, when a pass
+   * first asks about a file; when it fails, no file counts as skipped.
+   * `onSkipped` hears of each file a skip answered for, so a caller can tell what the run depended on.
+   */
   constructor(
-    private readonly known: Map<string, Set<string>>,
+    private readonly load: () => ReadonlyMap<string, ReadonlySet<string>>,
     private readonly onSkipped?: (file: string) => void,
   ) {}
 
   /** True when `pass` skipped `file` at its current indexed content. */
   has(pass: string, file: string): boolean {
-    const skipped = this.known.get(pass)?.has(file) ?? false;
+    if (this.known === null) {
+      try {
+        this.known = this.load();
+      } catch {
+        this.known = new Map(); // No skip table yet: read every file.
+      }
+    }
+    const skipped = this.known.get(file)?.has(pass) ?? false;
     if (skipped) this.onSkipped?.(file);
     return skipped;
   }

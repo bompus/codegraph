@@ -212,3 +212,29 @@ describe('a local shadows a project import in the functions around the call too 
     expect(linked('opening')).toEqual(['stream from 8']);
   });
 });
+
+describe('a loop variable named like an import', () => {
+  // The resolver parses a file for its loops only where the text holds a head
+  // that can bind the name, so every way to write one has to be seen.
+  const heads = [
+    'for (const item of items)',
+    'for(let item of items)',
+    'for (var item in items)',
+    'for (const { item } of items)',
+    'for (const [first, item] of items)',
+    'for await (const item of items)',
+    'for /* each */ (const item of items)',
+    'for ( // each\n  const item of items)',
+    'for (const\n  item\n  of items)',
+  ];
+  it.each(heads)('%s', async (head) => {
+    await index({
+      'lib.ts': 'export function item() {}\n',
+      'app.ts': "import { item } from './lib';\n" +
+        `export async function looped(items: any) {\n  ${head} {\n    item();\n  }\n}\n` +
+        'export function plain() {\n  for (let i = 0; i < 3; i++) item();\n}\n',
+    });
+    expect(callsFrom('looped')).toEqual([]);
+    expect(callsFrom('plain')).toEqual(['function item (lib.ts:1)']);
+  });
+});

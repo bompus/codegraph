@@ -994,7 +994,7 @@ async function cppOverrideEdges(queries: QueryBuilder, ctx: ResolutionContext, o
       .map((e) => queries.getNodeById(e.target))
       .filter((n): n is Node => !!n && n.kind === 'method');
   const overridable = (m: Node): boolean => cppSpecializationArguments(m, ctx) === null;
-  for (const cls of queries.iterateNodesByKind('class')) {
+  for (const cls of queries.iterateNodesByKind('class', { languages: ['c', 'cpp', 'objc'] })) {
     if ((++scanned255 & 63) === 0) await onYield();
     const subMethods = methodsOf(cls.id).filter((n) => n.language === 'cpp');
     if (subMethods.length === 0) continue;
@@ -2866,7 +2866,7 @@ async function reactJsxChildEdges(ctx: ResolutionContext, onYield: MaybeYield, s
     const key = `${module}\0${exported}`;
     let node = exports.get(key);
     if (node === undefined) {
-      const id = exportedComponent(module, exported, ctx);
+      const id = exportedComponent(module, exported, ctx, new Set(), ctx.tagReads);
       node = id ? ctx.getNodeById?.(id) ?? null : null;
       exports.set(key, node);
     }
@@ -3652,6 +3652,7 @@ async function rnEventEdges(ctx: ResolutionContext, onYield: MaybeYield): Promis
  */
 const RN_DYNAMIC_MODULE_RE =
   /\bNativeModules\s*\[\s*(?:['"]([A-Za-z_$][\w$]*)['"]|([A-Za-z_$][\w$]*))\s*\]\s*\.\s*([A-Za-z_$][\w$]*)\s*\(/g;
+const RN_DYNAMIC_MODULE_USE = /NativeModules\[/;
 const RN_MODULE_NAME_RE = /^[A-Za-z_$][\w$]*$/;
 
 async function rnDynamicModuleEdges(ctx: ResolutionContext, onYield: MaybeYield): Promise<Edge[]> {
@@ -3661,8 +3662,12 @@ async function rnDynamicModuleEdges(ctx: ResolutionContext, onYield: MaybeYield)
   for (const file of ctx.getAllFiles()) {
     if ((++scannedFiles & 15) === 0) await onYield();
     if (!/\.(?:[cm]?[jt]sx?)$/.test(file)) continue;
+    if (skipped(ctx, 'rnDynModuleEdges', file)) continue;
     const content = ctx.readFile(file);
-    if (!content || !content.includes('NativeModules[')) continue;
+    if (!content || !RN_DYNAMIC_MODULE_USE.test(content)) {
+      recordSkip(ctx, 'rnDynModuleEdges', file, content);
+      continue;
+    }
     const nodesInFile = ctx.getNodesInFile(file);
     const lineOf = makeLineAt(content, 1);
     RN_DYNAMIC_MODULE_RE.lastIndex = 0;
@@ -4167,7 +4172,7 @@ async function svelteKitLoadEdges(ctx: ResolutionContext, onYield: MaybeYield): 
   const HOOK_KINDS = new Set(['function', 'method', 'constant', 'variable']);
   for (const file of allFiles) {
     if ((++scannedFiles & 255) === 0) await onYield();
-    const m = file.match(/(.*\/)(\+(?:page|layout))\.svelte$/);
+    const m = file.endsWith('.svelte') && file.match(/(.*\/)(\+(?:page|layout))\.svelte$/);
     if (!m) continue;
     const dir = m[1]!;
     const prefix = m[2]!;
@@ -4855,9 +4860,13 @@ async function vuexDispatchEdges(ctx: ResolutionContext, onYield: MaybeYield): P
     if (collectionFiles === null) {
       collectionFiles = new Map();
       for (const store of ctx.getAllFiles()) {
-        if (!PINIA_CONSUMER_EXT.test(store)) continue;
+        if (!PINIA_CONSUMER_EXT.test(store) || skipped(ctx, 'vuexCollections', store)) continue;
         const c = ctx.readFile(store);
-        if (!c || !VUEX_COLLECTION_IMPORT.test(c) || !hasStoreSignals(store)) continue;
+        if (!c || !VUEX_COLLECTION_IMPORT.test(c)) {
+          recordSkip(ctx, 'vuexCollections', store, c);
+          continue;
+        }
+        if (!hasStoreSignals(store)) continue;
         const language = languageForJsxFile(store);
         for (const im of ctx.getImportMappings(store, language)) {
           if (!im.isDefault || !VUEX_COLLECTION_NAMES.has(im.localName)) continue;
@@ -7630,6 +7639,14 @@ function withRunCache(ctx: ResolutionContext): ResolutionContext {
   };
 }
 
+/** What a caller of {@link synthesizeCallbackEdges} asks to be handed. */
+export interface SynthesisOutput {
+  /** Every edge the run emitted. */
+  edges?: Edge[];
+  /** Give an empty set to receive the files the JSX pass read a tag's component through. Filled only without a pool. */
+  tagReads?: Set<string>;
+}
+
 /** The ids of every node a Jest or Vitest manual mock (`__mocks__/`) declares. */
 function manualMockNodeIds(ctx: ResolutionContext): Set<string> {
   const ids = new Set<string>();
@@ -7653,7 +7670,7 @@ export async function synthesizeCallbackEdges(
   backpressure?: () => Promise<void> | null,
   // Forwarded to `synthesizeWith`: receives the emitted edge set so a caller
   // can reconcile stored synthesized edges instead of deleting them all first.
-  emitted?: { edges?: Edge[] }
+  emitted?: SynthesisOutput
 ): Promise<number> {
   const prevImports = importPathMemo;
   importPathMemo = new Map();
@@ -7680,7 +7697,7 @@ async function synthesizeWith(
   // just wrote, plus the Go pre-passes). Sync uses it to reconcile — keep the
   // rows re-emitted, drop only the ones no pass produced — instead of deleting
   // every synthesized edge first and rewriting the whole set.
-  emitted?: { edges?: Edge[] }
+  emitted?: SynthesisOutput
 ): Promise<number> {
   // Each sub-pass below is a whole-graph scan, and there are ~30 of them, all
   // running synchronously on the indexer's main thread. Their AGGREGATE can run
@@ -7738,8 +7755,8 @@ async function synthesizeWith(
   // Passes without an explicit language filter always run.
   const langs = queries.getDistinctFileLanguages();
   // Content-only skips from earlier runs; new ones are saved after the passes.
-  const skips = new SynthSkips(queries.loadSynthSkips(SYNTH_SKIPS_VERSION));
-  ctx = { ...ctx, synthSkips: skips };
+  const skips = new SynthSkips(() => queries.loadSynthSkips(SYNTH_SKIPS_VERSION));
+  ctx = { ...ctx, synthSkips: skips, tagReads: emitted?.tagReads };
   const workerSkips: Array<[string, string, string]> = [];
   const has = (...ls: string[]): boolean => ls.some((l) => langs.has(l));
   const NONE: Edge[] = [];
