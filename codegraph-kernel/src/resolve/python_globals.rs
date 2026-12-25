@@ -1053,8 +1053,10 @@ fn python_stmt_bindings(code: &str, raw: &str, name: &str, line: usize) -> Res<V
 
 /// A `with` header one of whose items binds `name`, by itself or in a flat tuple of names.
 fn python_with_item(code: &str, name: &str, line: usize) -> Option<PyBinding> {
-    let m = re!(r"^\s*(?:async\s+)?with\b(.*)$").captures(code)?;
-    let items = m[1].trim().trim_end_matches(':').trim();
+    // (The body can follow on the same line.)
+    let header = header_colon(code).map_or(code, |at| &code[..at]);
+    let m = re!(r"^\s*(?:async\s+)?with\b(.*)$").captures(header)?;
+    let items = m[1].trim();
     let items = items.strip_prefix('(').and_then(|i| i.strip_suffix(')')).filter(|i| re!(r"\bas\s+(?:\w+|\([^()]*\))\s*(?:,|$)").is_match(i)).unwrap_or(items);
     let flat = |target: &str| target.trim() == name || target.trim().starts_with(['(', '[']) && re!(r"^[(\[][\w\s,]*[)\]]$").is_match(target.trim()) && bare_word(target, name);
     let bound = super::overloads_upstream::split_top_level(items)

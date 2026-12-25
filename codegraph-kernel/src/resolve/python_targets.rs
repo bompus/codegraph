@@ -139,7 +139,13 @@ impl KernelResolver {
             let Some(place) = place_in_target(target, name, source) else { continue };
             if manager.kind() == "call" {
                 if let Some(generator) = self.python_within_targets_opt(|this| this.python_called_def(manager, source, &site_at(manager, r), read))? {
-                    return self.python_within_targets(|this| this.python_yielded_answer(&generator, place, r, read));
+                    let yielded = self.python_within_targets_opt(|this| this.python_yielded_answer(&generator, place, r, read).map(Some))?;
+                    match yielded {
+                        Some(Some(answer)) => return Ok(answer),
+                        None => return Ok(Answer::Unknown),
+                        // (No contextmanager: what the call returns is entered.)
+                        Some(None) => {}
+                    }
                 }
             }
             return if place.is_none() { self.python_entered_answer(text(manager, source), is_async, r, read) } else { Ok(Answer::Unknown) };
@@ -335,40 +341,47 @@ impl KernelResolver {
         f(named_definition(tree.root_node(), "function_definition", &def.name, def.start_line, file.text())?, file.text())
     }
 
+    /// Whether a def's decorators make it a contextlib `contextmanager`, under
+    /// any name it is imported by, beside `staticmethod` or `classmethod` at most.
+    fn python_contextmanager(&mut self, decorators: &[String], file: &str) -> Res<bool> {
+        let others: Vec<_> = decorators.iter().filter(|d| !matches!(d.as_str(), "staticmethod" | "classmethod")).collect();
+        let [decorator] = others.as_slice() else { return Ok(false) };
+        if !simple_name(decorator) {
+            return Ok(false);
+        }
+        let (root, path) = decorator.split_once('.').map_or((decorator.as_str(), None), |(root, path)| (root, Some(path)));
+        let Some(import) = self.import_mappings(file)?.iter().find(|m| m.local_name == root).cloned() else { return Ok(false) };
+        let name = path.map_or(import.exported_name.as_str(), |path| path.rsplit('.').next().unwrap_or(path));
+        // (Not a project function called that.)
+        Ok(matches!(name, "contextmanager" | "asynccontextmanager") && self.python_module_path(&import.source, file)?.is_none())
+    }
+
     /// What a `contextmanager` generator hands to `as`, or the `place`th of the
     /// tuple it hands over: by its `-> Iterator[…]`, else by its `yield`
-    /// statements. Unknown for a def under any other decorator.
-    fn python_yielded_answer(&mut self, generator: &KNode, place: Option<usize>, r: &ResolveRefIn, read: &mut HashSet<String>) -> Res<Answer> {
+    /// statements. None for a def that is no `contextmanager`.
+    fn python_yielded_answer(&mut self, generator: &KNode, place: Option<usize>, r: &ResolveRefIn, read: &mut HashSet<String>) -> Res<Option<Answer>> {
         let at = r.clone().at(generator);
-        let Some(file) = self.read_file(&generator.file_path) else { return Ok(Answer::Unknown) };
-        let Some(tree) = self.parsed_tree(&file, &at) else { return Ok(Answer::Unknown) };
+        let Some(file) = self.read_file(&generator.file_path) else { return Ok(Some(Answer::Unknown)) };
+        let Some(tree) = self.parsed_tree(&file, &at) else { return Ok(Some(Answer::Unknown)) };
         let source = file.text();
         let Some(def) = named_definition(tree.root_node(), "function_definition", &generator.name, generator.start_line, source) else {
-            return Ok(Answer::Unknown);
+            return Ok(Some(Answer::Unknown));
         };
-        let decorators = python_decorators(def, source);
-        let [decorator] = decorators.as_slice() else { return Ok(Answer::Unknown) };
-        if !re!(r"^(?:[A-Za-z_]\w*\.)*(?:async)?contextmanager$").is_match(decorator) {
-            return Ok(Answer::Unknown);
-        }
-        // contextlib's, not a project function called that.
-        let root = decorator.split('.').next().unwrap_or(decorator);
-        let Some(import) = self.import_mappings(&generator.file_path)?.iter().find(|m| m.local_name == root).cloned() else { return Ok(Answer::Unknown) };
-        if self.python_module_path(&import.source, &generator.file_path)?.is_some() {
-            return Ok(Answer::Unknown);
+        if !self.python_contextmanager(&python_decorators(def, source), &generator.file_path)? {
+            return Ok(None);
         }
         if let Some(returns) = def.child_by_field_name("return_type") {
-            let Some(mut yielded) = self.python_element_annotation(text(returns, source), &at)? else { return Ok(Answer::Unknown) };
+            let Some(mut yielded) = self.python_element_annotation(text(returns, source), &at)? else { return Ok(Some(Answer::Unknown)) };
             if let Some(place) = place {
                 let whole = yielded.trim_matches(['\'', '"']).trim().to_string();
-                let Some(parts) = re!(r"(?s)^(?:[A-Za-z_]\w*\.)*[Tt]uple\s*\[(.*)\]$").captures(&whole) else { return Ok(Answer::Unknown) };
+                let Some(parts) = re!(r"(?s)^(?:[A-Za-z_]\w*\.)*[Tt]uple\s*\[(.*)\]$").captures(&whole) else { return Ok(Some(Answer::Unknown)) };
                 let parts = super::super::super::overloads_upstream::split_top_level(&parts[1]);
                 if parts.iter().any(|p| p.trim() == "...") || place >= parts.len() {
-                    return Ok(Answer::Unknown);
+                    return Ok(Some(Answer::Unknown));
                 }
                 yielded = parts[place].trim().to_string();
             }
-            return self.python_ann_answer(&yielded, &at, read);
+            return self.python_ann_answer(&yielded, &at, read).map(Some);
         }
         let mut answers = Vec::new();
         let mut pending: Vec<_> = def.child_by_field_name("body").into_iter().collect();
@@ -383,13 +396,13 @@ impl KernelResolver {
             // A `yield` used as an expression, and `yield from`, are not read.
             let whole = text(node, source);
             if node.parent().is_none_or(|p| p.kind() != "expression_statement") || re!(r"^yield\s+from\b").is_match(whole) {
-                return Ok(Answer::Unknown);
+                return Ok(Some(Answer::Unknown));
             }
             let mut value = node.named_child(0).map(unwrapped);
             if let Some(place) = place {
                 value = value.and_then(display_elements).and_then(|parts| parts.get(place).copied());
                 if value.is_none() {
-                    return Ok(Answer::Unknown);
+                    return Ok(Some(Answer::Unknown));
                 }
             }
             let Some(value) = value.filter(|v| v.kind() != "none") else {
@@ -404,7 +417,7 @@ impl KernelResolver {
                 self.python_made_answer(value, source, &site, read)?
             });
         }
-        Ok(agree(answers))
+        Ok(Some(agree(answers)))
     }
 }
 
