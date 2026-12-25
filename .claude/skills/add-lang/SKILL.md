@@ -89,12 +89,11 @@ These are exact, fragile wiring — match the existing style precisely:
 
 1. **`src/types.ts`** — add `'<lang>',` to the `LANGUAGES` const (before
    `'unknown'`).
-2. **`src/extraction/grammars.ts`** — three entries:
+2. **`src/extraction/grammars.ts`** — two entries:
    - `GRAMMAR_LANGUAGES`: add `'<lang>',`
    - `EXTENSION_MAP`: each file extension → `'<lang>'` (e.g. `'.lua': 'lua',`).
      This is also the file-scan allowlist (`isSourceFile`): an extension
      missing here means `codegraph init` finds 0 files.
-   - `getLanguageDisplayName`: `<lang>: '<Display Name>',`
 3. **`src/extraction/languages/<lang>.ts`** — new file exporting
    `export const <lang>Extractor: LanguageExtractor = { … }`. Map the node types
    from Step 3. Required fields: `functionTypes`, `classTypes`, `methodTypes`,

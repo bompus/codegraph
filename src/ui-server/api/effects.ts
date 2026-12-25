@@ -537,26 +537,3 @@ function literalStatus(token: string): number | null {
   return null;
 }
 
-/** The word the legend and a box's sub line use for a category. */
-export function categoryWord(category: string): string {
-  switch (category) {
-    case 'database':
-      return 'database';
-    case 'response':
-      return 'response';
-    case 'queue':
-      return 'queue';
-    case 'email':
-      return 'email';
-    case 'payments':
-      return 'payments';
-    case 'cache':
-      return 'cache';
-    case 'auth':
-      return 'auth';
-    case 'process':
-      return 'process';
-    default:
-      return category;
-  }
-}

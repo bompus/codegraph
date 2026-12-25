@@ -72,11 +72,16 @@ const arms = o.arm.map((spec) => {
 const [A, B] = arms;
 
 const sha = (buf) => createHash('sha256').update(buf).digest('hex').slice(0, 16);
+const chunk = Buffer.alloc(1 << 22);
 function treeHash(dir) {
   const h = createHash('sha256');
   for (const f of fs.readdirSync(dir, { recursive: true }).sort()) {
     const p = path.join(dir, f);
-    if (fs.statSync(p).isFile()) h.update(f).update(fs.readFileSync(p));
+    if (!fs.statSync(p).isFile()) continue;
+    h.update(f);
+    // In pieces: an index can pass the 2 GiB one read may return.
+    const fd = fs.openSync(p);
+    try { for (let n; (n = fs.readSync(fd, chunk)) > 0;) h.update(chunk.subarray(0, n)); } finally { fs.closeSync(fd); }
   }
   return h.digest('hex').slice(0, 16);
 }
@@ -86,7 +91,11 @@ function withDb(dir, fn, readOnly = true) {
 }
 const skipsVersion = (db) => db.prepare("SELECT value FROM project_metadata WHERE key = 'synth_skips_version'").get()?.value ?? null;
 function tableHash(db, sql) {
-  try { return sha(JSON.stringify(db.prepare(sql).all())); } catch { return null; }
+  let rows;
+  try { rows = db.prepare(sql).iterate(); } catch { return null; } // no such table
+  const h = createHash('sha256');
+  for (const row of rows) h.update(JSON.stringify(row));
+  return h.digest('hex').slice(0, 16);
 }
 function graphState(dir) {
   return withDb(dir, (db) => ({

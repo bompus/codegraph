@@ -10,7 +10,7 @@ import { referenceNameTail, MEMBER_TAIL_SQL, MODULE_PARKED_SQL } from './referen
 /**
  * Current schema version
  */
-export const CURRENT_SCHEMA_VERSION = 25;
+export const CURRENT_SCHEMA_VERSION = 26;
 
 /**
  * Migration definition
@@ -506,6 +506,21 @@ CREATE TABLE synth_skips (
       `);
     },
   },
+  {
+    version: 26,
+    description: 'Drop three indexes other indexes already answer for',
+    up: (db) => {
+      // idx_nodes_file_line and idx_unresolved_from_name start with the same
+      // column, and SQLite reads those for both. 'failed' is nearly every row.
+      db.exec(`
+        DROP INDEX IF EXISTS idx_nodes_file_path;
+        DROP INDEX IF EXISTS idx_unresolved_from_node;
+        DROP INDEX IF EXISTS idx_unresolved_status;
+      `);
+      if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'unresolved_refs'").get()) return;
+      db.exec("CREATE INDEX IF NOT EXISTS idx_unresolved_pending ON unresolved_refs(status) WHERE status = 'pending'");
+    },
+  },
 ];
 
 /**
@@ -566,14 +581,6 @@ export function runMigrations(db: SqliteDatabase, fromVersion: number): void {
 }
 
 /**
- * Check if the database needs migration
- */
-export function needsMigration(db: SqliteDatabase): boolean {
-  const current = getCurrentVersion(db);
-  return current < CURRENT_SCHEMA_VERSION;
-}
-
-/**
  * Get list of pending migrations
  */
 export function getPendingMigrations(db: SqliteDatabase): Migration[] {
@@ -583,19 +590,3 @@ export function getPendingMigrations(db: SqliteDatabase): Migration[] {
     .sort((a, b) => a.version - b.version);
 }
 
-/**
- * Get migration history from database
- */
-export function getMigrationHistory(
-  db: SqliteDatabase
-): Array<{ version: number; appliedAt: number; description: string | null }> {
-  const rows = db
-    .prepare('SELECT version, applied_at, description FROM schema_versions ORDER BY version')
-    .all() as Array<{ version: number; applied_at: number; description: string | null }>;
-
-  return rows.map((row) => ({
-    version: row.version,
-    appliedAt: row.applied_at,
-    description: row.description,
-  }));
-}

@@ -204,11 +204,6 @@ export interface WireMapPayload {
   timing: { elapsedMs: number; cached: boolean };
 }
 
-export interface MapQuery {
-  root: string;
-  depth: number;
-}
-
 // =============================================================================
 // Module naming
 // =============================================================================

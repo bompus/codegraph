@@ -9,7 +9,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { CodeGraph } from '../src';
 import { DatabaseConnection } from '../src/db';
-import { CURRENT_SCHEMA_VERSION, getCurrentVersion } from '../src/db/migrations';
+import { getCurrentVersion, CURRENT_SCHEMA_VERSION } from '../src/db/migrations';
 import { ToolHandler } from '../src/mcp/tools';
 import { findListedMembers, memberNameWords } from '../src/search/object-member-names';
 
@@ -116,7 +116,7 @@ export function graceful() { return SETTINGS; }
     (await index()).close();
     const file = path.join(dir, '.codegraph', 'codegraph.db');
     const db = DatabaseConnection.open(file);
-    db.getDb().exec(`DROP TABLE object_members; DELETE FROM schema_versions WHERE version >= ${CURRENT_SCHEMA_VERSION}; INSERT OR IGNORE INTO schema_versions(version, applied_at, description) VALUES (${CURRENT_SCHEMA_VERSION - 1}, 0, 'older');`);
+    db.getDb().exec(`DROP TABLE object_members; DELETE FROM schema_versions WHERE version >= 25; INSERT OR IGNORE INTO schema_versions(version, applied_at, description) VALUES (24, 0, 'older');`);
     db.close();
     cg = await CodeGraph.open(dir);
     expect(search(cg, 'invoiceGraceDays')).toEqual([]);

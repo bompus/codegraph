@@ -24,11 +24,6 @@ export function resolveExisting(p: string): string | null {
 const ROOTS_TTL_MS = 10_000;
 const rootsCache = new Map<string, { at: number; roots: string[] }>();
 
-/** Test hook: forget cached `git worktree list` answers. */
-export function clearProjectRootsCache(): void {
-  rootsCache.clear();
-}
-
 export function projectWorktreeRoots(projectRoot: string): string[] {
   const resolved = resolveExisting(projectRoot) ?? path.resolve(projectRoot);
   const cached = rootsCache.get(resolved);

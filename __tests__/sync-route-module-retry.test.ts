@@ -449,6 +449,6 @@ describe('schema v20', () => {
     prepare.mockRestore();
     const plan = db!.getDb().prepare(`EXPLAIN QUERY PLAN ${select}`).all().map((row) => (row as { detail: string }).detail).join('; ');
     expect(plan).toMatch(/USING (COVERING )?INDEX idx_unresolved_name/);
-    expect(plan).not.toMatch(/idx_unresolved_status|SCAN unresolved_refs/);
+    expect(plan).not.toMatch(/SCAN unresolved_refs/);
   });
 });

@@ -92,9 +92,7 @@ TanStack Start reads imported `createFileRoute` calls assigned to exported `cons
 Shared machinery all eight use, in `frameworks/expo-router.ts`: `RouteTable` /
 `RootedRouteTable`, `routesForFile`, `addRouteTo`, `matchRoute`, `appRootFor`,
 `parseHrefExpression`, `readHrefViaLocal`, `nthArgumentText`, `readStringAt`,
-`toHref`. Plus `pageForHref` in `frameworks/nextjs.ts` (framework-agnostic
-despite where it lives) and the object-literal walker in
-`frameworks/object-literal.ts`.
+`toHref`. Plus the object-literal walker in `frameworks/object-literal.ts`.
 
 Angular is the one whose markup is not indexed: a component's template is a
 `templateUrl` file (or an inline `template:` string) read at synthesis time,

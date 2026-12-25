@@ -110,12 +110,6 @@ export function watchDisabledReason(projectRoot: string, probe: WatchProbe = {})
   return null;
 }
 
-/** Test-only: reset the cached WSL detection. */
-export function __resetWslCacheForTests(): void {
-  wslChecked = false;
-  wslValue = false;
-}
-
 /** Test-only: decide {@link isWslWindowsDrive} with `fn` (`null` restores detection). */
 export function __setWslWindowsDriveForTests(fn: ((p: string) => boolean) | null): void {
   wslWindowsDriveOverride = fn;
