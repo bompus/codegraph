@@ -127,24 +127,58 @@ fn loop_head_names(text: &str) -> Option<HashSet<Box<str>>> {
     Some(names)
 }
 
+/// Whether `name` can be a binding's: `./lib/a` and `node:fs` can't. An escape
+/// (`\u0061`) is part of a name to the grammar.
+fn can_be_bound(name: &str) -> bool {
+    !name.is_empty() && name.bytes().all(|b| is_name_byte(b) || b == b'\\')
+}
+
+/// Whether `text` holds `<name` or `, name` before `,`, `>`, `=` or `extends`,
+/// as a list of type parameters that declares `name` does. False is certain.
+pub(super) fn may_be_type_parameter(text: &str, name: &str) -> bool {
+    !name.is_empty() && text.match_indices(name).any(|(at, _)| {
+        let after = text[at + name.len()..].trim_start();
+        text[..at].trim_end().ends_with(['<', ',']) && (after.starts_with([',', '>', '='])
+            || after.strip_prefix("extends").is_some_and(|rest| !rest.starts_with(|c: char| c.is_alphanumeric() || c == '_')))
+    })
+}
+
 impl KernelResolver {
     /// Whether a `for … of` or `for … in` of `file` may bind `name`. False is certain.
     pub(super) fn js_loop_may_bind(&mut self, file: &str, name: &str) -> bool {
-        if !name.is_ascii() || !name.bytes().all(is_name_byte) { return true; }
+        if !can_be_bound(name) { return false; }
+        if !name.is_ascii() || name.contains('\\') { return true; }
         self.read_file(file).is_none_or(|source| source.js_loop_names.get_or_init(|| loop_head_names(source.text())).as_ref()
             .is_none_or(|names| names.contains(name)))
     }
 
     /// Whether `file` may bind `name` other than by an import. False is certain.
     pub(super) fn js_may_bind(&mut self, file: &str, name: &str) -> bool {
-        if name.is_empty() || !name.bytes().all(is_name_byte) { return true; }
+        if !can_be_bound(name) { return false; }
+        if name.contains('\\') { return true; }
         self.read_file(file).is_none_or(|source| source.js_may_bind.get_or_init(|| names_that_may_bind(source.text())).contains(name))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{loop_head_names, names_that_may_bind};
+    use super::{can_be_bound, loop_head_names, may_be_type_parameter, names_that_may_bind};
+
+    #[test]
+    fn a_module_specifier_is_no_bound_name() {
+        for name in ["", "./lib/a", "node:fs", "solid-js", "@scope/a", "Base<T>"] { assert!(!can_be_bound(name), "{name}"); }
+        for name in ["x", "$", "_a1", "é", r"\u0061b"] { assert!(can_be_bound(name), "{name}"); }
+    }
+
+    #[test]
+    fn a_declared_type_parameter_is_found_in_its_list() {
+        for text in ["<X>", "< X >", "<A, X>", "<A,\n  X\n>", "<X, A>", "<X = 1>", "<X extends A>", "<X\n  extends A>", "f(a, X, b)"] {
+            assert!(may_be_type_parameter(text, "X"), "{text}");
+        }
+        for text in ["", "X", "class A extends X {}", "<A extends X>", "<A = X>", "<XY>", "<YX>", "<X extendsA>", "new X<A>()", "<A>X"] {
+            assert!(!may_be_type_parameter(text, "X"), "{text}");
+        }
+    }
 
     #[test]
     fn a_name_bound_in_any_way_is_in_the_set() {
