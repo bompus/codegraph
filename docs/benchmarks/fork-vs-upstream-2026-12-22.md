@@ -1,5 +1,7 @@
 # Fork against upstream on Node, 2026-12-22
 
+> Superseded by [fork-vs-upstream-2026-12-25.md](fork-vs-upstream-2026-12-25.md). Kept with its original date and commits.
+
 Current fork against current upstream: full index and one-file sync. It supersedes the index and sync results in [fork-vs-upstream-2026-11-01.md](fork-vs-upstream-2026-11-01.md); that page's MCP server results were not re-run. It was run because one-file sync on discourse had become about 1.5 times as slow as upstream in later fork builds; [#625](https://github.com/bompus/codegraph/pull/625) fixed the cause, and this run includes it.
 
 - Upstream: `6b9839fe` (`upstream/main` on 2026-12-22).
