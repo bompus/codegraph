@@ -168,6 +168,37 @@ describe('a parameter typed by the function type its function is declared with (
     }
   });
 
+  it('finds the function type by its import, never as a type of the calling file with that name', async () => {
+    const { graph } = await index({
+      'package.json': JSON.stringify({ name: 'app', dependencies: { 'some-ui': '^1.0.0' } }),
+      'src/scene.ts': SCENE,
+      'src/app.ts': APP,
+      'src/types.ts': TYPES + "import type { App } from './app';\nexport type Handler = (x: App) => void;\n",
+      'src/outside.ts':
+        "import type * as UI from 'some-ui';\nimport type { App } from './app';\ntype Handler = (x: App) => void;\n" +
+        'export const outside: UI.Handler = (x) => {\n  x.mutateElement(1);\n};\n',
+      'src/renamed.ts':
+        "import type { OnScene as Handler } from './types';\nimport type * as Types from './types';\n" +
+        'export const renamed: Handler = (x) => {\n  x.mutateElement(1);\n};\n' +
+        'export const namespaced: Types.OnScene = (x) => {\n  x.mutateElement(1);\n};\n',
+    });
+    expect(methods(graph, 'outside')).toEqual([]);
+    expect(methods(graph, 'renamed')).toEqual(['Scene::mutateElement (src/scene.ts:2) 0.9']);
+    expect(methods(graph, 'namespaced')).toEqual(['Scene::mutateElement (src/scene.ts:2) 0.9']);
+  });
+
+  it('leaves a taken parameter that has a type of its own to that type, past a wider guard', async () => {
+    const { graph } = await index({
+      'src/editors.ts':
+        'export interface Editor {\n  select(): void;\n}\nexport interface Active extends Editor {\n  select(): void;\n}\n' +
+        'export function isEditor(x: unknown): x is Editor {\n  return !!x;\n}\n',
+      'src/use.ts':
+        "import { type Active, type Editor, isEditor } from './editors';\n" +
+        'export const taken = ({ editor }: { editor: Active }) => {\n  if (isEditor(editor)) {\n    editor.select();\n  }\n};\n',
+    });
+    expect(methods(graph, 'taken')).toEqual(['Active::select (src/editors.ts:5) 0.9']);
+  });
+
   it('a sync re-reads the call when the file declaring the function type changes it', async () => {
     const files = {
       'src/scene.ts': SCENE,
@@ -196,11 +227,14 @@ describe('a method guessed by its name, across .ts and .tsx (#3443)', () => {
       'src/app.tsx': APP,
       'src/use.tsx':
         'export function named(scene) {\n  scene.mutateElement(1);\n}\n' +
-        'export function unnamed(x) {\n  x.mutateElement(1);\n}\n',
+        'export function unnamed(x) {\n  x.mutateElement(1);\n}\n' +
+        'export function both(appScene) {\n  appScene.mutateElement(1);\n}\n',
     });
     // The receiver's name picks between the two; with no such evidence there is no guess.
     expect(methods(graph, 'named')).toEqual(['Scene::mutateElement (src/scene.ts:2) 0.65']);
     expect(methods(graph, 'unnamed')).toEqual([]);
+    // The last word names the class, whichever kind of file the call is in.
+    expect(methods(graph, 'both')).toEqual(['Scene::mutateElement (src/scene.ts:2) 0.65']);
   });
 
   it('still scores every method of the name where the caller\'s kind of file has none', async () => {
