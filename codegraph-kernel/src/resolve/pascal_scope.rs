@@ -1702,16 +1702,19 @@ impl KernelResolver {
                 let files = self.pascal_project_files()?.by_name.get(&name).cloned().unwrap_or_default();
                 let Some(listed) = pascal_nearest(files, file_path).and_then(|inc| self.read_file(&inc)) else { continue };
                 let listed = re!(r"(?s)\{[^}]*\}|\(\*.*?\*\)|//[^\n]*").replace_all(listed.text(), " ");
-                names.extend(listed.split(',').map(str::trim).filter(|unit| re!(r"^[A-Za-z_][\w.]*$").is_match(unit)).map(str::to_string));
+                // (`Editor`, or `Editor in 'Editor.pas'`; the clause can end in the file.)
+                let clause = listed.split(';').next().unwrap_or("");
+                names.extend(clause.split(',').filter_map(|unit| re!(r"(?is)^\s*([a-z_][\w.]*)(?:\s+in\b.*)?\s*$").captures(unit)).map(|m| m[1].to_string()));
             }
         }
         Ok(names)
     }
 
-    /// Whether what a file's code sees is known: not for an include file no
-    /// file of the project includes (an Inno Setup script's).
+    /// Whether what a file's code sees is known: not for an include file that
+    /// no unit or program includes, itself or through others (an Inno Setup
+    /// script's).
     fn pascal_scope_known(&mut self, file_path: &str) -> Res<bool> {
-        Ok(!re!(r"(?i)\.inc$").is_match(file_path) || self.pascal_unit_files_of(file_path)?.first().is_none_or(|root| root != file_path))
+        Ok(self.pascal_unit_files_of(file_path)?.first().is_none_or(|root| !re!(r"(?i)\.inc$").is_match(root)))
     }
 
     /// includerOf — the Pascal file that includes an include file: of the
