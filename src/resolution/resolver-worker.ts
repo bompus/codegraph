@@ -72,9 +72,13 @@ port.on('message', (msg: InMessage) => {
         db.pragma('busy_timeout = 5000');
         db.pragma('cache_size = -16000');
         const tDb = Date.now();
-        queries = new QueryBuilder(db);
-        resolver = new ReferenceResolver(msg.projectRoot, queries);
-        resolver.initialize(false, msg.frameworks);
+        const openedQueries = new QueryBuilder(db);
+        const opened = new ReferenceResolver(msg.projectRoot, openedQueries);
+        // First of all: passes may be queued behind this message already.
+        opened.withoutKernel = msg.kernelDbPath === null;
+        opened.initialize(false, msg.frameworks);
+        queries = openedQueries;
+        resolver = opened;
         // This worker's own KernelResolver over the pool's checkpointed
         // SNAPSHOT copy — never the live file. The kernel links a second
         // SQLite build whose intra-process wal-index locks can't see
@@ -85,7 +89,6 @@ port.on('message', (msg: InMessage) => {
         // The pool's generation makes every worker of this run share one
         // in-memory node table over the snapshot instead of filling six.
         if (msg.kernelDbPath === null) {
-          resolver.withoutKernel = true;
           port.postMessage({ type: 'ready' });
           break;
         }

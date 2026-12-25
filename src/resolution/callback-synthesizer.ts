@@ -7511,7 +7511,7 @@ export const SYNTH_PASSES: SynthPassDef[] = [
   { name: 'kotlinExpectActual', gate: (has) => has('kotlin'), run: (q, _c, y) => kotlinExpectActualEdges(q, y) },
   { name: 'goGrpcEdges', gate: (has) => has('go'), run: (q, _c, y) => goGrpcStubImplEdges(q, y) },
   {
-    name: 'goFuncFieldEdges', kernel: true, gate: (has) => has('go'),
+    name: 'goFuncFieldEdges', gate: (has) => has('go'),
     run: (q, c, y) => {
       if (!c.withGoLocalDeclarations) throw new Error('Go function-field synthesis requires native scope lookup.');
       return c.withGoLocalDeclarations((lookup) => goFuncFieldEdges(q, c, y, MAX_CALLBACKS_PER_CHANNEL, lookup));
@@ -7567,7 +7567,7 @@ export const SYNTH_PASSES: SynthPassDef[] = [
   },
   // `Txn::Put(…)` in `template <typename Txn> class Mixin` onto each class the project writes as `Txn`.
   // After the other C++ passes: a pair one of them bridges keeps its edge.
-  { name: 'cppTemplateEdges', gate: (has) => has('cpp'), run: (q, c, y, _sp, shard) => cppTemplateArgumentEdges(q, c, y, shard) },
+  { name: 'cppTemplateEdges', kernel: true, gate: (has) => has('cpp'), run: (q, c, y, _sp, shard) => cppTemplateArgumentEdges(q, c, y, shard) },
   { name: 'goframeEdges', gate: (has) => has('go'), run: (_q, c, y) => goframeRouteEdges(c, y) },
   // `router.push(await helper())` — the helper's return literals are the screens.
   { name: 'expoRouterReturnEdges', gate: (has) => has(...JS_FAMILY), run: (_q, c, y) => expoRouterReturnEdges(c, y) },
@@ -7575,7 +7575,7 @@ export const SYNTH_PASSES: SynthPassDef[] = [
   { name: 'nextLinkEdges', gate: (has) => has(...JS_FAMILY), run: (_q, c, y) => nextLinkEdges(c, y) },
   // `proxy.ts` / `middleware.ts` — every route its `config.matcher` accepts runs it first.
   { name: 'nextProxyEdges', gate: (has) => has(...JS_FAMILY), run: (_q, c, y) => nextProxyEdges(c, y) },
-  { name: 'reactRouterLinkEdges', gate: (has) => has(...JS_FAMILY), run: (_q, c, y) => reactRouterLinkEdges(c, y) },
+  { name: 'reactRouterLinkEdges', kernel: true, gate: (has) => has(...JS_FAMILY), run: (_q, c, y) => reactRouterLinkEdges(c, y) },
   { name: 'tanstackLinkEdges', gate: (has) => has(...JS_FAMILY), run: (_q, c, y) => tanstackLinkEdges(c, y) },
   { name: 'vueRouterLinkEdges', gate: (has) => has('vue', ...JS_FAMILY), run: (_q, c, y) => vueRouterLinkEdges(c, y) },
   // An Angular template: the child components it renders and its `routerLink`s.
@@ -7838,16 +7838,18 @@ async function synthesizeWith(
     synthPassCostHint(SYNTH_PASSES[b]!.name) - synthPassCostHint(SYNTH_PASSES[a]!.name) || a - b;
 
   if (pool && gatedIn.length > 1) {
+    const takePooled = (i: number, out: Awaited<ReturnType<typeof pool.runSynthPass>>): void => {
+      passEdges[i] = out.edges;
+      if (out.skips) workerSkips.push(...out.skips);
+      for (const file of out.tagReads ?? []) emitted?.tagReads?.add(file);
+      markPass(SYNTH_PASSES[i]!.name, out.ms);
+    };
     const runPooled = async (i: number): Promise<void> => {
       const pass = SYNTH_PASSES[i]!;
       try {
-        const out = await pool.runSynthPass(pass.name);
-        passEdges[i] = out.edges;
-        if (out.skips) workerSkips.push(...out.skips);
-        for (const file of out.tagReads ?? []) emitted?.tagReads?.add(file);
-        markPass(pass.name, out.ms);
+        takePooled(i, await pool.runSynthPass(pass.name));
       } catch (err) {
-        if (graphNodes > MAIN_RETRY_MAX_NODES && pool.hasKernel !== false) {
+        if (graphNodes > MAIN_RETRY_MAX_NODES) {
           // Worker died at a scale where the main-thread retry is a process
           // OOM risk: skip the pass, keep the index alive, and say so.
           console.error(
@@ -7857,9 +7859,7 @@ async function synthesizeWith(
           return;
         }
         // Worker-side failure (crash, OOM, unknown pass after a version
-        // mismatch, a pass that needs a kernel the workers have not): retry
-        // this one pass on the main thread, where a sync without workers runs
-        // them all.
+        // mismatch): retry this one pass on the main thread.
         await runPassOnMain(i);
       }
     };
@@ -7867,15 +7867,28 @@ async function synthesizeWith(
       // A sync's two workers. This thread runs the passes that ask the kernel,
       // then takes the lightest ones left. Each worker is sent two passes at a
       // time: it has the next one at hand while this thread is busy with its own.
-      const own = gatedIn.filter((i) => SYNTH_PASSES[i]!.kernel);
       const queue = gatedIn.filter((i) => !SYNTH_PASSES[i]!.kernel).sort(heaviestFirst);
+      const failed: number[] = [];
       const lane = async (): Promise<void> => {
-        for (let i = queue.shift(); i !== undefined; i = queue.shift()) await runPooled(i);
+        for (let i = queue.shift(); i !== undefined; i = queue.shift()) {
+          try {
+            takePooled(i, await pool.runSynthPass(SYNTH_PASSES[i]!.name));
+          } catch {
+            failed.push(i);
+          }
+        }
       };
-      const lanes = Array.from({ length: 2 * (pool.size ?? 1) }, lane);
-      for (const i of own) await runPassOnMain(i);
-      for (let i = queue.pop(); i !== undefined; i = queue.pop()) await runPassOnMain(i);
-      await Promise.all(lanes);
+      const lanes = Promise.all(Array.from({ length: 2 * (pool.size ?? 1) }, lane));
+      try {
+        for (const i of gatedIn) if (SYNTH_PASSES[i]!.kernel) await runPassOnMain(i);
+        for (let i = queue.pop(); i !== undefined; i = queue.pop()) await runPassOnMain(i);
+      } finally {
+        // Nothing of this run may go on after it, whichever way it ends.
+        queue.length = 0;
+        await lanes;
+      }
+      // One at a time, as a sync without workers runs them all.
+      for (const i of failed) await runPassOnMain(i);
     } else {
     // Per-file passes whose work is independently mergeable get split into
     // contiguous byte-balanced ranges across the pool; shard order preserves

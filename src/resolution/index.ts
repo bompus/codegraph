@@ -612,14 +612,16 @@ export class ReferenceResolver {
   private startSynthesisWorkers(): ResolverPool | null {
     if (this.context.getAllFiles().length < MIN_FILES_FOR_SYNTHESIS_WORKERS) return null;
     const dbPath = this.queries.getDatabasePath();
-    if (!dbPath || ResolverPool.preflight(dbPath) === null) return null;
-    const workers = ResolverPool.spawn(SYNTHESIS_WORKERS);
+    const room = dbPath ? ResolverPool.preflight(dbPath) : null;
+    if (!dbPath || room === null) return null;
+    const workers = ResolverPool.spawn(Math.min(SYNTHESIS_WORKERS, room));
     workers?.open(dbPath, this.projectRoot, null, false, this.getDetectedFrameworks());
     return workers;
   }
 
-  async resynthesize(onProgress?: (done: number, total: number) => void, backpressure?: () => void): Promise<number> {
-    backpressure?.();
+  async resynthesize(onProgress?: (done: number, total: number) => void, backpressure?: () => Promise<void> | null): Promise<number> {
+    // Before the workers start: their reads would keep a checkpoint from ending.
+    await backpressure?.();
     this.clearCaches();
     const tagReads = new Set<string>();
     const emitted: SynthesisOutput = { tagReads };
