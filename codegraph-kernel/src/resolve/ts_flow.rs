@@ -73,6 +73,8 @@ pub(super) struct FlowFile {
     given: HashMap<usize, Vec<(usize, Span)>>,
     guards: HashMap<String, Vec<Guard>>,
     functions: Vec<Span>,
+    /// An import is named `require`, so a call of it loads no module.
+    imports_require: bool,
     /// Where each line starts.
     lines: Vec<usize>,
 }
@@ -188,7 +190,7 @@ impl FlowFile {
         let mut file = FlowFile {
             lines,
             path, language, source, tree: tree.clone(),
-            binds: HashMap::new(), assigns: HashMap::new(), given: HashMap::new(), guards: HashMap::new(), functions: Vec::new(),
+            binds: HashMap::new(), assigns: HashMap::new(), given: HashMap::new(), guards: HashMap::new(), functions: Vec::new(), imports_require: false,
         };
         let root = tree.root_node();
         // (node, the innermost block around it, the innermost function's extent)
@@ -285,6 +287,8 @@ impl FlowFile {
                 if let Some(argument) = node.child_by_field_name("argument") { self.assign(argument, function); }
             }
             "if_statement" => self.guard(node),
+            // `import require = require('./x')`, which has no import row.
+            "import_require_clause" => self.imports_require |= children(node).first().is_some_and(|n| &text[n.byte_range()] == "require"),
             _ => {}
         }
         (block, function)
@@ -346,6 +350,19 @@ impl FlowFile {
         self.guards.entry(text[name.byte_range()].to_string()).or_default().push(guard);
     }
 
+    /// The class, interface or alias a graph node stands for.
+    fn type_declaration(&self, node: &KNode) -> Option<Node<'_>> {
+        let at = ((node.start_line - 1).max(0) as usize, node.start_column.max(0) as usize);
+        let mut found = super::iteration::descendant_for_position(self.tree.root_node(), self.source.text(), at);
+        loop {
+            match found.kind() {
+                "class_declaration" | "abstract_class_declaration" | "class" | "interface_declaration" | "type_alias_declaration" if found.is_named() => return Some(found),
+                "export_statement" => found = found.child_by_field_name("declaration")?,
+                _ => found = found.parent()?,
+            }
+        }
+    }
+
     fn node(&self, at: Span) -> Option<Node<'_>> {
         let mut node = self.tree.root_node().descendant_for_byte_range(at.0, at.1)?;
         // An only child covers the same bytes; the declaration is the outermost.
@@ -403,7 +420,7 @@ impl FlowFile {
             value = next.child_by_field_name("object").or_else(|| children(next).first().copied()).map(bare);
         }
         let callee = value.filter(|v| v.kind() == "call_expression").and_then(|v| v.child_by_field_name("function"));
-        callee.is_some_and(|f| f.kind() == "import" || &self.source.text()[f.byte_range()] == "require")
+        callee.is_some_and(|f| f.kind() == "import" || (!self.imports_require && &self.source.text()[f.byte_range()] == "require"))
     }
 
     /// `X` or `ns.X` after `new`, unless a parameter or local holds that name.
@@ -435,7 +452,9 @@ impl KernelResolver {
         }
         let at = ResolveRefIn { file_path: path.to_string(), language: language.to_string(), ..r.clone() };
         let tree = probe!(r, "ts_flow_parse", self.parsed_tree(&source, &at))?;
-        let file = probe!(r, "ts_flow_build", Rc::new(FlowFile::build(path.to_string(), language.to_string(), source.clone(), tree)));
+        let mut file = probe!(r, "ts_flow_build", FlowFile::build(path.to_string(), language.to_string(), source.clone(), tree));
+        file.imports_require |= self.import_mappings(path).is_ok_and(|m| m.iter().any(|i| i.local_name == "require"));
+        let file = Rc::new(file);
         self.ts_flow_files.put(path.to_string(), (source, Some(file.clone())));
         Some(file)
     }
@@ -454,15 +473,36 @@ impl KernelResolver {
         site.file_path = file.path.clone();
         site.language = file.language.clone();
         site.line = file.lines.partition_point(|start| *start <= at) as i64;
-        let Some(hit) = self.resolve_via_import(&site)? else { return Ok(None) };
-        if hit.node.kind != "function" || !is_ts_flow_language(&hit.node.language) {
+        Ok(match self.resolve_via_import(&site)? {
+            Some(hit) => self.declared_function(&hit.node, r),
+            None => None,
+        })
+    }
+
+    /// Where the function an import names is written, unless a call of it can't be told to run it.
+    fn declared_function(&mut self, function: &KNode, r: &ResolveRefIn) -> Option<(Rc<FlowFile>, Span)> {
+        if function.kind != "function" || !is_ts_flow_language(&function.language) {
+            return None;
+        }
+        let target = self.flow_file(&function.file_path, &function.language, r)?;
+        let line = |b: &Bind| target.node(b.node).map(|n| n.start_position().row as i64 + 1);
+        let bind = target.binds.get(&function.name)?.iter().find(|b| b.kind == BindKind::Function && line(b) == Some(function.start_line)).copied()?;
+        target.is_one_function(&function.name, bind).then(|| (target.clone(), bind.node))
+    }
+
+    /// The file `require('./x')` loads and the function it hands out, in `require('./x')()`.
+    fn required_function(&mut self, file: &Rc<FlowFile>, required: Node, r: &ResolveRefIn) -> Res<Option<(String, Rc<FlowFile>, Span)>> {
+        let text = file.source.text();
+        let (Some(callee), Some(arguments)) = (required.child_by_field_name("function"), required.child_by_field_name("arguments")) else { return Ok(None) };
+        let [module] = children(arguments)[..] else { return Ok(None) };
+        if &text[callee.byte_range()] != "require" || module.kind() != "string" || file.imports_require || file.bind_at("require", required.start_byte()).is_some() {
             return Ok(None);
         }
-        let Some(target) = self.flow_file(&hit.node.file_path, &hit.node.language, r) else { return Ok(None) };
-        let Some(named) = target.binds.get(&hit.node.name) else { return Ok(None) };
-        let line = |b: &Bind| target.node(b.node).map(|n| n.start_position().row as i64 + 1);
-        let Some(bind) = named.iter().find(|b| b.kind == BindKind::Function && line(b) == Some(hit.node.start_line)).copied() else { return Ok(None) };
-        Ok(target.is_one_function(&hit.node.name, bind).then(|| (target.clone(), bind.node)))
+        let module = text[module.byte_range()].trim_matches(['\'', '"']);
+        let Some(path) = self.resolve_import_path(module, &file.path, &file.language)?.filter(|p| self.known_file(p)) else { return Ok(None) };
+        let want = ExportWant { is_default: true, is_namespace: false, exported_name: "default".to_string(), member_name: None };
+        let found = self.find_exported_symbol(&path, &want, &file.language, &mut HashSet::new(), 0)?;
+        Ok(found.and_then(|function| self.declared_function(&function, r)).map(|(target, function)| (path, target, function)))
     }
 
     /// What a project function returns: the type it writes, or, with none
@@ -491,11 +531,11 @@ impl KernelResolver {
         let [only] = returns.as_slice() else { return Ok(None) };
         let Some(value) = children(*only).first().copied().filter(|_| only.parent() == Some(body)) else { return Ok(None) };
         let read = self.value_type(file, value, r, depth, false)?;
-        Ok(read.map(|mut read| { read.from.extend(from); read }))
+        Ok(read.map(|mut read| { read.from.splice(0..0, from); read }))
     }
 
     /// The type of the value `value` is: a call of one project function, a
-    /// call of a method that returns its one argument, or, below the top,
+    /// call of a member that says what it returns, or its argument, or, below the top,
     /// `new X()`, which a declaration's own reader has there.
     fn value_type(&mut self, file: &Rc<FlowFile>, value: Node, r: &ResolveRefIn, depth: usize, top: bool) -> Res<Option<TsRead>> {
         let value = bare(value);
@@ -513,16 +553,97 @@ impl KernelResolver {
             let Some((target, function)) = self.called_function(file, &text[callee.byte_range()], value.start_byte(), r)? else { return Ok(None) };
             return self.returned_type(&target, function, r, depth + 1);
         }
+        if callee.kind() == "call_expression" {
+            let Some((path, target, function)) = self.required_function(file, callee, r)? else { return Ok(None) };
+            // The module's own file too: it may hand on another's function.
+            let read = self.returned_type(&target, function, r, depth + 1)?;
+            return Ok(read.map(|mut read| { read.from.push(path); read }));
+        }
         let (Some(object), Some(member)) = (callee.child_by_field_name("object"), callee.child_by_field_name("property")) else { return Ok(None) };
-        let [argument] = children(arguments)[..] else { return Ok(None) };
         if object.kind() != "identifier" { return Ok(None); }
-        let holder = file.bind_at(&text[object.byte_range()], value.start_byte()).and_then(|b| file.own_type(b));
-        let Some(owner) = holder else { return Ok(None) };
-        let Some(owner) = self.read_type_node(&owner, r)?.filter(|n| n.kind == "class") else { return Ok(None) };
-        let Some(method) = self.ts_method_up_chain(&owner, &text[member.byte_range()], &r.clone().at(&owner), 0)?.0 else { return Ok(None) };
-        if !self.returns_its_argument(&method, r) { return Ok(None); }
-        let read = self.value_type(file, argument, r, depth + 1, false)?;
-        Ok(read.map(|mut read| { read.from.extend([owner.file_path.clone(), method.file_path.clone()]); read }))
+        let (holder, member) = (&text[object.byte_range()], &text[member.byte_range()]);
+        let Some(bind) = file.bind_at(holder, value.start_byte()) else { return Ok(None) };
+        let Some(held) = file.own_type(bind).filter(|_| !file.given_between(holder, bind, bind.node.1, value.start_byte())) else { return Ok(None) };
+        if let (Some(owner), [argument]) = (self.read_type_node(&held, r)?.filter(|n| n.kind == "class"), &children(arguments)[..]) {
+            if let Some(method) = self.ts_method_up_chain(&owner, member, &r.clone().at(&owner), 0)?.0 {
+                if self.returns_its_argument(&method, r) {
+                    let read = self.value_type(file, *argument, r, depth + 1, false)?;
+                    return Ok(read.map(|mut read| { read.from.extend([owner.file_path.clone(), method.file_path.clone()]); read }));
+                }
+            }
+        }
+        let Some((owner, alias)) = self.read_member_owner(&held, r)? else { return Ok(None) };
+        let read = self.member_returns(&owner, member, r, &mut HashSet::new())?.flatten();
+        Ok(read.map(|mut read| { read.from.extend(alias); read }))
+    }
+
+    /// The class or interface a read type names, itself or through an alias,
+    /// or the alias of an object type, whose members are its own.
+    fn read_member_owner(&mut self, read: &TsRead, r: &ResolveRefIn) -> Res<Option<(Arc<KNode>, Option<String>)>> {
+        if let Some(node) = self.read_type_node(read, r)? { return Ok(Some((node, None))); }
+        let at = read.site(r);
+        let Some(alias) = self.named_alias(&read.raw, &at)? else { return Ok(None) };
+        let file = Some(alias.file_path.clone());
+        Ok(Some((self.ts_aliased_type(&alias.name, &alias.file_path, &at)?.unwrap_or(alias), file)))
+    }
+
+    /// The type alias `written` names where `at` is: the one its import leads
+    /// to, whatever that file calls it, or one the file itself declares.
+    fn named_alias(&mut self, written: &str, at: &ResolveRefIn) -> Res<Option<Arc<KNode>>> {
+        let head = written.split('.').next().unwrap_or(written);
+        let (file, name) = if self.import_mappings(&at.file_path)?.iter().any(|i| i.local_name == head) {
+            let Some(hit) = self.resolve_via_import(&at.clone().naming(written, "references"))? else { return Ok(None) };
+            (hit.node.file_path.clone(), hit.node.name.clone())
+        } else {
+            (at.file_path.clone(), written.to_string())
+        };
+        Ok(self.nodes_in_file(&file)?.iter().find(|n| n.name == name && n.kind == "type_alias").cloned())
+    }
+
+    /// What the member `name` of a type says it returns, its own or else the
+    /// one its supertypes agree on: a method's return type, or that of a
+    /// property's function type. `None` where no project type declares it,
+    /// `Some(None)` unless it is one declaration, not generic, of one type.
+    fn member_returns(&mut self, owner: &Arc<KNode>, name: &str, r: &ResolveRefIn, seen: &mut HashSet<String>) -> Res<Option<Option<TsRead>>> {
+        if seen.len() >= 64 { return Ok(Some(None)); }
+        if !seen.insert(owner.id.clone()) { return Ok(None); }
+        let Some(file) = self.flow_file(&owner.file_path, &owner.language, r) else { return Ok(None) };
+        let text = file.source.text();
+        let Some(declaration) = file.type_declaration(owner) else { return Ok(None) };
+        let body = declaration.child_by_field_name("body").or_else(|| declaration.child_by_field_name("value").and_then(one_type).filter(|v| v.kind() == "object_type"));
+        let Some(body) = body else { return Ok(None) };
+        let named = |n: &Node| n.child_by_field_name("name").is_some_and(|m| &text[m.byte_range()] == name);
+        let marked = |n: &Node, word: &str| (0..n.child_count()).filter_map(|i| n.child(i as _)).any(|c| c.kind() == word);
+        let members: Vec<Node> = children(body).into_iter().filter(|n| named(n) && !marked(n, "static")).collect();
+        if let [member] = members[..] {
+            let returned = match member.kind() {
+                "method_definition" | "method_signature" | "abstract_method_signature" if !marked(&member, "get") && !marked(&member, "set") => Some(member),
+                "property_signature" | "public_field_definition" => member.child_by_field_name("type").and_then(one_type).filter(|t| t.kind() == "function_type"),
+                _ => None,
+            };
+            let returned = returned.filter(|f| type_parameters(*f, text).is_empty()).and_then(|f| f.child_by_field_name("return_type"));
+            let generic = type_parameters(declaration, text);
+            let name = returned.and_then(|t| type_name(t, text)).filter(|n| !generic.contains(n));
+            return Ok(Some(name.map(|n| file.read(n, member, vec![owner.file_path.clone()]))));
+        }
+        if !members.is_empty() { return Ok(Some(None)); }
+        if !matches!(owner.kind.as_str(), "class" | "interface") { return Ok(None); }
+        let mut agreed: Option<TsRead> = None;
+        for written in self.ts_head_supertypes(owner).unwrap_or_default() {
+            // A package's or the platform's type leaves the member to the others.
+            let TsNamedType::Node(base) = self.ts_named_type(&written, owner, r)? else { continue };
+            let Some(given) = self.member_returns(&base, name, r, seen)? else { continue };
+            let Some(mut read) = given else { return Ok(Some(None)) };
+            if let Some(first) = agreed.take() {
+                let same = (&first.file, &first.raw) == (&read.file, &read.raw)
+                    || self.read_type_node(&first, r)?.is_some_and(|a| matches!(self.read_type_node(&read, r), Ok(Some(b)) if a.id == b.id));
+                if !same { return Ok(Some(None)); }
+                let more = std::mem::replace(&mut read, first).from;
+                read.from.extend(more);
+            }
+            agreed = Some(read);
+        }
+        Ok(agreed.map(|mut read| { read.from.push(owner.file_path.clone()); Some(read) }))
     }
 
     /// `add<T extends IDisposable>(o: T): T`.
@@ -613,10 +734,11 @@ impl KernelResolver {
             if let Some(held_node) = &held_node {
                 if held_node.id == node.id { continue; }
                 let Some(files) = self.subtype_files(&node, held_node, r)? else { continue };
-                from.extend(files);
+                from.extend(read.from.iter().cloned().chain(files));
+            } else {
+                // The type's own file too: an edit there can change what it extends.
+                from.extend(read.from.iter().cloned().chain([node.file_path.clone()]));
             }
-            // The type's own file too: an edit there can change what it extends.
-            from.extend(read.from.iter().cloned().chain([node.file_path.clone()]));
             held_node = Some(node);
             narrowed = Some(read);
             asked.clear();
@@ -689,7 +811,9 @@ impl KernelResolver {
         // A type written but not read as one name says nothing a guard can narrow.
         let narrowed = if held.is_none() && typed { None } else { self.narrowed_type(&file, receiver, bind, at, held, r)? };
         let Some(read) = narrowed.or(elsewhere) else { return Ok(None) };
-        self.ts_type_from = read.from.iter().filter(|f| **f != r.file_path).cloned().collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+        // In the order read: a call that links nothing waits for the first, the callee's file.
+        let mut seen = HashSet::new();
+        self.ts_type_from = read.from.iter().filter(|f| **f != r.file_path && seen.insert(f.as_str())).cloned().collect();
         self.member_of_read(&read, method, r)
     }
 
