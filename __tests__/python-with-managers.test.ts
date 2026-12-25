@@ -77,6 +77,30 @@ def paired():
     yield Capture(), 1
 
 
+@contextmanager
+def bare_return() -> Capture:
+    yield Capture()
+
+
+@contextmanager
+def manager_return() -> AbstractContextManager[Capture]:
+    yield Capture()
+
+
+@contextmanager
+def any_return() -> Iterator[Any]:
+    yield Capture()
+
+
+def said_wrong():
+    with bare_return() as a:
+        a.start()
+    with manager_return() as b:
+        b.start()
+    with any_return() as c:
+        c.start()
+
+
 def factory():
     with make_pool() as conn:
         conn.fetch()
@@ -134,6 +158,8 @@ describe('what a with statement hands to its target', () => {
 
   it.each([
     ['factory', ['Pool::fetch']],
+    // (An annotation that doesn't say what is yielded leaves it to the yield.)
+    ['said_wrong', ['Capture::start', 'Capture::start', 'Capture::start']],
     ['class_method', ['Capture::start']],
     ['static_method', ['Capture::start']],
     ['other_name', ['Capture::start']],

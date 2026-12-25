@@ -444,8 +444,8 @@ impl KernelResolver {
     }
 
     /// What a `contextmanager` generator hands to `as`, or the `place`th of the
-    /// tuple it hands over: by its `-> Iterator[…]`, else by its `yield`
-    /// statements. None for a def that is no `contextmanager`.
+    /// tuple it hands over: by its `-> Iterator[…]` where that says it, else by
+    /// its `yield` statements. None for a def that is no `contextmanager`.
     fn python_yielded_answer(&mut self, generator: &KNode, place: Option<usize>, r: &ResolveRefIn, read: &mut HashSet<String>) -> Res<Option<Answer>> {
         let at = r.clone().at(generator);
         let Some(file) = self.read_file(&generator.file_path) else { return Ok(Some(Answer::Unknown)) };
@@ -458,17 +458,20 @@ impl KernelResolver {
             return Ok(None);
         }
         if let Some(returns) = def.child_by_field_name("return_type") {
-            let Some(mut yielded) = self.python_element_annotation(text(returns, source), &at)? else { return Ok(Some(Answer::Unknown)) };
+            let mut yielded = self.python_element_annotation(text(returns, source), &at)?;
             if let Some(place) = place {
-                let whole = yielded.trim_matches(['\'', '"']).trim().to_string();
-                let Some(parts) = re!(r"(?s)^(?:[A-Za-z_]\w*\.)*[Tt]uple\s*\[(.*)\]$").captures(&whole) else { return Ok(Some(Answer::Unknown)) };
-                let parts = super::super::super::overloads_upstream::split_top_level(&parts[1]);
-                if parts.iter().any(|p| p.trim() == "...") || place >= parts.len() {
-                    return Ok(Some(Answer::Unknown));
-                }
-                yielded = parts[place].trim().to_string();
+                yielded = yielded.and_then(|whole| {
+                    let parts = re!(r"(?s)^(?:[A-Za-z_]\w*\.)*[Tt]uple\s*\[(.*)\]$").captures(whole.trim_matches(['\'', '"']).trim())?;
+                    let parts = super::super::super::overloads_upstream::split_top_level(&parts[1]);
+                    if parts.iter().any(|p| p.trim() == "...") { None } else { parts.get(place).map(|p| p.trim().to_string()) }
+                });
             }
-            return self.python_ann_answer(&yielded, &at, read).map(Some);
+            if let Some(yielded) = yielded {
+                let answer = self.python_ann_answer(&yielded, &at, read)?;
+                if !matches!(answer, Answer::Unknown | Answer::Absent) {
+                    return Ok(Some(answer));
+                }
+            }
         }
         let mut answers = Vec::new();
         let mut pending: Vec<_> = def.child_by_field_name("body").into_iter().collect();
