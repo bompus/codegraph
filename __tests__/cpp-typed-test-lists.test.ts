@@ -39,7 +39,8 @@ const reached = (cg: CodeGraph): string[] =>
     cg.getOutgoingEdges(n.id).filter((e) => e.metadata?.synthesizedBy === 'cpp-template-argument').map((e) => `${n.name}: ${cg.getNode(e.target)!.qualifiedName}`)).sort();
 
 const lines = (...l: string[]): string => [...l, ''].join('\n');
-const A = 'struct A { static void Go() {} };';
+// (A second class with the member, so that no guess by its name alone finds it.)
+const A = 'class A { public: static void Go() {} }; class Spare { public: static void Go() {} };';
 const FIXTURE = 'template <typename T> class Suite : public ::testing::Test {};';
 const TEST = 'TYPED_TEST(Suite, Works) { TypeParam::Go(); }';
 
