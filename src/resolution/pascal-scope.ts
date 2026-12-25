@@ -1,50 +1,13 @@
 /**
- * Pascal names written without parentheses (#2514): a parameterless routine
- * is called that way in Delphi — `Before;`, `Result := FProvider.Value + 1`,
- * `if Ready then` — and the same spelling reads a field, a property, a
- * variable or a constant. The extractor records such a name as a
- * `references` ref named `{mode}.Name` or `{mode}.Receiver.Name`:
- *
- * - `{call}` — a statement on its own, which only a routine can be;
- * - `{read}` — a name in an expression or an argument, where a function
- *   (or a constructor) is called for its value and a procedure, which has
- *   none, can only be a method pointer;
- * - `{ref}` — the value given to an event (`OnClick := Handler`), a method
- *   pointer;
- * - `{recv}` — a receiver (`GetList` in `GetList.Count`, `B` in `A.B.C`) or
- *   an indexed value, which only a function can be;
- * - `{args}` — the last link of a chain called with its arguments written
- *   (`FPanel.Series().Clear(1)`, `TLog.Create.Write('x')`), which runs it (#2550).
- *
- * Written without its arguments, a routine that needs some is a method
- * pointer too, in any of them. A chain of more than one link (`{call}.A.B.C`)
- * is the outer method of a call through members and functions, typed by what
- * each link is declared to be, never a namesake by its name alone (#2550).
- *
- * A value assigned to a target carries the target after an `=`
- * (`{read=Callback}.FProvider.Value`, `{ref=FOnGet}`, a local's declared type
- * as `{read=:TGet}`): a target whose declared type is a routine type is given
- * a method pointer, whatever it is called, and one of any other type a value;
- * the mode, from the target's name (`OnClick`, `FOnGet`), decides only where
- * its declaration doesn't say (#2550).
- *
- * The routine's class follows an `@` (`{call@TConsumer}.Before`), because the
- * reference's own node is the file when an implementation matched no
- * declaration. A receiver the routine declares itself is written as its
- * declared type after a `:` (`{read}.:TProvider.Value`).
- *
- * This module links such a ref only to a method or function the name reaches
- * by Delphi's scope rules — the routine's class and its ancestors, then the
- * unit, then the units it uses, last first — or, through a receiver, a method
- * of the receiver's declared type. The first declaration of the name in that
- * order decides: when it is data (a field, property, variable, constant, enum
- * value or type), nothing is linked. A bare name the routine declares itself
- * never reaches here (the extractor skips it).
+ * Which routine a Pascal call that resolution linked by name can really mean:
+ * a routine nested in another is callable only from inside it, and a name
+ * that is data where the call is written calls nothing. Links the call to the
+ * routine Delphi's scope rules reach instead, or to nothing. The kernel links
+ * the names themselves (codegraph-kernel/src/resolve/pascal_scope.rs).
  */
 
 import type { Node } from '../types';
 import type { ResolutionContext, ResolvedRef, UnresolvedRef } from './types';
-import { PASCAL_SYSTEM_NAMES } from '../extraction/languages/pascal-system';
 
 /**
  * The supertypes a Pascal class's own declaration names (`TFoo = class(TBar)`),
@@ -65,14 +28,12 @@ function declaredSupertypes(cls: Node, context: ResolutionContext): string[] {
   return supers;
 }
 
-type Mode = 'call' | 'read' | 'ref' | 'recv' | 'args';
 interface Found {
   node: Node;
   resolvedBy: ResolvedRef['resolvedBy'];
   confidence: number;
 }
 
-const PARENLESS = /^\{(call|read|ref|recv|args)(?:=([^@}]+))?(?:@([^}]+))?\}\.(.+)$/;
 const CLASS_KINDS: ReadonlySet<string> = new Set(['class', 'struct', 'interface']);
 /** What a unit declares by name at its top level. */
 const UNIT_KINDS: ReadonlySet<string> = new Set([
@@ -91,73 +52,6 @@ const RTL_PROCEDURAL_TYPES: ReadonlySet<string> = new Set([
 ]);
 const MAX_HIERARCHY_DEPTH = 8;
 
-/** Whether `ref` is a paren-less Pascal name (see the file comment), which only this module resolves. */
-export function isPascalParenlessRef(ref: UnresolvedRef): boolean {
-  return ref.language === 'pascal' && ref.referenceKind === 'references' && PARENLESS.test(ref.referenceName);
-}
-
-/** The routine a paren-less Pascal name reaches in its scope, or null (see the file comment). */
-export function matchPascalParenlessRef(ref: UnresolvedRef, context: ResolutionContext): ResolvedRef | null {
-  const m = PARENLESS.exec(ref.referenceName);
-  if (!m) return null;
-  let mode = m[1] as Mode;
-  const target = m[2];
-  const path = m[4]!.split('.');
-  // Most such names read data, often the framework's: a name no Pascal
-  // routine has is settled here, before any lookup in scope. Called with its
-  // arguments, a chain may end at data that holds a routine.
-  if (mode !== 'args' && routineNames(context)?.has(path[path.length - 1]!.toLowerCase()) === false) return null;
-  let cls: Node | null = null;
-  if (m[3]) {
-    cls = classByQualifiedName(m[3], ref.filePath!, context);
-  } else {
-    const routine = context.getNodeById?.(ref.fromNodeId);
-    if (routine) cls = classOfRoutine(routine, context);
-  }
-  const found = path.length === 1
-    ? nameInScope(path[0]!, cls, ref, context)
-    : memberThroughPath(path, cls, ref, context, mode === 'args');
-  if (!found) return null;
-  let edgeKind: 'calls' | 'references' = 'calls';
-  // Written with its arguments, the routine runs, or the routine the data holds.
-  if (mode !== 'args') {
-    if (target !== undefined) {
-      // Given to a target, a method is a method pointer when the target's
-      // declared type is a routine type, and a value otherwise. A function
-      // whose result is a routine type is called for it.
-      const routineTyped = assignedRoutineType(target, cls, ref, context);
-      if (routineTyped !== undefined) mode = routineTyped ? 'ref' : 'read';
-      if (mode === 'ref' && returnsRoutineType(found.node, context)) mode = 'read';
-    }
-    // Written without arguments, a routine that needs some can only be a
-    // method pointer — save a constructor, whose name then means an inherited
-    // one outside the project (`TObject.Create`) — and so is a procedure read
-    // for a value, and an event's method; any other runs.
-    const needsArgs = needsArguments(found.node);
-    if (needsArgs && routineKeyword(found.node, context) === 'constructor') return null;
-    const pointer = mode === 'ref' || needsArgs || (mode !== 'call' && !yieldsValue(found.node, context));
-    // A statement runs its routine, and a receiver is a routine's value.
-    if (pointer && (mode === 'call' || mode === 'recv')) return null;
-    edgeKind = pointer ? 'references' : 'calls';
-  }
-  context.rememberNode?.(found.node);
-  return {
-    original: ref,
-    targetNodeId: found.node.id,
-    confidence: found.confidence,
-    resolvedBy: found.resolvedBy,
-    edgeKind,
-    // A method pointer is a function used as a value, as `@Handler` is (#756).
-    ...(edgeKind === 'references' ? { metadata: { fnRef: true } } : {}),
-  };
-}
-
-/** Whether `ref` is a bare Pascal call to one of the System unit's names (see PASCAL_SYSTEM_NAMES). */
-export function isPascalSystemCall(ref: UnresolvedRef, context: ResolutionContext): boolean {
-  return ref.language === 'pascal' && ref.referenceKind === 'calls' && PASCAL_SYSTEM_NAMES.has(ref.referenceName.toLowerCase()) &&
-    isBareCall(ref, context);
-}
-
 /**
  * Whether a Pascal call named by a bare name is written bare: its expression
  * starts with the name (`Reset(F)`). The last call of a chain is named bare
@@ -167,25 +61,6 @@ function isBareCall(ref: UnresolvedRef, context: ResolutionContext): boolean {
   if (!/^[A-Za-z_]\w*$/.test(ref.referenceName)) return false;
   const line = fileLines(ref.filePath!, context)[ref.line - 1] ?? '';
   return /^[A-Za-z_]\w*/.exec(line.slice(ref.column ?? 0))?.[0].toLowerCase() === ref.referenceName.toLowerCase();
-}
-
-/**
- * A call to one of the System unit's names is the System unit's, which the
- * project doesn't hold, unless a declaration in the call's scope shadows it:
- * a member of the class (`Delete(I)` in a list class), a routine of the unit
- * or the units it uses. A project type of that name is a typecast. Data of
- * that name runs only when it holds a routine (see isProceduralData). A unit
- * that declares one under a condition stands in for compilers without it
- * (`{$IFNDEF UNICODE} UnicodeString = WideString; {$ENDIF}`): the code is
- * most likely built with one that has it.
- */
-export function matchPascalSystemCall(ref: UnresolvedRef, context: ResolutionContext): ResolvedRef | null {
-  const decl = declarationInScope(ref.referenceName.toLowerCase(), classOfCall(ref, context), ref, context);
-  if (!decl) return null;
-  if (DATA_KINDS.has(decl.node.kind) && !isProceduralData(decl.node, context)) return null;
-  if (!decl.node.qualifiedName.includes('::') && declaredUnderCondition(decl.node, context)) return null;
-  context.rememberNode?.(decl.node);
-  return { original: ref, targetNodeId: decl.node.id, confidence: decl.confidence, resolvedBy: decl.resolvedBy };
 }
 
 /**
@@ -263,36 +138,6 @@ function routineHeaderAt(filePath: string, line: number, context: ResolutionCont
 }
 
 /**
- * Whether a declaration is inside an `{$IFDEF}`, `{$IFNDEF}`, `{$IF}` or
- * `{$IFOPT}` block, or its `{$ELSE}`.
- */
-function declaredUnderCondition(node: Node, context: ResolutionContext): boolean {
-  const memo = memos(context).conditionDepths;
-  let depths = memo.get(node.filePath);
-  const lines = fileLines(node.filePath, context);
-  if (!depths) {
-    depths = [];
-    let depth = 0;
-    for (const text of lines) {
-      depths.push(depth);
-      if (text.includes('{$')) depth = conditionDepthAfter(text, depth);
-    }
-    memo.set(node.filePath, depths);
-  }
-  const line = lines[node.startLine - 1] ?? '';
-  return conditionDepthAfter(line.slice(0, node.startColumn), depths[node.startLine - 1] ?? 0) > 0;
-}
-
-/** The depth of conditional blocks after a line's directives (`{$IFDEF X}` opens one, `{$ENDIF}` closes it). */
-function conditionDepthAfter(text: string, depth: number): number {
-  for (const m of text.matchAll(/\{\$(ifdef|ifndef|ifopt|ifend|endif|if)\b/gi)) {
-    const directive = m[1]!.toLowerCase();
-    depth = directive === 'endif' || directive === 'ifend' ? Math.max(0, depth - 1) : depth + 1;
-  }
-  return depth;
-}
-
-/**
  * The class whose method makes a call: the one the nearest method header
  * above the call names in the source text (`procedure TFoo.Bar;`), which holds
  * where the tree had errors and gave the code to the file, or to a routine
@@ -356,12 +201,6 @@ function headerClassAt(filePath: string, line: number, context: ResolutionContex
 
 function isRoutine(node: Node): boolean {
   return node.kind === 'method' || node.kind === 'function';
-}
-
-/** A bare name, looked up the way Delphi looks it up from a routine of class `cls` (null: a free routine): a routine, or null. */
-function nameInScope(name: string, cls: Node | null, ref: UnresolvedRef, context: ResolutionContext): Found | null {
-  const decl = declarationInScope(name.toLowerCase(), cls, ref, context);
-  return decl && isRoutine(decl.node) ? decl : null;
 }
 
 /**
@@ -457,29 +296,6 @@ function routineNode(id: string, context: ResolutionContext): Node | null {
 }
 
 /**
- * A bare Pascal call (`Inner(1)`) to a routine nested where the call is (see
- * nestedRoutineInScope). Made inside a nested routine, it reaches the rest of
- * that routine's scope the same way: the class of the method it is nested in
- * (`GetNext(Run)` in a tree method's nested routine is the tree's), its unit,
- * the units it uses. Undefined when that scope holds no routine of the name,
- * for the other strategies to resolve.
- */
-export function matchPascalNestedCall(ref: UnresolvedRef, context: ResolutionContext): ResolvedRef | undefined {
-  if (ref.language !== 'pascal' || ref.referenceKind !== 'calls' || !isBareCall(ref, context)) return undefined;
-  const lower = ref.referenceName.toLowerCase();
-  let found = nestedRoutineInScope(lower, ref, context);
-  if (!found) {
-    const caller = routineNode(ref.fromNodeId, context);
-    if (!caller || !isNestedRoutine(caller, context)) return undefined;
-    const decl = declarationInScope(lower, classOfCall(ref, context), ref, context);
-    if (!decl || !(isRoutine(decl.node) || (DATA_KINDS.has(decl.node.kind) && isProceduralData(decl.node, context)))) return undefined;
-    found = decl;
-  }
-  context.rememberNode?.(found.node);
-  return { original: ref, targetNodeId: found.node.id, confidence: found.confidence, resolvedBy: found.resolvedBy };
-}
-
-/**
  * A Pascal call another strategy resolved to a routine nested in some other
  * routine, which nothing outside that routine can call: a bare name is then
  * what the call's scope declares, a routine or data holding one (mORMot's
@@ -529,116 +345,11 @@ function declarationInScope(lower: string, cls: Node | null, ref: UnresolvedRef,
   return found;
 }
 
-/**
- * A dotted name: the method its receiver's declared type has; with
- * `holdsRoutine`, data that holds a routine too (a chain called with its
- * arguments, `Owner.Events.FOnChange(Self)`, see isProceduralData).
- */
-function memberThroughPath(path: string[], cls: Node | null, ref: UnresolvedRef, context: ResolutionContext, holdsRoutine = false): Found | null {
-  const last = memberAtPath(path, cls, ref, context);
-  if (!last) return null;
-  if (!isRoutine(last.node) && !(holdsRoutine && DATA_KINDS.has(last.node.kind) && isProceduralData(last.node, context))) return null;
-  return { node: last.node, resolvedBy: last.unit ? 'import' : 'instance-method', confidence: 0.9 };
-}
-
-/**
- * What a dotted name's last link is declared as: a member of what the links
- * before it are declared to be — a field's or a property's type, a
- * function's result — from its head (see headOf), or, with `unit`, the
- * routine or variable a unit's name qualifies (`Utils.Helper`). A constructor
- * called on a class gives an instance of it: one the class declares, or
- * `Create`, which the project's classes inherit from outside it
- * (`TLog.Create.Write('x')`, `Logs.TLog.Create().Write('x')`).
- */
-function memberAtPath(path: string[], cls: Node | null, ref: UnresolvedRef, context: ResolutionContext): { node: Node; unit: boolean } | null {
-  let head = headOf(path[0]!, cls, ref, context);
-  let rest = path.slice(1);
-  // A dotted unit name, the longest the links make (`mormot.core.os.GetTickCount64`).
-  for (let k = path.length - 1; !head && k >= 2; k--) {
-    const unitFile = unitFileNamed(path.slice(0, k).join('.').toLowerCase(), ref.filePath!, context);
-    if (unitFile) {
-      head = { type: null, unitFile };
-      rest = path.slice(k);
-    }
-  }
-  if (!head) return null;
-  let type = head.type;
-  let classRef = head.classRef === true;
-  if (head.unitFile) {
-    // `UnitName.Routine`, `UnitName.GlobalVar.Method`, `UnitName.TFoo.Create.Method`.
-    const decl = unitDeclaration(head.unitFile, rest[0]!.toLowerCase(), context, ref.filePath!);
-    if (!decl) return null;
-    if (rest.length === 1) return { node: decl, unit: true };
-    classRef = CLASS_KINDS.has(decl.kind);
-    type = classRef ? decl : typeOfMember(decl, context);
-    rest = rest.slice(1);
-  }
-  for (let i = 0; i < rest.length && type; i++) {
-    const lower = rest[i]!.toLowerCase();
-    const member = memberInHierarchy(type, lower, context);
-    if (i === rest.length - 1) return member ? { node: member, unit: false } : null;
-    if (classRef && (member ? routineKeyword(member, context) === 'constructor' : lower === 'create')) {
-      classRef = false;
-      continue;
-    }
-    if (!member) return null;
-    type = typeOfMember(member, context);
-    classRef = false;
-  }
-  return null;
-}
-
-/**
- * What a dotted name's first link is: a value of a known class (a local's
- * declared type, written `:TFoo`), a class itself (`classRef`), or a unit.
- */
-function headOf(name: string, cls: Node | null, ref: UnresolvedRef, context: ResolutionContext): { type: Node | null; classRef?: boolean; unitFile?: string } | null {
-  if (name.startsWith(':')) return { type: classNamed(name.slice(1), ref.filePath!, context) };
-  const lower = name.toLowerCase();
-  if (lower === 'self') return cls ? { type: cls } : null;
-  if (cls) {
-    const member = memberInHierarchy(cls, lower, context);
-    if (member) return { type: typeOfMember(member, context) };
-  }
-  const decl = ownUnitDeclaration(ref.filePath!, lower, context) ??
-    usedUnitFiles(ref.filePath!, context).reduceRight<Node | undefined>(
-      (hit, file) => hit ?? unitDeclaration(file, lower, context, ref.filePath!), undefined);
-  if (decl) return CLASS_KINDS.has(decl.kind) ? { type: decl, classRef: true } : { type: typeOfMember(decl, context) };
-  const unitFile = unitFileNamed(lower, ref.filePath!, context);
-  return unitFile ? { type: null, unitFile } : null;
-}
-
-/**
- * Whether the target a value is assigned to is declared with a routine type
- * (see the file comment): the field, property or variable a name reaches in
- * scope, or through a receiver (`FEvents.OnGet`, `Self.Callback`), or the
- * declared type of a local (`:TGet`, `:procedure` for one written out).
- * Undefined when the declaration, or what its type is, can't be read.
- */
-function assignedRoutineType(target: string, cls: Node | null, ref: UnresolvedRef, context: ResolutionContext): boolean | undefined {
-  const links = target.split('.');
-  if (links.length === 1 && links[0]!.startsWith(':')) return routineTypeVerdict(links[0]!.slice(1), context, 0);
-  const node = links.length === 1
-    ? declarationInScope(links[0]!.toLowerCase(), cls, ref, context)?.node
-    : memberAtPath(links, cls, ref, context)?.node;
-  if (!node || !DATA_KINDS.has(node.kind) || node.kind === 'enum_member') return undefined;
-  const text = declaredTypeText(node, context);
-  return text ? routineTypeVerdict(text, context, 0) : undefined;
-}
-
-/** Whether a function's result is of a routine type (`function MakeHandler: TNotifyEvent`). */
-function returnsRoutineType(routine: Node, context: ResolutionContext): boolean {
-  if (!isRoutine(routine)) return false;
-  const typeName = routine.returnType ?? /:\s*([A-Za-z_][\w.]*)\s*;?\s*$/.exec(routine.signature ?? '')?.[1];
-  return !!typeName && routineTypeVerdict(typeName, context, 0) === true;
-}
-
 // ---------------------------------------------------------------------------
 // Classes, units and declarations
 // ---------------------------------------------------------------------------
 
 interface Memos {
-  routineNames?: Set<string> | null;
   named: Map<string, Node[]>;
   inScope: Map<string, Found | null>;
   classOfRoutine: Map<string, Node | null>;
@@ -683,16 +394,6 @@ function memos(context: ResolutionContext): Memos {
   return m;
 }
 
-/** Every Pascal method's and function's name, lowercased, or null when the context can't list them. */
-function routineNames(context: ResolutionContext): Set<string> | null {
-  const memo = memos(context);
-  if (memo.routineNames === undefined) {
-    const names = context.getNodeNamesOfKinds?.('pascal', ['method', 'function']);
-    memo.routineNames = names ? new Set(names.map((n) => n.toLowerCase())) : null;
-  }
-  return memo.routineNames;
-}
-
 /** The Pascal nodes a name names, whatever their case. */
 function pascalNamed(lower: string, context: ResolutionContext): Node[] {
   const memo = memos(context).named;
@@ -702,11 +403,6 @@ function pascalNamed(lower: string, context: ResolutionContext): Node[] {
     memo.set(lower, nodes);
   }
   return nodes;
-}
-
-/** Drops this module's per-context memos (the resolver clears them between runs). */
-export function clearPascalScopeMemos(context: ResolutionContext): void {
-  MEMOS.delete(context);
 }
 
 /**
@@ -1087,21 +783,6 @@ function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-/** The class a member's value has: a field's or variable's declared type, a property's, a function's result. */
-function typeOfMember(member: Node, context: ResolutionContext): Node | null {
-  const memo = memos(context).memberTypes;
-  if (memo.has(member.id)) return memo.get(member.id)!;
-  let typeName: string | undefined;
-  if (member.kind === 'method' || member.kind === 'function') {
-    typeName = member.returnType ?? /:\s*([A-Za-z_][\w.]*)\s*;?\s*$/.exec(member.signature ?? '')?.[1];
-  } else {
-    typeName = /^([A-Za-z_][\w.]*)/.exec(declaredTypeText(member, context))?.[1];
-  }
-  const type = typeName ? classNamed(typeName, member.filePath, context) : null;
-  memo.set(member.id, type);
-  return type;
-}
-
 /**
  * The text of the type a field, variable, constant or property declares,
  * from its declaration on: `TFoo; // the foo` for `FFoo: TFoo; // the foo`.
@@ -1246,20 +927,3 @@ function needsArguments(routine: Node): boolean {
   return signature.slice(1, end).split(';').some((param) => param.trim() !== '' && !param.includes('='));
 }
 
-/** Whether a routine gives a value — a function or a constructor — rather than a procedure. */
-function yieldsValue(routine: Node, context: ResolutionContext): boolean {
-  if (routine.returnType) return true;
-  const keyword = routineKeyword(routine, context);
-  return keyword === 'function' || keyword === 'constructor';
-}
-
-/** The keyword that declares a routine (`function`, `procedure`, `constructor`, …), lowercased, or null. */
-function routineKeyword(routine: Node, context: ResolutionContext): string | null {
-  const memo = memos(context).keywords;
-  const hit = memo.get(routine.id);
-  if (hit !== undefined) return hit;
-  const line = fileLines(routine.filePath, context)[routine.startLine - 1] ?? '';
-  const keyword = /\b(function|procedure|constructor|destructor|operator)\s/i.exec(line)?.[1]!.toLowerCase() ?? null;
-  memo.set(routine.id, keyword);
-  return keyword;
-}

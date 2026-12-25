@@ -120,16 +120,6 @@ export function goRefQualification(ref: UnresolvedRef, context: ResolutionContex
 }
 
 /**
- * The import a Go reference is written through — `context` in
- * `context.Context`, `store` in `store.Manager` — read from its line, since
- * the index keeps only the name. Undefined for a name written bare, or
- * through anything that isn't one of the file's imports.
- */
-export function goRefQualifier(ref: UnresolvedRef, context: ResolutionContext): ImportMapping | undefined {
-  return goRefQualification(ref, context).imported;
-}
-
-/**
  * Whether a Go reference is written through a package that is none of its
  * file's imports as the index knows them: `clientv3` in `clientv3.KV` under an
  * unaliased `import "go.etcd.io/etcd/client/v3"`, a package named neither by

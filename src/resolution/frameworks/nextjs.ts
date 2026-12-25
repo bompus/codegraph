@@ -201,11 +201,6 @@ export function destinationsForHref(href: HrefLiteral, table: RouteTable): HrefD
   return out;
 }
 
-/** The single route an href names, or null when it names none. The first arm wins a fork. */
-export function pageForHref(href: HrefLiteral, table: RouteTable): Node | null {
-  return destinationsForHref(href, table)[0]?.node ?? null;
-}
-
 // =============================================================================
 // Navigation calls
 // =============================================================================

@@ -93,51 +93,6 @@ export function logAttachedDaemon(socketPath: string, hello: DaemonHello): void 
   );
 }
 
-export interface ProxyResult {
-  /**
-   * `proxied` — successfully attached to a same-version daemon and piped
-   * stdio. The proxy stays alive until either end closes.
-   * `fallback-needed` — the daemon rejected us (version mismatch / unreachable
-   * socket) and the caller should run the server in direct mode.
-   */
-  outcome: 'proxied' | 'fallback-needed';
-  reason?: string;
-}
-
-/**
- * Attempt to connect to the daemon at `socketPath` and pipe stdio through it.
- *
- * Returns a promise that resolves when either:
- *   - the connection succeeded and one of stdin/socket has now closed
- *     (after which the process should exit), or
- *   - the connection failed early enough that the caller can still fall
- *     back to direct mode.
- *
- * The `expectedVersion` param defaults to the package's own version — daemon
- * and proxy MUST match exactly. Mismatch resolves with
- * `outcome: 'fallback-needed'` so the caller can transparently start its own
- * server. (We accept the cost of two concurrent servers in this case as the
- * price of never silently running a stale daemon against newer client code.)
- */
-export async function runProxy(
-  socketPath: string,
-  expectedVersion: string = CodeGraphPackageVersion,
-): Promise<ProxyResult> {
-  // The same connect as every session's: the hello, the version and the
-  // daemon's proof that it runs as this user, before any byte is piped.
-  const socket = await connectWithHello(socketPath, expectedVersion);
-  if (!socket) return { outcome: 'fallback-needed', reason: 'no daemon answered' };
-  if (typeof socket === 'string') {
-    return { outcome: 'fallback-needed', reason: socket === 'unproven' ? 'daemon could not prove it runs as this user' : 'version mismatch' };
-  }
-  startPpidWatchdog(socket);
-  await pipeUntilClose(socket);
-  // Host disconnected (or the daemon went away). The proxy's only job is the
-  // pipe; exit now so we don't linger — process.stdin's 'data' listener would
-  // otherwise keep the event loop alive and leave a zombie launcher behind.
-  process.exit(0);
-}
-
 /**
  * Connect to a daemon at `socketPath`, verify its hello (exact version match),
  * then have it prove it runs as this user (see `./daemon-proof`). Returns the
@@ -768,81 +723,6 @@ function readProofLine(socket: net.Socket, timeoutMs: number): Promise<unknown> 
     socket.on('error', onError);
     socket.on('close', onClose);
   });
-}
-
-/**
- * Pipe stdin → socket and socket → stdout. Resolves once either end closes
- * so the process can exit. Note: we deliberately do NOT use
- * `process.stdin.pipe(socket)` because pipe propagates 'end' onto the
- * downstream, which would close the socket prematurely if stdin happens to
- * end early — the MCP spec allows it to stay open across reconnects.
- */
-function pipeUntilClose(socket: net.Socket): Promise<void> {
-  return new Promise((resolve) => {
-    let resolved = false;
-    const done = () => { if (!resolved) { resolved = true; resolve(); } };
-
-    process.stdin.on('data', (chunk) => {
-      try { socket.write(chunk); } catch { /* socket may have errored — close path catches it */ }
-    });
-    process.stdin.on('end', () => {
-      try { socket.end(); } catch { /* ignore */ }
-      done();
-    });
-    // 'close' and 'error' both tear down: a socket-backed stdin can fail with
-    // an 'error' (ECONNRESET/hangup) rather than a clean close; destroying it
-    // stops a hung fd from busy-spinning the event loop (#799).
-    const teardown = () => {
-      try { process.stdin.destroy(); } catch { /* ignore */ }
-      try { socket.destroy(); } catch { /* ignore */ }
-      done();
-    };
-    process.stdin.on('close', teardown);
-    process.stdin.on('error', teardown);
-
-    socket.on('data', (chunk) => {
-      try { process.stdout.write(chunk); } catch { /* ignore */ }
-    });
-    socket.on('end', () => done());
-    socket.on('close', () => done());
-    socket.on('error', (err) => {
-      process.stderr.write(`[CodeGraph MCP] daemon socket error: ${err.message}\n`);
-      done();
-    });
-  });
-}
-
-/**
- * PPID watchdog mirroring the one in `MCPServer.start` — kills the proxy if
- * the MCP host (or its proxy of a host, see HOST_PPID_ENV) goes away without
- * closing stdin. Issue #277 documents why we can't rely on stdin EOF on
- * Linux: the parent may be SIGKILL'd and reparenting doesn't close pipes.
- *
- * The proxy's "kill" is just a socket close + process.exit — no SQLite or
- * watchers to clean up, so this is cheap.
- */
-function startPpidWatchdog(socket: net.Socket): void {
-  const pollMs = parsePollMs(process.env.CODEGRAPH_PPID_POLL_MS);
-  if (pollMs <= 0) return;
-  // Baseline from the CLI entry's earliest capture, not process.ppid here —
-  // a launcher killed during our first ~100ms would otherwise leave the
-  // baseline at 1 and blind the divergence check forever (#1185).
-  const originalPpid = EARLY_PPID;
-  const hostPpid = parseHostPpid(process.env[HOST_PPID_ENV]);
-  const timer = setInterval(() => {
-    const reason = supervisionLostReason({
-      originalPpid,
-      currentPpid: process.ppid,
-      hostPpid,
-      isAlive: isProcessAliveLocal,
-    });
-    if (reason) {
-      process.stderr.write(`[CodeGraph MCP] Parent process exited (${reason}); shutting down.\n`);
-      try { socket.destroy(); } catch { /* ignore */ }
-      process.exit(0);
-    }
-  }, pollMs);
-  timer.unref?.();
 }
 
 function parsePollMs(raw: string | undefined): number {
