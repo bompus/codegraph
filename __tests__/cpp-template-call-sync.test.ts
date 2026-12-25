@@ -41,7 +41,7 @@ describe('a sync of a file with nothing but a call', () => {
   it('gives the template the class of its argument', async () => {
     const call = 'void Use(Foo &foo) { Build(foo); }\n';
     const { cg, root } = await indexed({
-      'foo.h': 'struct Foo { static void Make() {} };\n',
+      'foo.h': 'class Foo { public: static void Make() {} };\n',
       'build.h': '#include "foo.h"\ntemplate <typename T> void Build(T &t) { T::Make(); }\n',
       'bare.hpp': 'int nothing;\n',
       'unit.cc': '#include "build.h"\n#include "bare.hpp"\n',
