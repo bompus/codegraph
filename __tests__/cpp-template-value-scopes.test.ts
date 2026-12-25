@@ -37,7 +37,7 @@ const reached = (cg: CodeGraph): string[] =>
     cg.getOutgoingEdges(n.id).filter((e) => e.metadata?.synthesizedBy === 'cpp-template-argument').map((e) => `${n.name}: ${cg.getNode(e.target)!.qualifiedName}`)).sort();
 
 const lines = (...l: string[]): string => [...l, ''].join('\n');
-const TYPES = lines('struct Key { static void Make() {} };', 'struct Fast { using K = Key; void Clear() {} void Reset() {} };', 'struct Slow { using K = Key; void Clear() {} void Reset() {} };');
+const TYPES = lines('struct Key { static void Make() {} };', 'struct Other { static void Make() {} };', 'struct Fast { using K = Key; void Clear() {} void Reset() {} };', 'struct Slow { using K = Key; void Clear() {} void Reset() {} };');
 
 describe('a value of a template parameter', () => {
   it.each([
