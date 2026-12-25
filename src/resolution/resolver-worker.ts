@@ -46,6 +46,8 @@ port.postMessage({
 let db: SqliteDatabase | null = null;
 let queries: QueryBuilder | null = null;
 let resolver: ReferenceResolver | null = null;
+/** Settles when the synthesis pass this worker runs has ended. Never rejects. */
+let synthDone: Promise<void> = Promise.resolve();
 /** Whether the resolver still holds what linking filled its caches with. */
 let linked = false;
 
@@ -82,6 +84,11 @@ port.on('message', (msg: InMessage) => {
         // over extraction-static tables, which is all resolveChunk reads.
         // The pool's generation makes every worker of this run share one
         // in-memory node table over the snapshot instead of filling six.
+        if (msg.kernelDbPath === null) {
+          resolver.withoutKernel = true;
+          port.postMessage({ type: 'ready' });
+          break;
+        }
         if (!msg.kernelDbPath || msg.kernelDbPath === msg.dbPath) {
           throw new Error('resolver-worker: no kernel snapshot to resolve against');
         }
@@ -171,13 +178,16 @@ port.on('message', (msg: InMessage) => {
         }
         const q = queries;
         const r = resolver;
-        void (async () => {
+        // One after the other: a pass yields as it goes, and two at once would
+        // each take as long as both.
+        synthDone = synthDone.then(async () => {
           const t0 = Date.now();
           try {
             // Skips read here, written by the main thread: this connection is read-only.
             const skips = new SynthSkips(() => q.loadSynthSkips(SYNTH_SKIPS_VERSION));
-            const edges = await pass.run(q, { ...r.getResolutionContext(), synthSkips: skips }, createYielder(), undefined, msg.shard);
-            port.postMessage({ type: 'synth-result', id: msg.id, edges, ms: Date.now() - t0, skips: skips.take() });
+            const tagReads = new Set<string>();
+            const edges = await pass.run(q, { ...r.getResolutionContext(), synthSkips: skips, tagReads }, createYielder(), undefined, msg.shard);
+            port.postMessage({ type: 'synth-result', id: msg.id, edges, ms: Date.now() - t0, skips: skips.take(), tagReads: [...tagReads] });
           } catch (err) {
             port.postMessage({
               type: 'error',
@@ -185,7 +195,7 @@ port.on('message', (msg: InMessage) => {
               message: err instanceof Error ? err.message : String(err),
             });
           }
-        })();
+        });
         break;
       }
       case 'close': {

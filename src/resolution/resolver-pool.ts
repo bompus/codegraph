@@ -25,6 +25,8 @@ export interface SynthPassResult {
   ms: number;
   /** Content-only skips the pass recorded, as [pass, path, content hash]. */
   skips?: Array<[string, string, string]>;
+  /** The files the JSX pass read a tag's component through. */
+  tagReads?: string[];
 }
 
 export interface ChunkResult {
@@ -281,7 +283,8 @@ export class ResolverPool {
     return pool;
   }
 
-  /** Send the open message to the workers spawned by {@link spawn}. */
+  /** Send the open message to the workers spawned by {@link spawn}. Without a
+   *  `kernelDbPath` they can run synthesis passes only. */
   open(
     dbPath: string,
     projectRoot: string,
@@ -291,6 +294,7 @@ export class ResolverPool {
   ): void {
     if (this.opened) return;
     this.opened = true;
+    this.hasKernel = kernelDbPath !== null;
     // One token per pool: the workers' kernel resolvers key their shared
     // node table on it, so a later pool over a rewritten snapshot at the
     // same path can never pick up this run's table.
@@ -315,7 +319,7 @@ export class ResolverPool {
       });
       this.failStarts.push(readyReject);
       const pw: PoolWorker = { worker, ready, started, busy: 0 };
-      worker.on('message', (msg: { type: string; id?: number; message?: string; edges?: Edge[]; ms?: number; skips?: Array<[string, string, string]> } & Partial<ChunkResult>) => {
+      worker.on('message', (msg: { type: string; id?: number; message?: string; edges?: Edge[]; ms?: number; skips?: Array<[string, string, string]>; tagReads?: string[] } & Partial<ChunkResult>) => {
         if (msg.type === 'ready') {
           readyResolve();
         } else if (msg.type === 'loaded') {
@@ -339,7 +343,7 @@ export class ResolverPool {
           pw.busy--;
           const waiter = this.synthWaiters.get(msg.id);
           this.synthWaiters.delete(msg.id);
-          waiter?.resolve({ edges: msg.edges ?? [], ms: msg.ms ?? 0, skips: msg.skips });
+          waiter?.resolve({ edges: msg.edges ?? [], ms: msg.ms ?? 0, skips: msg.skips, tagReads: msg.tagReads });
         } else if (msg.type === 'near-dup-signed' && msg.id !== undefined) {
           pw.busy--;
           const waiter = this.signWaiters.get(msg.id);
@@ -414,6 +418,9 @@ export class ResolverPool {
     this.paused = false;
     this.pumpDispatch();
   }
+
+  /** Whether the workers have a kernel, over a snapshot of the index. */
+  hasKernel = false;
 
   /** Number of workers — how many passes the synthesis fan-out keeps in flight. */
   get size(): number {
