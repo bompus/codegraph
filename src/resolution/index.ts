@@ -267,8 +267,11 @@ const PASCAL_CAST_TARGET_KINDS: ReadonlySet<string> = new Set(['class', 'struct'
 /** Worker threads a sync's synthesis passes run on, beside the main thread. */
 const SYNTHESIS_WORKERS = 2;
 
-/** Indexed files from which a sync starts them. */
-const MIN_FILES_FOR_SYNTHESIS_WORKERS = 4_000;
+/**
+ * Indexed files from which a sync starts them. On supabase (10,700 files) they
+ * take a tenth off the passes for 190 MB, on n8n (24,000) two fifths.
+ */
+const MIN_FILES_FOR_SYNTHESIS_WORKERS = 10_000;
 
 /** The values a TypeScript type may share its name with in its file, which a call or `new` of the name means. */
 const TYPE_COMPANION_VALUE_KINDS: ReadonlySet<string> = new Set(['function', 'class', 'component', 'constant', 'variable']);
