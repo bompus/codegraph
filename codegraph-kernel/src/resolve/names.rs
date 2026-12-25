@@ -2579,7 +2579,12 @@ impl KernelResolver {
             && !candidates.iter().any(|n| self.python_fixture_reachable(n,&r.file_path)) { return Ok(None); }
         let mut local = Vec::new();
         for candidate in candidates { if !self.outside_js_local(&candidate,r)? { local.push(candidate); } }
-        let mut candidates = local;
+        let mut candidates = Vec::new();
+        for candidate in local {
+            if !self.python_value_rebound(&candidate, r)? {
+                candidates.push(candidate);
+            }
+        }
         if candidates.is_empty() {
             return Ok(None);
         }
