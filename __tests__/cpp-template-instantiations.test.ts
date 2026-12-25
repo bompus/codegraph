@@ -859,13 +859,111 @@ describe('a member alias of a vendored copy', () => {
   });
 });
 
-describe('what is left alone', () => {
-  it('a template with a specialization: which members an instantiation runs depends on it', async () => {
+describe('specializations', () => {
+  const HEADER = lines(
+    '#include "txn.h"',
+    'template <typename T, typename U = void>',
+    'struct Traits {',
+    '  void Primary() { T::Make(); }',
+    '};',
+    'template <>',
+    'struct Traits<PlainTxn> {',
+    '  void Full() {}',
+    '};',
+    'template <typename U>',
+    'struct Traits<FancyTxn, U> {',
+    '  void Partial() { U::Make(); }',
+    '};',
+    'template <typename T>',
+    'struct Traits<T*, int> {',
+    '  void Pointer() { T::Make(); }',
+    '};',
+  );
+
+  it('an instantiation a full specialization takes does not run the template', async () => {
+    const cg = await indexed({
+      'txn.h': lines(TXN, 'class ThirdTxn { public: static void Make() {} };'),
+      'traits.h': HEADER,
+      'use.cc': lines('#include "traits.h"', 'Traits<PlainTxn> full;', 'Traits<ThirdTxn> plain;'),
+    });
+    expect(reached(cg, 'Traits::Primary')).toEqual(['ThirdTxn::Make']);
+  });
+
+  it('a partial specialization reads its own parameter from what it matches', async () => {
+    const cg = await indexed({
+      'txn.h': lines(TXN, 'class ThirdTxn { public: static void Make() {} };'),
+      'traits.h': HEADER,
+      'use.cc': lines('#include "traits.h"', 'Traits<FancyTxn, PlainTxn> a;', 'Traits<ThirdTxn*, int> b;'),
+    });
+    expect(reached(cg, '<anonymous>::Partial')).toEqual(['PlainTxn::Make']);
+    expect(reached(cg, '<anonymous>::Pointer')).toEqual(['ThirdTxn::Make']);
+    expect(reached(cg, 'Traits::Primary')).toEqual([]);
+  });
+
+  it('an instantiation no specialization matches stays with the template', async () => {
+    const cg = await indexed({
+      'txn.h': lines(TXN, 'class ThirdTxn { public: static void Make() {} };'),
+      'traits.h': HEADER,
+      'use.cc': lines('#include "traits.h"', 'Traits<ThirdTxn, int> a;'),
+    });
+    expect(reached(cg, 'Traits::Primary')).toEqual(['ThirdTxn::Make']);
+    expect(reached(cg, '<anonymous>::Pointer')).toEqual([]);
+  });
+
+  it('each specialization keeps to the instantiations it takes', async () => {
     const cg = await indexed({
       'txn.h': TXN,
-      'all.cc': lines('#include "txn.h"', 'template <typename T> struct Box { void Run() { T::Make(); } };', 'template <> struct Box<int> {};', 'Box<PlainTxn> b;'),
+      'holder.h': lines(
+        '#include "txn.h"',
+        'template <typename T> struct Holder {};',
+        'template <typename T> struct Holder<T*> { void Pointer() { T::Make(); } };',
+        'template <typename T> struct Holder<T&> { void Ref() { T::Make(); } };',
+      ),
+      'use.cc': lines('#include "holder.h"', 'Holder<PlainTxn*> a;', 'Holder<FancyTxn&> b;'),
     });
-    expect(templateEdges(cg)).toEqual([]);
+    expect(reached(cg, '<anonymous>::Pointer')).toEqual(['PlainTxn::Make']);
+    expect(reached(cg, '<anonymous>::Ref')).toEqual(['FancyTxn::Make']);
+  });
+
+  it('reads a member of a partial specialization defined outside it', async () => {
+    const cg = await indexed({
+      'txn.h': TXN,
+      'pair.h': lines(
+        '#include "txn.h"',
+        'template <typename T, typename U>',
+        'struct Pair { void Go(); };',
+        'template <typename T>',
+        'struct Pair<T, int> { void Go(); };',
+        'template <typename T>',
+        'void Pair<T, int>::Go() { T::Make(); }',
+      ),
+      'use.cc': lines('#include "pair.h"', 'Pair<PlainTxn, int> a;', 'Pair<FancyTxn, long> b;'),
+    });
+    expect(templateEdges(cg).map((e) => e.target)).toEqual(['PlainTxn::Make']);
+  });
+
+  it('a condition no one can read keeps an instantiation out of the template', async () => {
+    const cg = await indexed({
+      'txn.h': TXN,
+      'traits.h': lines(
+        '#include "txn.h"',
+        'template <typename T, typename Enable = void>',
+        'struct Traits { void Primary() { T::Make(); } };',
+        'template <typename T>',
+        'struct Traits<T, std::enable_if_t<sizeof(T) == 1>> { void Small() {} };',
+      ),
+      'use.cc': lines('#include "traits.h"', 'Traits<PlainTxn> maybe;'),
+    });
+    expect(reached(cg, 'Traits::Primary')).toEqual([]);
+  });
+
+  it('a member specialized out of line leaves the instantiation with the rest', async () => {
+    const cg = await indexed({
+      'txn.h': TXN,
+      'mixin.h': MIXIN,
+      'use.cc': lines('#include "mixin.h"', 'template <> void Mixin<PlainTxn>::Finish() {}', 'Mixin<PlainTxn> p;'),
+    });
+    expect(reached(cg, 'Mixin::Add')).toEqual([PUT_PLAIN]);
   });
 });
 
