@@ -254,6 +254,9 @@ impl KernelResolver {
             reference_name: root.to_string(), reference_kind: "references".to_string(),
             line: n.start_line, column: n.start_column, candidates: None,
             file_path: n.file_path.clone(), language: n.language.clone(), failure_reason: None, generated: None };
+        // Only a classic script's own top level is global; a module's needs no scope read.
+        if !global_host(n) && !(matches!(n.language.as_str(),"javascript" | "jsx" | "typescript" | "tsx")
+            && self.js_object_facts(&n.file_path).is_some_and(|facts| facts.classic(&n.file_path))) { return Ok(false); }
         if self.js_root_binding_scope(&site, root).is_some() { return Ok(false); }
         let global = if global_host(n) {
             let host = root;
@@ -262,10 +265,8 @@ impl KernelResolver {
                 !facts.binding_scopes(host).iter().any(|(start, end)| declared > *start && declared < *end)
             })
         }
-            else if !matches!(n.language.as_str(),"javascript" | "jsx" | "typescript" | "tsx") { false }
             else if let Some(facts) = self.js_object_facts(&n.file_path) {
-                if !facts.classic(&n.file_path) { false }
-                else if !path_holder(n) { facts.block_at(facts.offset(n.start_line,n.start_column)).is_none() }
+                if !path_holder(n) { facts.block_at(facts.offset(n.start_line,n.start_column)).is_none() }
                 else {
                     let root = holder_path(n).split('.').next().unwrap_or("");
                     let declared = facts.offset(n.start_line, n.start_column) as i64;
