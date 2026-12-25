@@ -33,7 +33,7 @@ fn past_blanks(code: &[u8], mut at: usize) -> Option<usize> {
 
 /// The parts of the bracketed list that opens at `open`, split at `separator`;
 /// strings are kept, comments are left out. None when the list never closes.
-fn list_parts(text: &str, open: usize, separator: u8) -> Option<Vec<String>> {
+pub(super) fn list_parts(text: &str, open: usize, separator: u8) -> Option<Vec<String>> {
     let code = text.as_bytes();
     let mut parts = vec![String::new()];
     let (mut depth, mut at) = (0usize, open);
@@ -65,13 +65,28 @@ fn list_parts(text: &str, open: usize, separator: u8) -> Option<Vec<String>> {
     None
 }
 
+/// The parameters of a signature whose list opens at `open`, a group at a time:
+/// how it is passed and named (`const A, B`), and its type with any default.
+/// Attributes (`[FromQuery('q', '')]`, `const [Ref] A`) are left out.
+pub(super) fn parameter_groups(signature: &str, open: usize) -> Option<Vec<(String, String)>> {
+    let groups = list_parts(signature, open, b';')?;
+    Some(groups.iter().map(|group| {
+        let passed = re!(r"(?i)^(\s*(?:const|constref|var|out)\b\s*)\[").captures(group).map_or("", |m| m.get(1).unwrap().as_str());
+        let mut group = group[passed.len()..].trim_start();
+        while let Some(end) = group.starts_with('[').then(|| super::pascal_scope::closing(group, 0)).flatten() {
+            group = group[end + 1..].trim_start();
+        }
+        let (names, ty) = group.split_once(':').unwrap_or((group, ""));
+        (format!("{passed}{names}"), ty.to_string())
+    }).collect())
+}
+
 /// The fewest and most arguments a routine takes, by its signature: a
 /// parameter with a default may be left out.
-fn parameter_range(signature: &str) -> Option<(usize, usize)> {
+pub(super) fn parameter_range(signature: &str) -> Option<(usize, usize)> {
     let Some(open) = signature.find('(') else { return Some((0, 0)) };
     let (mut least, mut most) = (0, 0);
-    for group in list_parts(signature, open, b';')? {
-        let (names, ty) = group.split_once(':').unwrap_or((&group, ""));
+    for (names, ty) in parameter_groups(signature, open)? {
         let count = names.split(',').filter(|n| !n.trim().is_empty()).count();
         most += count;
         least += if ty.contains('=') { 0 } else { count };
@@ -129,9 +144,20 @@ impl KernelResolver {
         Ok(None)
     }
 
+    /// Of the overloads of a routine, one that takes exactly as many arguments
+    /// as the call passes, none left to a default, else the routine.
+    pub(super) fn pascal_overload_by_arity(&mut self, routine: Arc<KNode>, r: &ResolveRefIn) -> Res<Arc<KNode>> {
+        let Some(count) = self.pascal_argument_count(r) else { return Ok(routine) };
+        let exact = self.nodes_by_qualified_name(&routine.qualified_name)?.iter().find(|n| {
+            n.kind == routine.kind && n.language == "pascal" && n.file_path == routine.file_path
+                && parameter_range(n.signature.as_deref().unwrap_or("")) == Some((count, count))
+        }).cloned();
+        Ok(exact.unwrap_or(routine))
+    }
+
     /// How many arguments a call passes, in the list after the called name;
     /// 0 with no list. None when the name is not there, or is indexed.
-    fn pascal_argument_count(&mut self, r: &ResolveRefIn) -> Option<usize> {
+    pub(super) fn pascal_argument_count(&mut self, r: &ResolveRefIn) -> Option<usize> {
         let source = self.read_file(&r.file_path)?;
         let name = r.reference_name.rsplit('.').next().filter(|n| re!(r"^[A-Za-z_]\w*$").is_match(n))?;
         let from = (r.line - 1).max(0) as usize;

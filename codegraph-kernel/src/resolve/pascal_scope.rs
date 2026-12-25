@@ -43,6 +43,12 @@ use super::*;
 use tables::{PASCAL_SYSTEM_NAMES, RTL_PROCEDURAL_TYPES};
 #[path = "pascal_locals.rs"]
 mod pascal_locals;
+#[path = "pascal_helpers.rs"]
+mod pascal_helpers;
+#[path = "pascal_inherited.rs"]
+mod pascal_inherited;
+#[path = "pascal_interface.rs"]
+mod pascal_interface;
 #[path = "pascal_types.rs"]
 mod pascal_types;
 #[path = "pascal_with.rs"]
@@ -106,6 +112,8 @@ pub(super) struct PasHeader {
     pub(super) line: i64,
     class_qn: Option<String>,
     pub(super) routine: bool,
+    /// The routine's qualified name.
+    qn: Option<String>,
 }
 
 /// What scope lookups need of a file's nodes, read once: its classes, its
@@ -155,6 +163,12 @@ pub(super) struct PasMemo {
     pointees: HashMap<String, Option<String>>,
     locals: Option<Rc<pascal_locals::PascalLocals>>,
     with_outlines: HashMap<String, Rc<pascal_with::WithOutline>>,
+    helpers: Option<Rc<pascal_helpers::PascalHelpers>>,
+    inherited_chains: HashMap<String, Rc<Vec<Arc<KNode>>>>,
+    /// By unit file, the routines its interface declares; None without an implementation section.
+    interface_names: HashMap<String, Option<HashSet<String>>>,
+    /// By helper and file, whether the helper is in scope there.
+    helper_visible: HashMap<(String, String), bool>,
     /// By file, `with` statement and subject.
     subject_types: HashMap<(String, usize, usize), Option<Arc<KNode>>>,
 }
@@ -404,7 +418,10 @@ impl KernelResolver {
     /// declaration the parse put in the wrong place: it stands for the one
     /// routine-holding field or variable the project declares by that name.
     /// Before all of that, a bare name in a `with` body is its subject's
-    /// member, when the subject's type declares it (pascal_with.rs).
+    /// member, when the subject's type declares it (pascal_with.rs). A bare
+    /// call to a routine that nothing in its scope declares is no call of it:
+    /// `Max(a, b)` from `System.Math` is not `SynEditMiscProcs.Max`, a unit
+    /// the file does not use.
     pub(super) fn gate_pascal_call(
         &mut self,
         mut out: ResolveOutcome,
@@ -416,7 +433,12 @@ impl KernelResolver {
         let Some(target) = self.node_by_id(tid)? else {
             return Ok(out);
         };
-        if self.pascal_is_bare_call(r)? {
+        // (An `inherited` call is settled where it is matched, its overload too.)
+        if self.is_pascal_inherited_call(r) {
+            return Ok(out);
+        }
+        let bare = self.pascal_is_bare_call(r)?;
+        if bare {
             if let Some(member) = self.pascal_with_member(&r.reference_name.to_lowercase(), r)? {
                 // A subject's data runs only when it holds a routine.
                 if !pascal_is_routine(&member) && !(DATA_KINDS.contains(&member.kind.as_str()) && self.pascal_is_procedural_data(&member)?) {
@@ -431,18 +453,45 @@ impl KernelResolver {
             }
         }
         if DATA_KINDS.contains(&target.kind.as_str()) {
-            return self.gate_pascal_data_call(&target, out, r);
-        }
-        if self.pascal_is_nested_routine(&target)? {
-            out = self.gate_pascal_nested_target(out, r)?;
+            out = self.gate_pascal_data_call(&target, out, r)?;
+        } else if self.pascal_is_nested_routine(&target)? {
+            out = self.gate_pascal_nested_target(&target, out, r)?;
+        } else if pascal_is_routine(&target) {
+            // `Canvas.FillRect(R)` on the VCL's canvas is no FireMonkey helper's.
+            let hidden = |this: &mut Self| match this.pascal_helper_owned(&target)? {
+                Some(helper) => this.pascal_helper_hidden(&helper, r),
+                None => Ok(false),
+            };
+            if !bare {
+                if hidden(self)? {
+                    return Ok(ResolveOutcome::unresolved());
+                }
+            } else {
+                let class = self.pascal_class_of_call(r)?;
+                let Some(decl) = self.pascal_declaration_in_scope(&r.reference_name.to_lowercase(), class.as_deref(), r)? else {
+                    return if self.pascal_scope_known(&r.file_path)? || hidden(self)? { Ok(ResolveOutcome::unresolved()) } else { self.fit_pascal_overload(out, r) };
+                };
+                out = self.retarget_in_scope(decl, &target, out, r)?;
+            }
         }
         self.fit_pascal_overload(out, r)
+    }
+
+    /// The outcome of a bare call whose scope declares the name: what is
+    /// declared first is what the name means, whatever namesake was chosen.
+    fn retarget_in_scope(&mut self, mut decl: PasFound, target: &Arc<KNode>, out: ResolveOutcome, r: &ResolveRefIn) -> Res<ResolveOutcome> {
+        let Some(called) = self.pascal_called_in_scope(&decl, target, r)? else { return Ok(ResolveOutcome::unresolved()) };
+        if called.id == target.id {
+            return Ok(out);
+        }
+        decl.node = called;
+        Ok(retarget(out, &decl))
     }
 
     /// See gate_pascal_call: a call resolved to data.
     fn gate_pascal_data_call(
         &mut self,
-        target: &KNode,
+        target: &Arc<KNode>,
         out: ResolveOutcome,
         r: &ResolveRefIn,
     ) -> Res<ResolveOutcome> {
@@ -475,16 +524,7 @@ impl KernelResolver {
                 },
             );
         };
-        if !pascal_is_routine(&decl.node)
-            && !(DATA_KINDS.contains(&decl.node.kind.as_str())
-                && self.pascal_is_procedural_data(&decl.node)?)
-        {
-            return Ok(ResolveOutcome::unresolved());
-        }
-        if Some(decl.node.id.as_str()) == out.target_node_id.as_deref() {
-            return Ok(out);
-        }
-        Ok(retarget(out, &decl))
+        self.retarget_in_scope(decl, target, out, r)
     }
 
     /// A Pascal call another strategy resolved to a routine nested in some
@@ -494,6 +534,7 @@ impl KernelResolver {
     /// nothing.
     fn gate_pascal_nested_target(
         &mut self,
+        target: &Arc<KNode>,
         out: ResolveOutcome,
         r: &ResolveRefIn,
     ) -> Res<ResolveOutcome> {
@@ -506,16 +547,7 @@ impl KernelResolver {
         else {
             return Ok(ResolveOutcome::unresolved());
         };
-        if !pascal_is_routine(&decl.node)
-            && !(DATA_KINDS.contains(&decl.node.kind.as_str())
-                && self.pascal_is_procedural_data(&decl.node)?)
-        {
-            return Ok(ResolveOutcome::unresolved());
-        }
-        if Some(decl.node.id.as_str()) == out.target_node_id.as_deref() {
-            return Ok(out);
-        }
-        Ok(retarget(out, &decl))
+        self.retarget_in_scope(decl, target, out, r)
     }
 
     /// isBareCall — whether a Pascal call named by a bare name is written
@@ -582,7 +614,7 @@ impl KernelResolver {
         }
         let mut found: Option<PasFound> = None;
         let member = match cls {
-            Some(cls) => self.pascal_member_in_hierarchy(cls, lower)?,
+            Some(cls) => self.pascal_member_of_self(cls, lower, &r.file_path)?,
             None => None,
         };
         if let Some(member) = member {
@@ -638,51 +670,51 @@ impl KernelResolver {
         {
             return Ok(None);
         }
-        let key = format!("{}|{}", r.from_node_id, lower);
+        // (A routine the parse lost gives its code to the file: its header still says what nests in it.)
+        let caller = self.pascal_routine_node(&r.from_node_id)?.filter(|c| c.language == "pascal");
+        let from_header = if caller.is_none() { self.pascal_header_routine_at(&r.file_path, r.line)? } else { None };
+        let key = format!("{}|{}|{}", r.from_node_id, from_header.as_deref().unwrap_or(""), lower);
         if let Some(hit) = self.pascal.nested_in_scope.get(&key) {
             return Ok(hit.clone());
         }
         let mut found: Option<PasFound> = None;
-        if let Some(caller) = self.pascal_routine_node(&r.from_node_id)? {
-            if caller.language == "pascal" {
-                let chain = caller.qualified_name.to_lowercase();
-                let mut best: Option<Arc<KNode>> = None;
-                let mut depth = -1i64;
-                for n in &named {
-                    if n.file_path != caller.file_path
-                        || !self.pascal_is_nested_routine(n)?
-                    {
-                        continue;
-                    }
-                    if n.start_line > r.line
-                        && !self.pascal_declared_forward(n, r.line)?
-                    {
-                        continue;
-                    }
-                    let outer = pascal_owner_of(n);
-                    // Nested in the caller, or in a routine the caller is
-                    // nested in.
-                    if chain != outer
-                        && !chain.starts_with(&format!("{outer}::"))
-                    {
-                        continue;
-                    }
-                    if outer.len() as i64 > depth
-                        || (outer.len() as i64 == depth
-                            && n.start_line
-                                < best.as_ref().map(|b| b.start_line).unwrap_or(i64::MAX))
-                    {
-                        best = Some(n.clone());
-                        depth = outer.len() as i64;
-                    }
+        if let Some(chain) = caller.as_ref().map(|c| c.qualified_name.clone()).or(from_header) {
+            let chain = chain.to_lowercase();
+            let mut best: Option<Arc<KNode>> = None;
+            let mut depth = -1i64;
+            for n in &named {
+                let nested = if caller.is_some() { self.pascal_is_nested_routine(n)? } else { n.kind == "function" && n.qualified_name.contains("::") };
+                if n.file_path != r.file_path || !nested {
+                    continue;
                 }
-                if let Some(best) = best {
-                    found = Some(PasFound {
-                        node: best,
-                        resolved_by: "exact-match",
-                        confidence: 0.95,
-                    });
+                if n.start_line > r.line
+                    && !self.pascal_declared_forward(n, r.line)?
+                {
+                    continue;
                 }
+                let outer = pascal_owner_of(n);
+                // Nested in the caller, or in a routine the caller is
+                // nested in.
+                if chain != outer
+                    && !chain.starts_with(&format!("{outer}::"))
+                {
+                    continue;
+                }
+                if outer.len() as i64 > depth
+                    || (outer.len() as i64 == depth
+                        && n.start_line
+                            < best.as_ref().map(|b| b.start_line).unwrap_or(i64::MAX))
+                {
+                    best = Some(n.clone());
+                    depth = outer.len() as i64;
+                }
+            }
+            if let Some(best) = best {
+                found = Some(PasFound {
+                    node: best,
+                    resolved_by: "exact-match",
+                    confidence: 0.95,
+                });
             }
         }
         self.pascal.nested_in_scope.insert(key, found.clone());
@@ -871,15 +903,13 @@ impl KernelResolver {
         line: i64,
     ) -> Res<Option<String>> {
         let headers = self.pascal_header_classes(file_path)?;
-        let mut hit: Option<String> = None;
-        for h in headers.iter() {
-            if h.line <= line {
-                hit = h.class_qn.clone();
-            } else {
-                break;
-            }
-        }
-        Ok(hit)
+        Ok(headers[..headers.partition_point(|h| h.line <= line)].last().and_then(|h| h.class_qn.clone()))
+    }
+
+    /// The qualified name of the routine that header is of.
+    fn pascal_header_routine_at(&mut self, file_path: &str, line: i64) -> Res<Option<String>> {
+        let headers = self.pascal_header_classes(file_path)?;
+        Ok(headers[..headers.partition_point(|h| h.line <= line)].last().and_then(|h| h.qn.clone()))
     }
 
     /// The per-file table of routine headers and scope boundaries, but for
@@ -915,6 +945,7 @@ impl KernelResolver {
                         line: i as i64 + 1,
                         class_qn: None,
                         routine: false,
+                        qn: None,
                     });
                     continue;
                 }
@@ -934,6 +965,7 @@ impl KernelResolver {
                     line: i as i64 + 1,
                     class_qn,
                     routine: true,
+                    qn: Some(parts.join("::")),
                 });
             }
         }
@@ -1098,7 +1130,7 @@ impl KernelResolver {
         for i in 0..rest.len() {
             let lower = rest[i].to_lowercase();
             let member = match ty.as_deref() {
-                Some(t) => self.pascal_member_in_hierarchy(t, &lower)?,
+                Some(t) => self.pascal_member_of_value(t, &lower, &r.file_path)?,
                 None => None,
             };
             if i == rest.len() - 1 {
@@ -1210,7 +1242,7 @@ impl KernelResolver {
             }));
         }
         if let Some(cls) = cls {
-            if let Some(member) = self.pascal_member_in_hierarchy(cls, &lower)? {
+            if let Some(member) = self.pascal_member_of_self(cls, &lower, &r.file_path)? {
                 return Ok(Some(PasHead {
                     ty: self.pascal_type_of_member(&member)?,
                     class_ref: false,
@@ -1379,13 +1411,7 @@ impl KernelResolver {
                     continue;
                 }
                 order.push(c.clone());
-                for name in self.pascal_declared_supertypes(&c)? {
-                    if let Some(sup) =
-                        self.pascal_class_named(&name, &c.file_path)?
-                    {
-                        next.push(sup);
-                    }
-                }
+                next.extend(self.pascal_supertypes_of(&c)?);
             }
             frontier = next;
         }
@@ -1407,10 +1433,12 @@ impl KernelResolver {
             let from = (cls.start_line - 1).max(0) as usize;
             let head = lines
                 .get(from..(from + 3).min(lines.len()))
-                .map(|s| s.join(" "))
+                .map(|s| s.join("\n"))
                 .unwrap_or_default();
+            // (`class {$IFDEF X}sealed{$ENDIF}(TBase)`)
+            let head = re!(r"\{[^}]*\}|//[^\n]*").replace_all(&head, " ");
             if let Some(m) = re!(
-                r"(?i)=\s*class\s*(?:sealed|abstract)?\s*\(([^)]*)\)"
+                r"(?i)=\s*(?:packed\s+)?(?:class\s*(?:sealed|abstract)?|object)\s*\(([^)]*)\)"
             )
             .captures(&head)
             {
@@ -1438,6 +1466,12 @@ impl KernelResolver {
         Ok(supers)
     }
 
+    /// The member of a name a class itself declares.
+    fn pascal_own_member(&mut self, cls: &KNode, lower: &str) -> Res<Option<Arc<KNode>>> {
+        let candidates: Vec<Arc<KNode>> = self.pascal_named(lower)?.into_iter().filter(|n| MEMBER_KINDS.contains(&n.kind.as_str())).collect();
+        Ok(pascal_own_member_of(&candidates, cls))
+    }
+
     /// memberInHierarchy — the member a name reaches in a class or,
     /// failing that, in its ancestors, nearest first; a parameterless
     /// overload before the others. None when no class of the hierarchy
@@ -1459,23 +1493,8 @@ impl KernelResolver {
             .collect();
         if !candidates.is_empty() {
             for c in self.pascal_ancestors(cls)? {
-                let owner = c.qualified_name.to_lowercase();
-                let members: Vec<Arc<KNode>> = candidates
-                    .iter()
-                    .filter(|n| {
-                        n.file_path == c.file_path
-                            && pascal_owner_of(n) == owner
-                    })
-                    .cloned()
-                    .collect();
-                if !members.is_empty() {
-                    found = Some(
-                        members
-                            .iter()
-                            .find(|n| !pascal_needs_arguments(n))
-                            .cloned()
-                            .unwrap_or_else(|| members[0].clone()),
-                    );
+                found = pascal_own_member_of(&candidates, &c);
+                if found.is_some() {
                     break;
                 }
             }
@@ -1500,7 +1519,7 @@ impl KernelResolver {
         } else {
             i64::MAX
         };
-        let decls: Vec<Arc<KNode>> = self
+        let mut decls: Vec<Arc<KNode>> = self
             .pascal_named(lower)?
             .into_iter()
             .filter(|n| {
@@ -1513,6 +1532,16 @@ impl KernelResolver {
                         && n.start_column > routine_column)
             })
             .collect();
+        // Another unit sees only the routines this one's interface declares.
+        if from_file != file_path && !decls.is_empty() && !self.pascal_own_unit_files(from_file)?.iter().any(|own| own == file_path) {
+            let mut seen = Vec::new();
+            for n in decls {
+                if n.kind != "function" || self.pascal_exported_routine(&n)? {
+                    seen.push(n);
+                }
+            }
+            decls = seen;
+        }
         // A routine declared in the interface and defined in the
         // implementation is one name; of overloads, one called without
         // arguments first.
@@ -1540,10 +1569,12 @@ impl KernelResolver {
         let unit = self.pascal_unit_files_of(from_file)?;
         let mut files: Vec<String> = Vec::new();
         for own in unit.clone() {
-            let imports = self.pascal_outline(&own)?.imports.clone();
-            for imp in imports {
+            // What an include file in a clause lists comes first: `uses {$I mormot.uses.inc} mormot.core.base, …`.
+            let mut names = self.pascal_units_included_in_uses(&own)?;
+            names.extend(self.pascal_outline(&own)?.imports.iter().map(|imp| imp.name.clone()));
+            for name in names {
                 if let Some(file) =
-                    self.pascal_unit_file_named(&imp.name.to_lowercase(), &own)?
+                    self.pascal_unit_file_named(&name.to_lowercase(), &own)?
                 {
                     if !unit.contains(&file) && !files.contains(&file) {
                         files.push(file);
@@ -1652,19 +1683,7 @@ impl KernelResolver {
                         continue;
                     }
                     let project = self.pascal_project_files()?;
-                    for m in
-                        re!(r#"(?i)\{\$(?:I|INCLUDE)\s+['"]?([^'"}\s*]+)"#)
-                            .captures_iter(text)
-                    {
-                        let name = m[1].replace('\\', "/");
-                        let mut name = name
-                            .rsplit('/')
-                            .next()
-                            .unwrap_or(&name)
-                            .to_lowercase();
-                        if !name.contains('.') {
-                            name += ".inc";
-                        }
+                    for name in pascal_included_names(text) {
                         let candidates = project
                             .by_name
                             .get(&name)
@@ -1684,6 +1703,33 @@ impl KernelResolver {
             .includes
             .insert(file_path.to_string(), rc.clone());
         Ok(rc)
+    }
+
+    /// The units that include files in a file's `uses` clauses list.
+    fn pascal_units_included_in_uses(&mut self, file_path: &str) -> Res<Vec<String>> {
+        let mut names = Vec::new();
+        let Some(source) = self.read_file(file_path) else { return Ok(names) };
+        if self.pascal_includes_of(file_path)?.is_empty() {
+            return Ok(names);
+        }
+        for clause in re!(r"(?i)\buses\b([^;]*);").captures_iter(source.text()) {
+            for name in pascal_included_names(&clause[1]) {
+                let files = self.pascal_project_files()?.by_name.get(&name).cloned().unwrap_or_default();
+                let Some(listed) = pascal_nearest(files, file_path).and_then(|inc| self.read_file(&inc)) else { continue };
+                let listed = re!(r"(?s)\{[^}]*\}|\(\*.*?\*\)|//[^\n]*").replace_all(listed.text(), " ");
+                // (`Editor`, or `Editor in 'Editor.pas'`; the clause can end in the file.)
+                let clause = listed.split(';').next().unwrap_or("");
+                names.extend(clause.split(',').filter_map(|unit| re!(r"(?is)^\s*([a-z_][\w.]*)(?:\s+in\b.*)?\s*$").captures(unit)).map(|m| m[1].to_string()));
+            }
+        }
+        Ok(names)
+    }
+
+    /// Whether what a file's code sees is known: not for an include file that
+    /// no unit or program includes, itself or through others (an Inno Setup
+    /// script's).
+    fn pascal_scope_known(&mut self, file_path: &str) -> Res<bool> {
+        Ok(self.pascal_unit_files_of(file_path)?.first().is_none_or(|root| !re!(r"(?i)\.inc$").is_match(root)))
     }
 
     /// includerOf — the Pascal file that includes an include file: of the
@@ -1887,17 +1933,7 @@ impl KernelResolver {
             return Ok(cls);
         }
         for alias in self.pascal_visible_named(&named, &["type_alias"], from_file)? {
-            let line = self
-                .read_file(&alias.file_path)
-                .and_then(|s| s.get((alias.start_line - 1).max(0) as usize).cloned())
-                .unwrap_or_default();
-            let stripped = re!(r"//.*$|\{[^}]*\}").replace_all(&line, "").into_owned();
-            let Some(target) = re!(r"(?i)=\s*(?:\^|class\s+of\b)?\s*([A-Za-z_][\w.]*)\s*;")
-                .captures(&stripped)
-                .map(|m| m[1].rsplit('.').next().unwrap_or(&m[1]).to_lowercase())
-            else {
-                continue;
-            };
+            let Some(target) = self.pascal_alias_target(&alias) else { continue };
             let key = format!("{}|{target}", alias.file_path);
             if seen.contains(&key) {
                 continue;
@@ -1911,6 +1947,18 @@ impl KernelResolver {
             }
         }
         Ok(None)
+    }
+
+    /// The type a type alias names, lowercased and without its unit.
+    fn pascal_alias_target(&mut self, alias: &KNode) -> Option<String> {
+        self.pascal_alias_written(alias).map(|written| written.rsplit('.').next().unwrap_or(&written).to_lowercase())
+    }
+
+    /// The type a type alias names, as written: `Classes.TComponent`.
+    fn pascal_alias_written(&mut self, alias: &KNode) -> Option<String> {
+        let line = self.read_file(&alias.file_path)?.get((alias.start_line - 1).max(0) as usize).cloned()?;
+        let stripped = re!(r"//.*$|\{[^}]*\}").replace_all(&line, "").into_owned();
+        re!(r"(?i)=\s*(?:\^|class\s+of\b)?\s*([A-Za-z_][\w.]*)\s*;").captures(&stripped).map(|m| m[1].to_string())
     }
 
     /// The candidates of `kinds` Delphi sees from `from_file`: in the
@@ -2278,6 +2326,13 @@ fn retarget(mut out: ResolveOutcome, decl: &PasFound) -> ResolveOutcome {
     out
 }
 
+/// Of the members of one name, the one `cls` declares; a parameterless overload before the others.
+fn pascal_own_member_of(candidates: &[Arc<KNode>], cls: &KNode) -> Option<Arc<KNode>> {
+    let owner = cls.qualified_name.to_lowercase();
+    let members: Vec<_> = candidates.iter().filter(|n| n.file_path == cls.file_path && pascal_owner_of(n) == owner).collect();
+    members.iter().find(|n| !pascal_needs_arguments(n)).or(members.first()).map(|n| (*n).clone())
+}
+
 fn pascal_is_routine(node: &KNode) -> bool {
     matches!(node.kind.as_str(), "method" | "function")
 }
@@ -2314,6 +2369,17 @@ fn pascal_condition_depth_after(text: &str, mut depth: i64) -> i64 {
         };
     }
     depth
+}
+
+/// The files the `{$I …}` directives of a text name, lowercased, without a folder.
+fn pascal_included_names(text: &str) -> Vec<String> {
+    re!(r#"(?i)\{\$(?:I|INCLUDE)\s+['"]?([^'"}\s*]+)"#)
+        .captures_iter(text)
+        .map(|m| {
+            let name = m[1].replace('\\', "/").rsplit('/').next().unwrap_or("").to_lowercase();
+            if name.contains('.') { name } else { name + ".inc" }
+        })
+        .collect()
 }
 
 /// The file whose path shares the longest directory prefix with `from`.

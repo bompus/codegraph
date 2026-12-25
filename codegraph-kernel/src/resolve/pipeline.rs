@@ -1159,6 +1159,8 @@ if super::lang_scope::is_dart_member_read(r) {
         if self.python_receiver_uncertain(r)? { return Ok(ResolveOutcome::unresolved()); }
         if let Some(outcome) = self.resolve_dart_written(r)? { return Ok(outcome); }
         if let Some(outcome) = self.resolve_vb_explicit(r)? { return Ok(outcome); }
+        // An `inherited` call runs an ancestor's method, never a guess by name.
+        if let Some(outcome) = self.match_pascal_inherited_call(r)? { return Ok(outcome); }
         // A Pascal name written without parentheses (#2514) links only to
         // a routine its scope reaches, or through a receiver to a method
         // of the receiver's declared type; data of that name links nothing.
@@ -1179,6 +1181,8 @@ if super::lang_scope::is_dart_member_read(r) {
         // its scope declares first (#2810). Undefined when that scope holds
         // no routine of the name, for the other strategies to resolve.
         if let Some(outcome) = self.resolve_pascal_nested_call(r)? { return Ok(outcome); }
+        // And one through a receiver to a name a helper declares is what the receiver's type gives.
+        if let Some(outcome) = self.match_pascal_helper_call(r)? { return Ok(outcome); }
         // A Kotlin extension declared beside its receiver's type
         // (`fun Modes.extOther()`), reached as `Modes.extOther()`, is a
         // top-level declaration: from another package, only an import of it

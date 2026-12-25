@@ -153,7 +153,7 @@ export function detectFrameworks(context: ResolutionContext): FrameworkResolver[
 }
 
 /** Detectors that record content-only skips, one pass name each. */
-export const DETECT_SKIP_PASSES = ['detect:http-routing'] as const;
+export const DETECT_SKIP_PASSES = ['detect:http-routing', 'detect:elysia'] as const;
 
 interface SkipStore {
   loadSynthSkips(version: string, pass?: string): Map<string, Set<string>>;

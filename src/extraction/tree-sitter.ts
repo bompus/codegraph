@@ -947,6 +947,8 @@ export class TreeSitterExtractor {
     locals: Map<string, string | null>;
     classQn: string | null;
     routine: string | null;
+    /** How many parameters the routine is declared with; null where that isn't known. */
+    params: number | null;
     /** The line of the routine's header (0: none), for a broken tree's regions. */
     startLine: number;
   }> = [];
@@ -9399,7 +9401,7 @@ export class TreeSitterExtractor {
     if (nodeType === 'block' || nodeType === 'blockTr' || nodeType === 'initialization' || nodeType === 'finalization') {
       const outside = this.pascalScopes.length === 0;
       if (outside) {
-        this.pascalScopes.push({ locals: new Map([['result', null]]), classQn: null, routine: null, startLine: 0 });
+        this.pascalScopes.push({ locals: new Map([['result', null]]), classQn: null, routine: null, params: null, startLine: 0 });
       }
       // A `blockTr` may also hold declarations, which are walked as they always were.
       this.visitPascalBlock(node, nodeType === 'blockTr');
@@ -9432,6 +9434,11 @@ export class TreeSitterExtractor {
     const declClass = node.namedChildren.find(
       (c: SyntaxNode) => c.type === 'declClass'
     );
+    // A class or record helper (`TFooHelper = class helper for TFoo`) is a
+    // type of its own, whose methods are written like a class's.
+    const declHelper = node.namedChildren.find(
+      (c: SyntaxNode) => c.type === 'declHelper'
+    );
     const declIntf = node.namedChildren.find(
       (c: SyntaxNode) => c.type === 'declIntf'
     );
@@ -9439,16 +9446,19 @@ export class TreeSitterExtractor {
       (c: SyntaxNode) => c.type === 'type'
     );
 
-    if (declClass) {
-      const classNode = this.createNode('class', name, node);
+    if (declClass || declHelper) {
+      const body = (declClass ?? declHelper)!;
+      const classNode = this.createNode('class', name, node,
+        declHelper ? { signature: this.pascalHelperSignature(declHelper) } : undefined);
       startAtName(classNode);
       if (classNode) {
         // Extract inheritance from typeref children of declClass
-        this.extractPascalInheritance(declClass, classNode.id);
+        if (declClass) this.extractPascalInheritance(declClass, classNode.id);
+        else this.extractPascalHelperTypes(declHelper!, classNode.id);
         // Visit class body
         this.nodeStack.push(classNode.id);
-        for (let i = 0; i < declClass.namedChildCount; i++) {
-          const child = declClass.namedChild(i);
+        for (let i = 0; i < body.namedChildCount; i++) {
+          const child = body.namedChild(i);
           if (child) this.visitNode(child);
         }
         this.nodeStack.pop();
@@ -9559,6 +9569,43 @@ export class TreeSitterExtractor {
     }
   }
 
+  /**
+   * The types a helper names: the helper it descends from
+   * (`class helper(TBaseHelper) for TFoo`), which it extends, and the type it
+   * helps, after `for`, which it references (a helper is no subclass of it).
+   */
+  private extractPascalHelperTypes(declHelper: SyntaxNode, classId: string): void {
+    let afterFor = false;
+    for (const child of declHelper.children) {
+      if (child.type === 'kFor') {
+        afterFor = true;
+      } else if (child.type === 'typeref') {
+        this.unresolvedReferences.push({
+          fromNodeId: classId,
+          referenceName: getNodeText(child, this.source),
+          referenceKind: afterFor ? 'references' : 'extends',
+          line: child.startPosition.row + 1,
+          column: child.startPosition.column,
+        });
+        if (afterFor) return;
+      }
+    }
+  }
+
+  /** A helper's head as written, spaces collapsed: `class helper for TFoo`, `record helper(TBase) for TFoo`. */
+  private pascalHelperSignature(declHelper: SyntaxNode): string {
+    let end = declHelper.startIndex;
+    let afterFor = false;
+    for (const child of declHelper.children) {
+      if (child.type === 'kFor') afterFor = true;
+      else if (afterFor && child.type === 'typeref') {
+        end = child.endIndex;
+        break;
+      }
+    }
+    return this.source.substring(declHelper.startIndex, end).replace(/\s+/g, ' ').trim();
+  }
+
   /** Parameter types and modifiers identify overloads; names, grouping and defaults do not. */
   private pascalRoutineParams(header: SyntaxNode): string[] {
     return (getChildByField(header, 'args')?.namedChildren ?? [])
@@ -9618,7 +9665,7 @@ export class TreeSitterExtractor {
    */
   private pascalSwallowedTypeName(declType: SyntaxNode): SyntaxNode | null {
     const parts = declType.namedChildren;
-    const at = parts.findIndex((c) => c.type === 'declClass' || c.type === 'declIntf');
+    const at = parts.findIndex((c) => c.type === 'declClass' || c.type === 'declHelper' || c.type === 'declIntf');
     const error = at > 0 ? parts[at - 1]! : null;
     if (error?.type !== 'ERROR') return null;
     const eq = error.namedChildren[error.namedChildCount - 1];
@@ -9827,7 +9874,9 @@ export class TreeSitterExtractor {
     // What a routine nested in this one is qualified under: the routine's
     // node, or its name as written when the implementation matched none.
     const qualifiedName = (): string => routine?.qualifiedName ?? fullName.replace(/<[^>]*>/g, '').split('.').join('::');
-    this.walkPascalRoutine(node, routineId, owner, shortNameKey, qualifiedName);
+    // (An implementation may leave out the parameters its declaration has.)
+    const params = getChildByField(declProc, 'args') ? this.pascalRoutineParams(declProc).length : candidate?.params.length ?? (candidates.length > 0 ? null : 0);
+    this.walkPascalRoutine(node, routineId, owner, shortNameKey, params, qualifiedName);
   }
 
   /**
@@ -9837,9 +9886,9 @@ export class TreeSitterExtractor {
    * (`TFoo::Bar::Inner`), whose calls are its own; it sees the names the
    * routine declares above it, as the routine's body sees them all.
    */
-  private walkPascalRoutine(node: SyntaxNode, routineId: string, classQn: string | null, routine: string, qualifiedName: () => string): void {
+  private walkPascalRoutine(node: SyntaxNode, routineId: string, classQn: string | null, routine: string, params: number | null, qualifiedName: () => string): void {
     const locals = this.pascalRoutineLocals(node, true);
-    this.pascalScopes.push({ locals, classQn, routine, startLine: node.startPosition.row + 1 });
+    this.pascalScopes.push({ locals, classQn, routine, params, startLine: node.startPosition.row + 1 });
     this.nodeStack.push(routineId);
     let block: SyntaxNode | null = null;
     const misplaced: SyntaxNode[] = [];
@@ -9876,7 +9925,7 @@ export class TreeSitterExtractor {
       signature: this.extractor?.getSignature?.(declProc, this.signatureSource),
     });
     if (!fn) return;
-    this.walkPascalRoutine(node, fn.id, classQn, name.toLowerCase(), () => qualifiedName);
+    this.walkPascalRoutine(node, fn.id, classQn, name.toLowerCase(), this.pascalRoutineParams(declProc).length, () => qualifiedName);
   }
 
   /**
@@ -10029,6 +10078,9 @@ export class TreeSitterExtractor {
       }
     } else if (firstChild.type === 'identifier') {
       calleeName = getNodeText(firstChild, this.source);
+    } else if (firstChild.type === 'inherited') {
+      // `inherited Run(N)`: the ancestor's `Run` (see pushPascalInheritedCall).
+      this.pushPascalInheritedCall(firstChild);
     }
 
     const vagueLink = receiverLink && firstChild.type === 'exprDot' && !calleeName.includes('.');
@@ -10050,7 +10102,7 @@ export class TreeSitterExtractor {
     // `MD5FileSized(…)` in `MD5FileSized(…).IsSame(AKey)` (#2547), or the call
     // whose result is called in `GetHandler()(X)`.
     if (firstChild.type === 'exprDot') this.extractPascalReceiverCalls(firstChild.namedChild(0));
-    else if (firstChild.type !== 'identifier') this.extractPascalReceiverCalls(firstChild);
+    else if (firstChild.type !== 'identifier' && firstChild.type !== 'inherited') this.extractPascalReceiverCalls(firstChild);
 
     // Also visit arguments for nested calls
     const args = node.namedChildren.find(
@@ -10089,6 +10141,10 @@ export class TreeSitterExtractor {
       case 'exprTpl':
         // `TList<Integer>.Create`: a generic type's name, not a value's.
         this.extractPascalReceiverCalls(node.namedChild(0), false);
+        return;
+      case 'inherited':
+        // `inherited GetList.Count`, `inherited Items[I]`: the ancestor's.
+        this.pushPascalInheritedCall(node);
         return;
       case 'exprSubscript': {
         this.extractPascalReceiverCalls(node.namedChild(0), names);
@@ -10236,6 +10292,67 @@ export class TreeSitterExtractor {
   }
 
   /**
+   * A Pascal `inherited` call, which runs a method of an ancestor of the
+   * routine's class: `inherited Run(N)`, `inherited Run`, `Result :=
+   * inherited Value`, or a bare `inherited;`, which runs the routine's own
+   * name with the parameters it was given. Recorded as
+   * `{inherited@Class}.Name`, a bare one as `{inherited/N@Class}.Name` with
+   * the routine's parameter count (see resolve/pascal_inherited.rs), which links
+   * the method of the nearest ancestor that declares the name, never the
+   * class's own. Nothing is recorded outside a method, nor for a name the
+   * statement assigns to (`inherited Items[I] := X`, a property's).
+   */
+  private pushPascalInheritedCall(inherited: SyntaxNode): void {
+    const callerId = this.nodeStack[this.nodeStack.length - 1];
+    const scope = this.pascalScopeAt(inherited.startPosition.row + 1);
+    if (!callerId || !scope?.classQn) return;
+    const target = inherited.parent?.type === 'exprSubscript' ? inherited.parent : inherited;
+    if (target.parent?.type === 'assignment' && target.parent.namedChild(0)?.id === target.id) return;
+    const id = inherited.namedChildren.find((c: SyntaxNode) => c.type === 'identifier');
+    let name: string;
+    let arity = '';
+    if (id) {
+      name = getNodeText(id, this.source);
+    } else {
+      const own = this.pascalRoutineAround(inherited, scope.routine);
+      if (!own) return;
+      name = own.name;
+      if (own.arity !== null) arity = `/${own.arity}`;
+    }
+    this.unresolvedReferences.push({
+      fromNodeId: callerId,
+      referenceName: `{inherited${arity}@${scope.classQn}}.${name}`,
+      referenceKind: 'calls',
+      line: inherited.startPosition.row + 1,
+      column: inherited.startPosition.column,
+    });
+  }
+
+  /**
+   * The routine a node is written in, for a bare `inherited`: its name as its
+   * header writes it (`TFoo.Bar<T>` → `Bar`) and its parameter count. Where
+   * the tree's routine isn't the one the scope names (`routine`, lowercased;
+   * a broken tree's text decides), that name and no count. Null in an
+   * anonymous method, or outside a routine.
+   */
+  private pascalRoutineAround(node: SyntaxNode, routine: string | null): { name: string; arity: number | null } | null {
+    if (!routine) return null;
+    for (let p = node.parent; p; p = p.parent) {
+      if (p.type === 'lambda') return null;
+      if (p.type !== 'defProc') continue;
+      const header = p.namedChildren.find((c: SyntaxNode) => c.type === 'declProc');
+      let name: SyntaxNode | null = header ? getChildByField(header, 'name') : null;
+      while (name?.type === 'genericDot' || name?.type === 'genericTpl') {
+        name = getChildByField(name, name.type === 'genericDot' ? 'rhs' : 'entity');
+      }
+      const written = name?.type === 'identifier' ? getNodeText(name, this.source) : '';
+      if (written.toLowerCase() !== routine) break;
+      return { name: written, arity: this.pascalScopes[this.pascalScopes.length - 1]?.params ?? null };
+    }
+    return { name: routine, arity: null };
+  }
+
+  /**
    * Recursively visit a Pascal block/statement tree for call expressions.
    * With `declarations`, a declaration in it is visited as a declaration.
    */
@@ -10280,6 +10397,9 @@ export class TreeSitterExtractor {
         }
       } else if (child.type === 'identifier') {
         this.extractPascalParenlessName(child, node);
+      } else if (child.type === 'inherited') {
+        // `inherited;`, `inherited Run;`, `Result := inherited Value`.
+        this.pushPascalInheritedCall(child);
       } else if (child.type === 'with') {
         this.pascalWithDepth++;
         this.visitPascalBlock(child, declarations);
@@ -10290,6 +10410,7 @@ export class TreeSitterExtractor {
           locals: this.pascalRoutineLocals(child),
           classQn: outer?.classQn ?? null,
           routine: null,
+          params: null,
           startLine: outer?.startLine ?? 0,
         });
         this.visitPascalBlock(child, declarations);

@@ -11,6 +11,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { CodeGraph } from '../src';
+import { DETECT_SKIP_PASSES } from '../src/resolution/frameworks';
 
 let dir: string;
 const write = (rel: string, body: string) => {
@@ -173,6 +174,16 @@ describe('content-only framework detection skips', () => {
     expect(routes(cg).some((r) => r.includes('/users'))).toBe(true);
     expect(routes(cg)).toEqual(await freshRoutes());
     expect(skipped(cg, 'detect:http-routing')).not.toContain('src/app.ts');
+  });
+
+  it('detects Elysia the same way where no manifest declares anything, and loads its skips', async () => {
+    expect(skipped(cg, 'detect:elysia')).toContain('src/app.ts');
+    expect(DETECT_SKIP_PASSES).toContain('detect:elysia');
+    write('src/app.ts', "import { Elysia } from 'elysia';\nimport { listUsers } from './users';\nexport const app = new Elysia().get('/users', listUsers);\n");
+    await cg.sync();
+    expect(routes(cg).some((r) => r.includes('/users'))).toBe(true);
+    expect(routes(cg)).toEqual(await freshRoutes());
+    expect(skipped(cg, 'detect:elysia')).not.toContain('src/app.ts');
   });
 });
 

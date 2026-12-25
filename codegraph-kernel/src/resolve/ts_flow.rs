@@ -1,8 +1,9 @@
 //! What a TS/JS receiver holds at a call, where its own declaration doesn't
 //! write it but the checker knows it: a local takes what the called function
-//! returns, and a callback's parameter what its callee declares for it. Read
-//! from syntax trees, exactly or not at all: one project function that is no
-//! overload, one type, no assignment in between.
+//! returns, a callback's parameter what its callee declares for it, and a type
+//! guard narrows either. Read from syntax trees, exactly or not at all: one
+//! project function that is no overload, one type, no assignment in between.
+use super::awaited::strip_ts_comments;
 use super::iteration::named_children;
 use super::method_call::TsTypedLocal;
 use super::ts_known::TsNamedType;
@@ -49,7 +50,17 @@ struct Bind {
     kind: BindKind,
 }
 
-/// One pass over a file's tree: its declarations and assignments by name.
+/// An `if` whose whole condition is a call that can be a type guard.
+struct Guard {
+    at: usize,
+    /// Where the tested name has passed the guard.
+    holds: Span,
+    /// `x.method()`, or `function(x)`.
+    method: bool,
+    callee: String,
+}
+
+/// One pass over a file's tree: its declarations, assignments and guards by name.
 pub(super) struct FlowFile {
     path: String,
     language: String,
@@ -60,6 +71,8 @@ pub(super) struct FlowFile {
     assigns: HashMap<String, Vec<(usize, Span)>>,
     /// The same by the declaration each means, by where that starts.
     given: HashMap<usize, Vec<(usize, Span)>>,
+    guards: HashMap<String, Vec<Guard>>,
+    functions: Vec<Span>,
     /// Where each line starts.
     lines: Vec<usize>,
 }
@@ -139,6 +152,26 @@ fn pattern_names(node: Node, text: &str, out: &mut Vec<String>) {
     }
 }
 
+/// `Name`, `ns.Name` or `Name<…>`, without the type arguments: they don't change
+/// which declaration a member call reaches. None for a union or any other type.
+fn one_named_type(written: &str) -> Option<&str> {
+    let written = written.trim();
+    let name = re!(r"^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*").find(written)?.as_str();
+    let arguments = written[name.len()..].trim_start();
+    let mut depth = 0usize;
+    let mut previous = ' ';
+    for (at, c) in arguments.char_indices() {
+        match c {
+            '<' => depth += 1,
+            '>' if previous != '=' => depth = depth.checked_sub(1)?,
+            _ => {}
+        }
+        if depth == 0 && at + c.len_utf8() < arguments.len() { return None; }
+        previous = c;
+    }
+    (depth == 0).then_some(name)
+}
+
 /// The value past `(…)`.
 fn bare(mut node: Node) -> Node {
     while node.kind() == "parenthesized_expression" {
@@ -155,7 +188,7 @@ impl FlowFile {
         let mut file = FlowFile {
             lines,
             path, language, source, tree: tree.clone(),
-            binds: HashMap::new(), assigns: HashMap::new(), given: HashMap::new(),
+            binds: HashMap::new(), assigns: HashMap::new(), given: HashMap::new(), guards: HashMap::new(), functions: Vec::new(),
         };
         let root = tree.root_node();
         // (node, the innermost block around it, the innermost function's extent)
@@ -190,7 +223,7 @@ impl FlowFile {
         }
     }
 
-    /// Record what `node` declares or assigns; the block and function its children are in.
+    /// Record what `node` declares, assigns or tests; the block and function its children are in.
     fn visit(&mut self, node: Node, block: Span, function: Span) -> (Span, Span) {
         let source = self.source.clone();
         let text = source.text();
@@ -202,6 +235,7 @@ impl FlowFile {
             }
         }
         if is_function(kind) {
+            self.functions.push(here);
             if kind == "function_expression" {
                 if let Some(name) = node.child_by_field_name("name") {
                     self.bind(&text[name.byte_range()], here, node, BindKind::Other, here);
@@ -250,6 +284,7 @@ impl FlowFile {
             "update_expression" => {
                 if let Some(argument) = node.child_by_field_name("argument") { self.assign(argument, function); }
             }
+            "if_statement" => self.guard(node),
             _ => {}
         }
         (block, function)
@@ -265,6 +300,50 @@ impl FlowFile {
         for name in names {
             self.assigns.entry(name).or_default().push((target.start_byte(), function));
         }
+    }
+
+    /// `if (x.m()) {…}`, `if (f(x)) {…}`, or either negated above a lone `return` or `throw`.
+    fn guard(&mut self, node: Node) {
+        let source = self.source.clone();
+        let text = source.text();
+        let (Some(condition), Some(then)) = (node.child_by_field_name("condition"), node.child_by_field_name("consequence")) else { return };
+        let mut test = bare(condition);
+        let negated = test.kind() == "unary_expression" && text[test.byte_range()].starts_with('!');
+        if negated {
+            let Some(argument) = test.child_by_field_name("argument") else { return };
+            test = bare(argument);
+        }
+        if test.kind() != "call_expression" || test.child_by_field_name("type_arguments").is_some() {
+            return;
+        }
+        let (Some(callee), Some(arguments)) = (test.child_by_field_name("function"), test.child_by_field_name("arguments")) else { return };
+        let arguments = children(arguments);
+        let (name, method, callee) = match (callee.kind(), arguments.as_slice()) {
+            ("member_expression", []) => {
+                let (Some(object), Some(property)) = (callee.child_by_field_name("object"), callee.child_by_field_name("property")) else { return };
+                (object, true, property)
+            }
+            ("identifier", [argument]) => (*argument, false, callee),
+            _ => return,
+        };
+        if name.kind() != "identifier" {
+            return;
+        }
+        let holds = if negated {
+            let leaves = |n: Node| matches!(n.kind(), "return_statement" | "throw_statement");
+            let exits = leaves(then) || (then.kind() == "statement_block" && matches!(children(then).as_slice(), [only] if leaves(*only)));
+            if !exits || node.child_by_field_name("alternative").is_some() {
+                return;
+            }
+            // What follows in the same list of statements has passed it; after an `else if`,
+            // another statement's body without braces or another `case`, nothing has.
+            let Some(list) = node.parent().filter(|p| matches!(p.kind(), "statement_block" | "program" | "switch_case" | "switch_default")) else { return };
+            (node.end_byte(), list.end_byte())
+        } else {
+            span(then)
+        };
+        let guard = Guard { at: test.start_byte(), holds, method, callee: text[callee.byte_range()].to_string() };
+        self.guards.entry(text[name.byte_range()].to_string()).or_default().push(guard);
     }
 
     fn node(&self, at: Span) -> Option<Node<'_>> {
@@ -295,6 +374,10 @@ impl FlowFile {
     fn given_between(&self, name: &str, bind: Bind, from: usize, to: usize) -> bool {
         self.binds[name].iter().any(|b| b.scope == bind.scope && b.node != bind.node)
             || self.given.get(&bind.node.0).is_some_and(|all| all.iter().any(|(at, function)| *function != bind.function || (*at >= from && *at < to)))
+    }
+
+    fn function_at(&self, at: usize) -> Option<Span> {
+        self.functions.iter().filter(|f| holds(**f, at)).min_by_key(|f| f.1 - f.0).copied()
     }
 
     fn read(&self, raw: String, at: Node, from: Vec<String>) -> TsRead {
@@ -507,6 +590,84 @@ impl KernelResolver {
         })
     }
 
+    /// The type the guards before the call narrow the receiver to, each from
+    /// the type the ones before it leave: the one its predicate names, when
+    /// that is narrower. Any other test of the receiver changes nothing.
+    fn narrowed_type(&mut self, file: &Rc<FlowFile>, name: &str, bind: Bind, at: usize, held: Option<&TsRead>, r: &ResolveRefIn) -> Res<Option<TsRead>> {
+        let Some(guards) = file.guards.get(name) else { return Ok(None) };
+        let mut held_node = match held {
+            Some(read) => match self.read_type_node(read, r)? { Some(node) => Some(node), None => return Ok(None) },
+            None => None,
+        };
+        let mut from = held.map(|h| h.from.clone()).unwrap_or_default();
+        let mut narrowed = None;
+        // What a guard says of one type is asked once.
+        let mut asked: HashSet<(bool, &str)> = HashSet::new();
+        for guard in guards.iter().filter(|g| holds(g.holds, at)) {
+            if asked.contains(&(guard.method, guard.callee.as_str())) { continue; }
+            let same_binding = file.bind_at(name, guard.at).is_some_and(|b| b.node == bind.node);
+            if !same_binding || file.function_at(guard.at) != file.function_at(at) || file.given_between(name, bind, guard.at, at) { continue; }
+            asked.insert((guard.method, guard.callee.as_str()));
+            let Some(read) = self.guard_type(file, guard, held_node.as_ref(), r)? else { continue };
+            let Some(node) = self.read_type_node(&read, r)? else { continue };
+            if let Some(held_node) = &held_node {
+                if held_node.id == node.id { continue; }
+                let Some(files) = self.subtype_files(&node, held_node, r)? else { continue };
+                from.extend(files);
+            }
+            // The type's own file too: an edit there can change what it extends.
+            from.extend(read.from.iter().cloned().chain([node.file_path.clone()]));
+            held_node = Some(node);
+            narrowed = Some(read);
+            asked.clear();
+        }
+        Ok(narrowed.map(|read| TsRead { from, ..read }))
+    }
+
+    /// The type the predicate of a guard's function, or of a method of `held`, names.
+    fn guard_type(&mut self, file: &Rc<FlowFile>, guard: &Guard, held: Option<&Arc<KNode>>, r: &ResolveRefIn) -> Res<Option<TsRead>> {
+        // The guard's signature past its parameters, and the word its predicate is about.
+        let (path, language, line, predicate) = if guard.method {
+            let Some(owner) = held else { return Ok(None) };
+            let Some(method) = self.ts_method_up_chain(owner, &guard.callee, &r.clone().at(owner), 0)?.0 else { return Ok(None) };
+            let signature = strip_ts_comments(method.signature.as_deref().unwrap_or(""));
+            let named = re!(r"^\s*\(\s*\)\s*:\s*this\s+is\s+([\s\S]+)$").captures(&signature).map(|m| m[1].to_string());
+            (method.file_path.clone(), method.language.clone(), method.start_line, named)
+        } else {
+            let Some((target, function)) = self.called_function(file, &guard.callee, guard.at, r)? else { return Ok(None) };
+            let text = target.source.text();
+            let Some(node) = target.node(function) else { return Ok(None) };
+            let first = parameters(node, text).first().and_then(|p| p.child_by_field_name("pattern")).map(|p| &text[p.byte_range()]);
+            let written = node.child_by_field_name("return_type").map(|t| strip_ts_comments(&text[t.byte_range()]));
+            let named = match (first, written) {
+                (Some(first), Some(written)) if type_parameters(node, text).is_empty() => {
+                    Self::cached_regex(&format!(r"^\s*:\s*{}\s+is\s+([\s\S]+)$", regex::escape(first)))?.captures(&written).map(|m| m[1].to_string())
+                }
+                _ => None,
+            };
+            (target.path.clone(), target.language.clone(), node.start_position().row as i64 + 1, named)
+        };
+        let Some(raw) = predicate.as_deref().and_then(one_named_type).filter(|n| !UTILITY_TYPES.contains(n)) else { return Ok(None) };
+        Ok(Some(TsRead { raw: raw.to_string(), file: path.clone(), language, line, from: vec![path] }))
+    }
+
+    /// The files of the types passed on the way from `sub` up to `sup`, through
+    /// what each head names; none when `sub` doesn't extend or implement it.
+    fn subtype_files(&mut self, sub: &Arc<KNode>, sup: &KNode, r: &ResolveRefIn) -> Res<Option<Vec<String>>> {
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut files = Vec::new();
+        let mut todo = vec![sub.clone()];
+        while let Some(next) = todo.pop() {
+            files.push(next.file_path.clone());
+            if next.id == sup.id { return Ok(Some(files)); }
+            if seen.len() >= 64 || !seen.insert(next.id.clone()) { continue; }
+            for written in self.ts_head_supertypes(&next).unwrap_or_default() {
+                if let TsNamedType::Node(base) = self.ts_named_type(&written, &next, r)? { todo.push(base); }
+            }
+        }
+        Ok(None)
+    }
+
     /// `receiver.method()` where the receiver's type is known only through
     /// another declaration. `Some(None)` links nothing; `None` leaves the call
     /// to the readers that follow. The files read are kept for the outcome
@@ -520,8 +681,14 @@ impl KernelResolver {
         let Some(line) = file.source.get((r.line - 1).max(0) as usize) else { return Ok(None) };
         let at = file.line_start(r.line) + names::js_unit_to_byte(line, r.column.max(0) as usize);
         let Some(bind) = file.bind_at(receiver, at) else { return Ok(None) };
-        if !matches!(bind.kind, BindKind::Param | BindKind::Variable) || file.own_type(bind).is_some() || file.given_between(receiver, bind, bind.node.1, at) { return Ok(None); }
-        let Some(read) = self.read_elsewhere(&file, bind, r)? else { return Ok(None) };
+        if !matches!(bind.kind, BindKind::Param | BindKind::Variable) { return Ok(None); }
+        let own = file.own_type(bind);
+        let elsewhere = if own.is_some() || file.given_between(receiver, bind, bind.node.1, at) { None } else { self.read_elsewhere(&file, bind, r)? };
+        let held = own.as_ref().or(elsewhere.as_ref());
+        let typed = file.node(bind.node).is_some_and(|n| n.child_by_field_name("type").is_some());
+        // A type written but not read as one name says nothing a guard can narrow.
+        let narrowed = if held.is_none() && typed { None } else { self.narrowed_type(&file, receiver, bind, at, held, r)? };
+        let Some(read) = narrowed.or(elsewhere) else { return Ok(None) };
         self.ts_type_from = read.from.iter().filter(|f| **f != r.file_path).cloned().collect::<std::collections::BTreeSet<_>>().into_iter().collect();
         self.member_of_read(&read, method, r)
     }

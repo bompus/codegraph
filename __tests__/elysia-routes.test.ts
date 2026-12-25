@@ -217,6 +217,9 @@ const doc = \`new Elysia().get('/in-a-string', h)\`
     for (const options of ["{ ...config, prefix: '/v1' }", "{ [key]: 1, prefix: '/v1' }", "{ prefix: WEBROOT, prefix: '/v1' }"]) {
       expect(one(`new Elysia(${options}).get('/kept', h)`), options).toEqual(['GET /v1/kept']);
     }
+    // A value called `prefix` is no key.
+    expect(one("new Elysia({ prefix: '/v1', name: prefix }).get('/kept', h)")).toEqual(['GET /v1/kept']);
+    expect(one("new Elysia({ name: prefix }).get('/kept', h)")).toEqual(['GET /kept']);
     expect(one("new Elysia({ 'prefix': '/v1', 'tagged': 1 }).get('/kept', h)")).toEqual(['GET /v1/kept']);
     expect(one('new Elysia({ "prefix": WEBROOT }).get(\'/kept\', h)')).toEqual([]);
   });
@@ -297,6 +300,52 @@ export const users = new Elysia({ prefix: '/users' })
   .get('/:id', ({ params }) => UserService.findById(params.id))
   .post('/', createUser)
 `;
+
+  it('reads routes a function above the instance registers on it', async () => {
+    expect(names("import { Elysia } from 'elysia'\nfunction register() { app.get('/x', h) }\nconst app = new Elysia({ prefix: '/api' })\nregister()\n")).toEqual(['GET /api/x']);
+    // Nor does a nested instance of the name, in a function called that or in a callback, stand for the module's.
+    expect(names("import { Elysia } from 'elysia'\nfunction one() { app.get('/x', h) }\nfunction app() {\n  const app = new Elysia()\n  return app.get('/y', h)\n}\n")).toEqual(['GET /y']);
+    expect(names("import { Elysia } from 'elysia'\nfunction register() { app.get('/x', h) }\nexport const app = new Elysia({ prefix: '/api' }).use(() => { const app = new Elysia({ prefix: '/sub' }); return app.get('/y', h) })\n")).toContain('GET /api/x');
+    // A typed variable above, without a semicolon, is not the one the instance is given to.
+    expect(names("import { Elysia } from 'elysia'\nlet db: Database\nfunction register() { app.get('/x', h); db.get('/no', h) }\nconst app = new Elysia({ prefix: '/api' })\nregister()\n")).toEqual(['GET /api/x']);
+    expect(names("import { Elysia } from 'elysia'\nfunction one() { cache.get('k', h) }\nlet cache: Map<string, string>\nfunction two() {\n  const app = new Elysia({ prefix: '/api' })\n  return app.get('/y', h)\n}\n")).toEqual(['GET /api/y']);
+    // Not on a name another function keeps to itself.
+    expect(names("import { Elysia } from 'elysia'\nfunction one() { app.get('/x', h) }\nfunction two() {\n  const app = new Elysia()\n  return app.get('/y', h)\n}\n")).toEqual(['GET /y']);
+  });
+
+  it("keeps a function's own instance to its block", () => {
+    const own = "function make() {\n  const app = new Elysia({ prefix: '/test' })\n  app.get('/own', h)\n  return app\n}\n";
+    expect(names(`import { Elysia } from 'elysia'\nconst app = new Elysia({ prefix: '/api' })\n${own}function register() { app.get('/x', h) }\napp.get('/y', h)\n`)).toEqual(['GET /test/own', 'GET /api/x', 'GET /api/y']);
+    expect(names(`import { Elysia } from 'elysia'\n${own}app.get('/no', h)\n`)).toEqual(['GET /test/own']);
+    for (const re of ['/}/', '/[{]/']) {
+      const make = `function make() {\n  const app = new Elysia({ prefix: '/test' })\n  const re = ${re}\n  app.get('/own', h)\n}\n`;
+      expect(names(`import { Elysia } from 'elysia'\nconst app = new Elysia({ prefix: '/api' })\n${make}app.get('/x', h)\n`)).toEqual(['GET /test/own', 'GET /api/x']);
+    }
+  });
+
+  it('reads an app no manifest declares, unless a manifest leaves it out', async () => {
+    const app = (from: string): string => `import { Elysia } from '${from}'\nnew Elysia().get('/x', () => 'x')\n`;
+    const routes = async (files: Record<string, string>): Promise<string[]> => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-elysia-bare-'));
+      try {
+        for (const [file, text] of Object.entries(files)) {
+          fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+          fs.writeFileSync(path.join(dir, file), text);
+        }
+        const cg = await CodeGraph.init(dir, { index: true });
+        try {
+          return cg.getNodesByKind('route').map((n) => n.name);
+        } finally {
+          cg.close();
+        }
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    };
+    expect(await routes({ 'src/app.ts': app('elysia') })).toEqual(['GET /x']);
+    expect(await routes({ 'main.ts': app('npm:elysia@1.2.0') })).toEqual(['GET /x']);
+    expect(await routes({ 'package.json': JSON.stringify({ dependencies: { zod: '3' } }), 'src/app.ts': app('elysia') })).toEqual([]);
+  });
 
   it('knows a plugin by another name for it, or by the call that makes it', async () => {
     const cg = await CodeGraph.init(project({
