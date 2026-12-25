@@ -32,9 +32,6 @@ impl KernelResolver {
             true => decl.node.clone(),
             false => self.pascal_routine_alternative(&decl.node)?.unwrap_or_else(|| decl.node.clone()),
         };
-        if self.pascal_same_routine(&declared, target)? {
-            return Ok(Some(target.clone()));
-        }
         if !self.pascal_is_nested_routine(&declared)? && self.pascal_local_type_text(&lower, r)?.is_some() {
             return Ok(None);
         }
@@ -43,18 +40,22 @@ impl KernelResolver {
             return Ok(runs.then_some(declared));
         }
         if declared.qualified_name.contains("::") {
-            return Ok(Some(declared));
+            return Ok(Some(if self.pascal_same_routine(&declared, target)? { target.clone() } else { declared }));
         }
         // Routines of one name in several units the code sees are one set of
         // overloads (mORMot's `ConsoleWrite` in mormot.core.os and in
         // mormot.core.text): the choice among them stands while the arguments
-        // fit it, else the one that takes exactly them, else one they fit.
+        // fit it, else the one that takes exactly them, else one they fit, of
+        // the nearest unit each time.
         let mut overloads = Vec::new();
         for n in self.pascal_named(&lower)? {
             if n.kind == "function" && !n.qualified_name.contains("::") && self.pascal_unit_routine_in_scope(&n, &r.file_path)? {
-                overloads.push(n);
+                let unit = self.pascal_unit_root(&n.file_path)?;
+                overloads.push((self.pascal_unit_rank(&unit, &r.file_path)?, n));
             }
         }
+        overloads.sort_by_key(|(rank, _)| std::cmp::Reverse(*rank));
+        let mut overloads: Vec<_> = overloads.into_iter().map(|(_, n)| n).collect();
         let count = self.pascal_argument_count(r);
         let range = |n: &KNode| parameter_range(n.signature.as_deref().unwrap_or(""));
         let fits = |n: &KNode| count.is_none_or(|count| range(n).is_none_or(|(least, most)| (least..=most).contains(&count)));
@@ -64,7 +65,8 @@ impl KernelResolver {
         overloads.retain(|n| fits(n));
         let exact = overloads.iter().find(|n| count.is_some_and(|count| range(n) == Some((count, count))));
         let chosen = exact.or_else(|| overloads.iter().find(|n| n.id == declared.id)).or(overloads.first()).unwrap_or(&declared).clone();
-        Ok(Some(if self.pascal_same_routine(&chosen, target)? { target.clone() } else { chosen }))
+        let keep = (overloads.is_empty() || fits(target)) && self.pascal_same_routine(&chosen, target)?;
+        Ok(Some(if keep { target.clone() } else { chosen }))
     }
 
     /// Whether a file sees a unit's routine: its own unit's, or one that a unit
@@ -139,6 +141,9 @@ impl KernelResolver {
         let text = source.text();
         let code = text.as_bytes();
         let mut open: Vec<Branch> = Vec::new();
+        // The lines of its types: a method declared there is no routine of the unit's.
+        let types: Vec<_> = self.nodes_in_file(file_path)?.iter().filter(|n| CLASS_KINDS.contains(&n.kind.as_str())).map(|n| (n.start_line, n.end_line)).collect();
+        let (mut line, mut counted) = (1i64, 0);
         // The next word is a routine's name, whatever comments and directives
         // stand between: `{$ifdef OSLINUXANDROID} function {$endif} CpuThreads`.
         let mut name_due = false;
@@ -170,6 +175,11 @@ impl KernelResolver {
                 }
             } else {
                 name_due = sections.in_interface && (word.eq_ignore_ascii_case("procedure") || word.eq_ignore_ascii_case("function"));
+                if name_due {
+                    line += code[counted..at].iter().filter(|c| **c == b'\n').count() as i64;
+                    counted = at;
+                    name_due = !types.iter().any(|(start, end)| (*start..=*end).contains(&line));
+                }
             }
             at = end;
         }
