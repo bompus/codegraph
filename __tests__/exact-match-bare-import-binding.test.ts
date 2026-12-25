@@ -11,7 +11,7 @@
  * external, so its name match must survive.
  */
 
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -29,9 +29,9 @@ function project(files: Record<string, string>): void {
   }
 }
 
-async function callTargets(caller: string): Promise<string[]> {
+async function callTargets(caller: string, resolveAgain = true): Promise<string[]> {
   cg = await CodeGraph.init(tempDir, { index: true });
-  cg.resolveReferences();
+  if (resolveAgain) cg.resolveReferences();
   const from = cg.getNodesByKind('function').find((n) => n.name === caller)!;
   expect(from).toBeDefined();
   return cg.getOutgoingEdges(from.id).filter((e) => e.kind === 'calls').map((e) => e.target);
@@ -40,6 +40,7 @@ async function callTargets(caller: string): Promise<string[]> {
 afterEach(() => {
   cg?.close();
   cg = null;
+  vi.unstubAllEnvs();
   fs.rmSync(tempDir, { recursive: true, force: true });
 });
 
@@ -99,6 +100,24 @@ describe('a binding the resolver cannot follow is not thereby external', () => {
       expect(targets).toContain(target.id);
     }
   );
+
+  // `lib/utils` reaches a folder at the project root through `baseUrl` or a
+  // bundler's module paths. A full index and a sync look the folder up in
+  // different ways; both must find it.
+  it.each([
+    ['a full index', undefined],
+    ['the lookups a sync uses', '1'],
+  ])('keeps the name match for an import from a folder at the project root, with %s', async (_mode, lookups) => {
+    vi.stubEnv('CODEGRAPH_KERNEL_QUERY_LOOKUPS', lookups);
+    project({
+      'lib/utils.ts': 'export function resolve(value: string) { return value; }',
+      'src/config.ts': "import { resolve } from 'lib/utils';\nexport function configure() { return resolve('src'); }",
+    });
+    // A second pass would use the sync's lookups and hide a link the full index lost.
+    const targets = await callTargets('configure', false);
+    const target = cg!.getNodesByKind('function').find((n) => n.filePath === 'lib/utils.ts')!;
+    expect(targets).toEqual([target.id]);
+  });
 
   it('keeps a name bound by no import at all', async () => {
     project({

@@ -384,6 +384,7 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - A background sync after editing a widely imported file no longer leaves the MCP daemon holding about 19 GB (n8n, one new export in a barrel imported from 335 files). Re-checking the importers built a native resolver per binding and the process kept about 2.5 MB of each; they now share one. That check went from 38.7 s to 0.5 s, and idle memory after the edit from 19.4 GB to 1.4 GB.
 - Indexing the same code twice gives the same links. In a TypeScript repository with several apps that each declare a global namespace, such as SvelteKit's `App`, `App.Platform` linked to a different app's declaration from one run to the next; it now links to the nearest one.
+- A full index links names imported from a folder at the project root, such as `import { resolve } from 'lib/utils'`, when the path itself can't be followed. Only a sync did, so those links came and went with the file's last change.
 - On Windows, indexing no longer stops partway in rare cases with exit code 0xC0000409 and a `UV_HANDLE_CLOSING` assertion.
 - `codegraph init` and `codegraph index` no longer fail with "database is locked", leaving an incomplete index, when an agent's CodeGraph server starts or answers a call, or `codegraph sync` runs, while the full index is being built. Calls made meanwhile say that the index is being built.
 - A CodeGraph server without the shared daemon (`CODEGRAPH_NO_DAEMON=1`) that starts during `codegraph index` no longer exits: it serves the project as soon as the index is done.

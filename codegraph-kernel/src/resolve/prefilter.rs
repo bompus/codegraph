@@ -313,7 +313,8 @@ impl KernelResolver {
             let local = match self.root_import_memo.get(&head) {
                 Some(&v) => v,
                 None => {
-                    let v = self.sorted_files().is_some_and(|files| files.iter().any(|file| file.starts_with(&format!("{head}/"))));
+                    let folder = format!("{head}/");
+                    let v = self.project_files()?.iter().any(|file| file.starts_with(&folder));
                     self.root_import_memo.insert(head, v);
                     v
                 }
