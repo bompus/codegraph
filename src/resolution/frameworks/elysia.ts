@@ -242,6 +242,16 @@ function boundName(safe: string, at: number): string | null {
   return m ? m[1]! : null;
 }
 
+/** Where the block around `at` ends: its `}`, or the end of the file at the top level. */
+function blockEnd(search: string, at: number): number {
+  let depth = 0;
+  for (let i = at; i < search.length; i++) {
+    if (search[i] === '{') depth++;
+    else if (search[i] === '}' && depth-- === 0) return i;
+  }
+  return search.length;
+}
+
 /** The `(` of the parameter list around `at`, or -1 when `at` is in no parentheses of its own. */
 function enclosingParen(search: string, at: number): number {
   let depth = 0;
@@ -354,9 +364,16 @@ function walkElysia(safe: string): ElysiaFile {
         if (bound) local.set(bound, instanceScope(m.index, m[0].length));
       }
     }
+    // What a function's own `const app` hides, until its block ends.
+    const hidden: Array<{ until: number; name: string; scope: Scope | undefined }> = [];
     re.lastIndex = from;
     let m: RegExpExecArray | null;
     while ((m = re.exec(search)) !== null && m.index < to) {
+      while (hidden.length > 0 && hidden[hidden.length - 1]!.until < m.index) {
+        const { name, scope } = hidden.pop()!;
+        if (scope) local.set(name, scope);
+        else local.delete(name);
+      }
       let end = -1;
       if (m[1] !== undefined) {
         const open = m.index + m[0].length - 1;
@@ -364,7 +381,10 @@ function walkElysia(safe: string): ElysiaFile {
         if (!ctor) continue;
         const scope = instanceScope(m.index, m[0].length);
         const bound = boundName(safe, m.index);
-        if (bound) local.set(bound, scope);
+        if (bound) {
+          hidden.push({ until: blockEnd(search, m.index), name: bound, scope: local.get(bound) });
+          local.set(bound, scope);
+        }
         end = walkChain(ctor.close + 1, scope, local);
       } else if (m[2] !== undefined) {
         const scope = local.get(m[2]);

@@ -131,6 +131,20 @@ def own_name():
         c.start()
 
 
+class Own:
+    def contextmanager(f):
+        return f
+
+    @contextmanager
+    def made():
+        yield Capture()
+
+
+def own_in_class():
+    with Own.made() as c:
+        c.start()
+
+
 def one_line():
     with aliased() as c: c.start()
 
@@ -165,6 +179,7 @@ describe('what a with statement hands to its target', () => {
     ['other_name', ['Capture::start']],
     ['module_name', ['Capture::start']],
     ['own_name', []],
+    ['own_in_class', []],
     ['one_line', ['Capture::start']],
     ['one_line_pair', ['Capture::start']],
   ])('%s calls %j', (caller, expected) => {

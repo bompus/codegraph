@@ -430,7 +430,9 @@ impl KernelResolver {
 
     /// Whether a def's decorators make it a contextlib `contextmanager`, under
     /// any name it is imported by, beside `staticmethod` or `classmethod` at most.
-    fn python_contextmanager(&mut self, decorators: &[String], file: &str) -> Res<bool> {
+    /// `site` is where the decorators are written.
+    fn python_contextmanager(&mut self, decorators: &[String], site: &ResolveRefIn) -> Res<bool> {
+        let file = site.file_path.as_str();
         let others: Vec<_> = decorators.iter().filter(|d| !matches!(d.as_str(), "staticmethod" | "classmethod")).collect();
         let [decorator] = others.as_slice() else { return Ok(false) };
         if !simple_name(decorator) {
@@ -438,6 +440,8 @@ impl KernelResolver {
         }
         let (root, path) = decorator.split_once('.').map_or((decorator.as_str(), None), |(root, path)| (root, Some(path)));
         let Some(import) = self.import_mappings(file)?.iter().find(|m| m.local_name == root).cloned() else { return Ok(false) };
+        // (Nor one a class or a def around it binds.)
+        if self.receiver_binding(root, site)?.is_some_and(|binding| binding.kind != "import") { return Ok(false); }
         let name = path.map_or(import.exported_name.as_str(), |path| path.rsplit('.').next().unwrap_or(path));
         // (Not a project function called that.)
         Ok(matches!(name, "contextmanager" | "asynccontextmanager") && self.python_module_path(&import.source, file)?.is_none())
@@ -454,7 +458,11 @@ impl KernelResolver {
         let Some(def) = named_definition(tree.root_node(), "function_definition", &generator.name, generator.start_line, source) else {
             return Ok(Some(Answer::Unknown));
         };
-        if !self.python_contextmanager(&python_decorators(def, source), &generator.file_path)? {
+        // (From their own line: the def's binds the def's parameters.)
+        let mut decorated = at.clone();
+        decorated.line = def.parent().map_or(0, |around| around.start_position().row) as i64 + 1;
+        decorated.column = 0;
+        if !self.python_contextmanager(&python_decorators(def, source), &decorated)? {
             return Ok(None);
         }
         if let Some(returns) = def.child_by_field_name("return_type") {
