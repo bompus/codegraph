@@ -33,8 +33,8 @@ export { decodeExtractBuffers } from './decode';
  * Languages routed to the kernel by default (gate-passed only — see the
  * per-language tracker in docs/design/rust-kernel-migration-plan.md §4).
  * Per-file safety valve regardless of routing: a file whose parse tree
- * contains ERRORS defers to the wasm extractor (error recovery differs
- * between UTF-8 and UTF-16 parsing — wasm's recovery is canonical).
+ * contains ERRORS may defer to the generic extractor, which reads the same
+ * native parse.
  */
 const DEFAULT_ROUTED: ReadonlySet<Language> = new Set<Language>([
   'typescript',
@@ -46,8 +46,8 @@ const DEFAULT_ROUTED: ReadonlySet<Language> = new Set<Language>([
   'go',
   // R7a (2026-07-17): parity swept 0-diff on redis/git/fmt/protobuf/ALS
   // (2,389 files compared) + full-init dump-diffs byte-identical; erroring
-  // files defer per-file to wasm (routine for macro-heavy C/C++ — see
-  // scripts/kernel-parity.mjs --max-deferral).
+  // files defer per-file to the generic extractor (routine for macro-heavy
+  // C/C++ — see scripts/kernel-parity.mjs --max-deferral).
   'c',
   'cpp',
   // R7b (2026-07-20): parity swept 0-diff on ripgrep/tokio/rust-analyzer
