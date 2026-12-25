@@ -484,8 +484,8 @@ impl KernelResolver {
         target.is_one_function(&function.name, bind).then(|| (target.clone(), bind.node))
     }
 
-    /// The function `require('./x')` hands out, in `require('./x')()`.
-    fn required_function(&mut self, file: &Rc<FlowFile>, required: Node, r: &ResolveRefIn) -> Res<Option<(Rc<FlowFile>, Span)>> {
+    /// The file `require('./x')` loads and the function it hands out, in `require('./x')()`.
+    fn required_function(&mut self, file: &Rc<FlowFile>, required: Node, r: &ResolveRefIn) -> Res<Option<(String, Rc<FlowFile>, Span)>> {
         let text = file.source.text();
         let (Some(callee), Some(arguments)) = (required.child_by_field_name("function"), required.child_by_field_name("arguments")) else { return Ok(None) };
         let [module] = children(arguments)[..] else { return Ok(None) };
@@ -496,7 +496,7 @@ impl KernelResolver {
         let Some(path) = self.resolve_import_path(module, &file.path, &file.language)?.filter(|p| self.known_file(p)) else { return Ok(None) };
         let want = ExportWant { is_default: true, is_namespace: false, exported_name: "default".to_string(), member_name: None };
         let found = self.find_exported_symbol(&path, &want, &file.language, &mut HashSet::new(), 0)?;
-        Ok(found.and_then(|function| self.declared_function(&function, r)))
+        Ok(found.and_then(|function| self.declared_function(&function, r)).map(|(target, function)| (path, target, function)))
     }
 
     /// What a project function returns: the type it writes, or, with none
@@ -548,8 +548,10 @@ impl KernelResolver {
             return self.returned_type(&target, function, r, depth + 1);
         }
         if callee.kind() == "call_expression" {
-            let Some((target, function)) = self.required_function(file, callee, r)? else { return Ok(None) };
-            return self.returned_type(&target, function, r, depth + 1);
+            let Some((path, target, function)) = self.required_function(file, callee, r)? else { return Ok(None) };
+            // The module's own file too: it may hand on another's function.
+            let read = self.returned_type(&target, function, r, depth + 1)?;
+            return Ok(read.map(|mut read| { read.from.push(path); read }));
         }
         let (Some(object), Some(member)) = (callee.child_by_field_name("object"), callee.child_by_field_name("property")) else { return Ok(None) };
         if object.kind() != "identifier" { return Ok(None); }
@@ -564,17 +566,19 @@ impl KernelResolver {
                 }
             }
         }
-        let Some(owner) = self.read_member_owner(&held, r)? else { return Ok(None) };
-        self.member_returns(&owner, member, r, &mut HashSet::new())
+        let Some((owner, alias)) = self.read_member_owner(&held, r)? else { return Ok(None) };
+        let read = self.member_returns(&owner, member, r, &mut HashSet::new())?;
+        Ok(read.map(|mut read| { read.from.extend(alias); read }))
     }
 
     /// The class or interface a read type names, itself or through an alias,
     /// or the alias of an object type, whose members are its own.
-    fn read_member_owner(&mut self, read: &TsRead, r: &ResolveRefIn) -> Res<Option<Arc<KNode>>> {
-        if let Some(node) = self.read_type_node(read, r)? { return Ok(Some(node)); }
+    fn read_member_owner(&mut self, read: &TsRead, r: &ResolveRefIn) -> Res<Option<(Arc<KNode>, Option<String>)>> {
+        if let Some(node) = self.read_type_node(read, r)? { return Ok(Some((node, None))); }
         let at = read.site(r);
         let Some(alias) = self.named_alias(&read.raw, &at)? else { return Ok(None) };
-        Ok(Some(self.ts_aliased_type(&alias.name, &alias.file_path, &at)?.unwrap_or(alias)))
+        let file = Some(alias.file_path.clone());
+        Ok(Some((self.ts_aliased_type(&alias.name, &alias.file_path, &at)?.unwrap_or(alias), file)))
     }
 
     /// The type alias `written` names where `at` is: the one its import leads
@@ -616,7 +620,8 @@ impl KernelResolver {
         }
         if !members.is_empty() || !matches!(owner.kind.as_str(), "class" | "interface") { return Ok(None); }
         for written in self.ts_head_supertypes(owner).unwrap_or_default() {
-            let TsNamedType::Node(base) = self.ts_named_type(&written, owner, r)? else { return Ok(None) };
+            // A package's or the platform's type leaves the member to the ones after it.
+            let TsNamedType::Node(base) = self.ts_named_type(&written, owner, r)? else { continue };
             if let Some(mut read) = self.member_returns(&base, name, r, seen)? {
                 read.from.push(owner.file_path.clone());
                 return Ok(Some(read));

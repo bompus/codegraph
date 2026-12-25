@@ -76,6 +76,20 @@ describe("a local holding a required module's call result", () => {
     expect(callsFrom(graph, 'use.js')).toEqual(['run -> factory.js:Server::listen']);
   }, 120_000);
 
+  it("is typed again by a sync when the module hands on another file's function", async () => {
+    const factory = (name: string) => `class ${name} {\n  listen () { return 1 }\n}\nfunction create () { return new ${name}() }\nmodule.exports = create\n`;
+    const graph = await index({
+      'one.js': factory('One'),
+      'two.js': factory('Two'),
+      'barrel.js': "export { default } from './one'\n",
+      'use.js': "const srv = require('./barrel')()\nfunction run () { return srv.listen() }\nmodule.exports = run\n",
+    });
+    expect(callsFrom(graph, 'use.js')).toEqual(['run -> one.js:One::listen']);
+    fs.writeFileSync(path.join(roots[roots.length - 1]!, 'barrel.js'), "export { default } from './two'\n");
+    await graph.sync();
+    expect(callsFrom(graph, 'use.js')).toEqual(['run -> two.js:Two::listen']);
+  }, 120_000);
+
   it("keeps a package's call result bound to the package", async () => {
     const graph = await index({
       'package.json': JSON.stringify({ name: 'app', dependencies: { debug: '^4.0.0' } }),
