@@ -211,7 +211,10 @@ Call resolution the fork adds:
 
 Current upstream `main` (`6b9839fe`) against the current fork (`83b03569`), Node.js 24.24.0 on the same 24-core bare-metal Linux host, measured 2026-12-22 under the host benchmark lock with Hyperfine 2.0.0. Seven corpora, arms in mirrored order; index figures are the median of four runs and sync figures the median of eight. A comparison counts as a change only when the gap exceeds that comparison's own run-to-run spread — the larger of the two arms' (max − min) / median — and cells that cannot show that are marked no clear change. The two builds do not make the same graph: the fork was last reconciled with upstream at `f72c9d2e`, and the 306 upstream commits after it add JavaScript symbols and links that the fork does not have, most visibly on pretix, discourse and supabase, while the fork adds Markdown. The Bun arms and the CLI table were measured on 2026-11-02 at `671171d4` (Bun 1.4.4 against Node 24.22.2), in [`docs/benchmarks/fork-vs-upstream-node-bun-2026-11-02.md`](docs/benchmarks/fork-vs-upstream-node-bun-2026-11-02.md). Method, spreads, graph sizes and limits are in [`docs/benchmarks/fork-vs-upstream-2026-12-22.md`](docs/benchmarks/fork-vs-upstream-2026-12-22.md); the scripts are in [`scripts/benchmarks/runtime/`](scripts/benchmarks/runtime/).
 
-![Fork against upstream CodeGraph on seven corpora, Node, 2026-12-22: the fork syncs a one-file edit 1.24 to 2.86 times as fast on all seven, discourse 1.51 times. Its full index is faster on CPython, discourse, supabase and n8n, slower on gin (9%) and pretix (18%), and level on Alamofire.](assets/fork-vs-upstream-performance.svg?v=19)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/fork-vs-upstream-performance.svg?v=20">
+  <img src="assets/fork-vs-upstream-performance-light.svg?v=20" alt="Fork against upstream CodeGraph on seven corpora, Node, 2026-12-22: the fork syncs a one-file edit 1.24 to 2.86 times as fast on all seven, discourse 1.51 times. Its full index is faster on CPython, discourse, supabase and n8n, slower on gin (9%) and pretix (18%), and level on Alamofire.">
+</picture>
 
 *2026-12-22 Node run, fork `83b03569` against upstream `6b9839fe`. Both panels show upstream time divided by fork time, so more than 1× is faster; grey marks a gap inside the run-to-run spread.*
 
@@ -279,7 +282,7 @@ The idle row is the process tree's RSS at the harness's idle sample, 70 s after 
 | `codegraph status` | 166 ms | 119 ms | 77 ms |
 | `codegraph explore "<query>"` | 220 ms | 114 ms | 72 ms |
 
-**Bun.** Re-measured 2026-11-02 at `671171d4` (Bun 1.4.4 against Node 24.22.2, same build): Bun indexes faster where the gap clears the spread — Alamofire 20%, discourse 11%, supabase 7%, n8n 5% — with gin, pretix and CPython no clear change; one-file sync is 17–31% faster on all seven; MCP idle memory is 38% lower on gin and 60% lower on n8n; and CLI startup is 35–38% faster. The [2026-11-02 Bun re-measure](docs/benchmarks/fork-vs-upstream-node-bun-2026-11-02.md) has the tables, spreads and admission receipt.
+**Bun.** Re-measured 2026-11-02 at `671171d4` (Bun 1.4.4 against Node 24.22.2, same build): Bun indexes faster where the gap clears the spread — Alamofire 20%, discourse 11%, supabase 7%, n8n 5% — with gin, pretix and CPython no clear change; one-file sync is 17–31% faster on all seven; MCP idle memory is 38% lower on gin and 60% lower on n8n; and CLI startup is 35–38% faster. Peak memory while indexing is higher in Bun on the four largest projects, by 7% on CPython, 14% on discourse, 18% on supabase and 19% on n8n, reported as [oven-sh/bun#51765](https://github.com/oven-sh/bun/issues/51765); it is lower on gin, Alamofire and pretix. The [2026-11-02 Bun re-measure](docs/benchmarks/fork-vs-upstream-node-bun-2026-11-02.md) has the tables, spreads and admission receipt.
 
 Measured separately:
 
