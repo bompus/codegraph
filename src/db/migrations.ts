@@ -536,13 +536,18 @@ CREATE TABLE synth_skips (
       const ddl = (pattern: RegExp): string => (schema.match(pattern) ?? []).join('\n');
       // SQLite cannot give a table a primary key, so nodes is copied, with the
       // row numbers nodes_fts knows its rows by. Dropping a table drops its
-      // indexes, which schema.sql has, and its triggers. Those come back only if
-      // they were there: without them, an interrupted bulk load left nodes_fts
-      // stale, and the open that called this rebuilds it.
+      // indexes, its planner statistics and its triggers. The triggers come back
+      // only if they were there: without them, an interrupted bulk load left
+      // nodes_fts stale, and the open that called this rebuilds it.
       const triggers = (db.prepare("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'nodes'").all() as Array<{ sql: string }>).map((t) => `${t.sql};`).join('\n');
-      const columns = (db.prepare('PRAGMA table_info(nodes)').all() as Array<{ name: string }>).map((c) => c.name).join(', ');
+      // Its columns keep their order, which depends on the release that made the
+      // index: a statement another connection prepared reads them by position.
+      const old = db.prepare('PRAGMA table_info(nodes)').all() as Array<{ name: string; type: string; notnull: number; dflt_value: string | null }>;
+      const columns = old.map((c) => c.name).join(', ');
+      const definitions = old.map((c) => c.name === 'id' ? 'id TEXT NOT NULL UNIQUE'
+        : `${c.name} ${c.type}${c.notnull ? ' NOT NULL' : ''}${c.dflt_value === null ? '' : ` DEFAULT ${c.dflt_value}`}`);
       db.exec(`
-        ${ddl(/CREATE TABLE IF NOT EXISTS nodes \([\s\S]*?\n\);/).replace('nodes (', 'nodes_by_seq (')}
+        CREATE TABLE nodes_by_seq (${definitions.join(', ')}, seq INTEGER PRIMARY KEY);
         INSERT INTO nodes_by_seq (seq, ${columns}) SELECT rowid, ${columns} FROM nodes ORDER BY rowid;
         ${ddl(/CREATE TABLE IF NOT EXISTS refs \([\s\S]*?\n\);/)}
         INSERT INTO refs (id, from_seq, reference_name, reference_kind, line, col, candidates, language, status, name_tail, failure_reason)
@@ -555,6 +560,10 @@ CREATE TABLE synth_skips (
         ${ddl(/CREATE VIEW IF NOT EXISTS unresolved_refs\b[^;]*;/)}
         ${ddl(/CREATE INDEX IF NOT EXISTS \w+ ON (nodes|refs)\([^;]*;/g)}
         ${triggers}
+        PRAGMA analysis_limit = 1000;
+        ANALYZE nodes;
+        ANALYZE refs;
+        PRAGMA analysis_limit = 0;
       `);
     },
   },

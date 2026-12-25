@@ -79,10 +79,21 @@ describe('references by symbol row number', () => {
     expect(byName(queries).map((r) => r.referenceName)).toEqual(['util.missing']);
     expect(queries.getOutgoingEdges('alpha')).toEqual([]);
     expect(conn.getDb().prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+    expect(conn.getDb().prepare("SELECT DISTINCT tbl FROM sqlite_stat1 WHERE tbl IN ('nodes', 'refs') ORDER BY tbl").all()).toEqual([{ tbl: 'nodes' }, { tbl: 'refs' }]);
   });
 
-  it('leaves a reader that was open during the conversion reading the same symbols', () => {
+  // Up to schema 23 search_text did not exist, so an index from then has it last.
+  it.each(['schema 26', 'an older release'])('leaves a reader open on an index of %s reading the same symbols during its conversion', (made) => {
+    queries.insertNode({
+      ...symbol('alpha', 'src/a.ts'), docstring: 'Doc.', signature: '()', visibility: 'public', isExported: true, isAsync: false, isStatic: true,
+      decorators: ['d'], typeParameters: ['T'], returnType: 'void', updatedAt: 42, searchText: 'more words',
+    });
     toSchema26(conn.getDb());
+    if (made === 'an older release') {
+      conn.getDb().exec(`DROP TRIGGER nodes_ai; DROP TRIGGER nodes_ad; DROP TRIGGER nodes_au;
+        ALTER TABLE nodes DROP COLUMN search_text; ALTER TABLE nodes ADD COLUMN search_text TEXT;
+        UPDATE nodes SET search_text = 'more words' WHERE id = 'alpha'`);
+    }
     const reader = createDatabase(file, { readOnly: true });
     try {
       const q = new QueryBuilder(reader.db);
@@ -90,7 +101,7 @@ describe('references by symbol row number', () => {
       conn.close();
       conn = DatabaseConnection.open(file);
       expect(q.getNodesByFile('src/a.ts')).toEqual(before);
-      expect(before[0]).toMatchObject({ id: 'alpha', kind: 'function', filePath: 'src/a.ts' });
+      expect(before[0]).toMatchObject({ id: 'alpha', visibility: 'public', isExported: true, decorators: ['d'], returnType: 'void', updatedAt: 42, searchText: 'more words' });
     } finally {
       reader.db.close();
     }

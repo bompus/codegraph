@@ -452,6 +452,7 @@ describe('schema v20', () => {
     runMigrations(db!.getDb(), 19);
     const select = prepare.mock.calls.map(([sql]) => sql as string).find((sql) => sql.includes("GLOB 'lazy-import:*'"));
     prepare.mockRestore();
+    toSchema26(db!.getDb()); // the tables the migration reads
     const plan = db!.getDb().prepare(`EXPLAIN QUERY PLAN ${select}`).all().map((row) => (row as { detail: string }).detail).join('; ');
     expect(plan).toMatch(/USING (COVERING )?INDEX idx_unresolved_name/);
     expect(plan).not.toMatch(/SCAN unresolved_refs/);
