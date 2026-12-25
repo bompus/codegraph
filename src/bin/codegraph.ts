@@ -87,6 +87,7 @@ import { getTelemetry, TELEMETRY_DOCS, recordIndexEvent } from '../telemetry';
 // intercept below; `../mcp/early-ppid` is already this file's first import, so
 // src/mcp is in the module graph regardless.
 import { CodeGraphPackageVersion } from '../mcp/version';
+import { installRoot, isCompiled } from '../compiled';
 // Value import, but dependency-free by design so `--help` text can name the
 // default port without dragging node:http into every other subcommand; the
 // server itself is loaded lazily inside the `ui` action. See ui-server/constants.
@@ -125,12 +126,6 @@ async function loadCodeGraph(): Promise<{ default: typeof import('../codegraph')
   }
 }
 
-// Dynamic import helper — tsc compiles import() to require() in CJS mode,
-// which fails for ESM-only packages. This bypasses the transformation.
-// eslint-disable-next-line @typescript-eslint/no-implied-eval
-const importESM = new Function('specifier', 'return import(specifier)') as
-  (specifier: string) => Promise<typeof import('@clack/prompts')>;
-
 // Enforce the supported Node and Bun floors. `engines` in package.json only
 // *warns* on install (unless engine-strict), so hard-block here to actually keep
 // users off unsupported versions. See package.json `engines`.
@@ -163,6 +158,9 @@ function exitWithoutKernel(): void {
 // CPU core with no recovery (#799, #850). Installed before the command branch
 // so it also covers a synchronous throw during startup. See ./fatal-handler.
 installFatalHandlers();
+
+/** This CLI's file on disk, which tells an install's kind. */
+const cliFilename = isCompiled ? path.join(installRoot, 'dist', 'bin', 'codegraph.js') : __filename;
 
 // Check if running with no arguments - run installer
 if (process.argv.length === 2) {
@@ -841,7 +839,7 @@ async function runInit(
   projectPath: string,
   options: { index?: boolean; force?: boolean; verbose?: boolean; yes?: boolean; seed?: boolean; localOnly?: boolean },
 ): Promise<void> {
-  const clack = await importESM('@clack/prompts');
+  const clack = await import('@clack/prompts');
 
   clack.intro('Initializing CodeGraph');
 
@@ -1181,7 +1179,7 @@ program
             return;
           }
 
-          const clack = await importESM('@clack/prompts');
+          const clack = await import('@clack/prompts');
           clack.intro('Indexing project');
 
           // A closure so a re-index (after opting gitignored child repos in, #1156)
@@ -1281,7 +1279,7 @@ program
           return;
         }
 
-        const clack = await importESM('@clack/prompts');
+        const clack = await import('@clack/prompts');
         clack.intro('Syncing CodeGraph');
 
         process.stdout.write(`${colors.dim}${getGlyphs().rail}${colors.reset}\n`);
@@ -1683,7 +1681,7 @@ program
       // Not offered where `codegraph index` would refuse.
       const canAsk = canAskInTerminal(options) && !rebuildInProgress && !unsafeIndexRootReason(projectPath);
       const wanted = await offerReindex(reasons, stats.fileCount, { warn, info, gap: () => console.log() }, canAsk ? async (message, signal) => {
-        const clack = await importESM('@clack/prompts');
+        const clack = await import('@clack/prompts');
         return (await clack.confirm({ message, initialValue: true, signal })) === true;
       } : null);
       if (wanted) await program.parseAsync(['index', projectPath], { from: 'user' });
@@ -2482,7 +2480,7 @@ program
     const found = findNearestCodeGraphRoot(process.cwd());
     if (found) { try { cwdRoot = fs.realpathSync(found); } catch { cwdRoot = found; } }
 
-    const clack = await importESM('@clack/prompts');
+    const clack = await import('@clack/prompts');
     clack.intro('CodeGraph daemons');
     await runDaemonPicker({
       list: listVerifiedDaemons,
@@ -3587,7 +3585,7 @@ program
         location: opts.location as 'global' | 'local' | undefined,
         yes: opts.yes,
         keepCli: opts.keepCli,
-        cliFilename: __filename,
+        cliFilename,
       });
     } catch (err) {
       error(err instanceof Error ? err.message : String(err));
@@ -3660,7 +3658,7 @@ program
   .action(async (versionArg: string | undefined, options: { check?: boolean; force?: boolean }) => {
     const up = await import('../upgrade');
     const method = up.detectInstallMethod({
-      filename: __filename,
+      filename: cliFilename,
       platform: process.platform,
       cwd: process.cwd(),
     });

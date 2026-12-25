@@ -66,6 +66,7 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import { spawn, ChildProcess } from 'child_process';
+import { isCompiled } from '../compiled';
 
 /** Default: 60s — ~300× shorter than the 5h #850 wedge, far longer than any real main-thread block. */
 export const DEFAULT_WATCHDOG_TIMEOUT_MS = 60_000;
@@ -119,6 +120,17 @@ function debug(msg: string): void {
 export interface WatchdogHandle {
   /** Stop heartbeating and shut the watchdog child down. Idempotent. */
   stop(): void;
+}
+
+/** First argument that makes the compiled program (src/bin/compiled.ts) run the watchdog child. */
+export const WATCHDOG_CHILD_COMMAND = 'liveness-watchdog-child';
+
+/** Runs {@link CHILD_SOURCE} in this process: a compiled program has no `-e`. */
+export function runWatchdogChild(): void {
+  // `-e` leaves out the script, so the child's own arguments start at argv[1].
+  process.argv = [process.argv[0]!, ...process.argv.slice(3)];
+  // eslint-disable-next-line @typescript-eslint/no-implied-eval
+  new Function('require', CHILD_SOURCE)(require);
 }
 
 /**
@@ -426,7 +438,7 @@ function spawnWatchdogChild(timeoutMs: number, checkMs: number, capMs: number, p
     // fd 2 so the kill notice lands wherever the parent logs (daemon.log).
     child = spawn(
       process.execPath,
-      ['-e', CHILD_SOURCE, String(process.pid), String(timeoutMs), String(capMs), ...paths],
+      [...(isCompiled ? [WATCHDOG_CHILD_COMMAND] : ['-e', CHILD_SOURCE]), String(process.pid), String(timeoutMs), String(capMs), ...paths],
       {
         stdio: ['pipe', 'ignore', 'inherit'],
         windowsHide: true,

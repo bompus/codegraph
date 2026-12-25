@@ -107,12 +107,6 @@ export function shouldOfferBetaSignup(deps: BetaSignupDeps = {}): boolean {
   return !hasBetaSignupChoice(deps);
 }
 
-// Dynamic import helper — tsc compiles import() to require() in CJS mode,
-// which fails for ESM-only packages (same trick as installer/index.ts).
-// eslint-disable-next-line @typescript-eslint/no-implied-eval
-const importESM = new Function('specifier', 'return import(specifier)') as
-  (specifier: string) => Promise<typeof import('@clack/prompts')>;
-
 /**
  * The full interactive offer: confirm → email → submit → remember. Shared by
  * `codegraph install` (end of a successful install) and `codegraph upgrade`
@@ -125,7 +119,7 @@ const importESM = new Function('specifier', 'return import(specifier)') as
 export async function maybeOfferBetaSignup(deps: BetaSignupDeps = {}): Promise<void> {
   try {
     if (!shouldOfferBetaSignup(deps)) return;
-    const clack = await importESM('@clack/prompts');
+    const clack = await import('@clack/prompts');
 
     const wantsBeta = await clack.confirm({
       message:
