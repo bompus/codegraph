@@ -58,6 +58,20 @@ function configureConnection(db: SqliteDatabase, readOnly = false, compact = fal
 }
 
 /**
+ * Before schema 28 an edge named its symbols by id. A read-only open leaves such
+ * an index as it is, so this connection gets the table queries read now, `links`,
+ * and the row numbers in `edges`, as views of its own.
+ */
+function readOldEdgesAsLinks(db: SqliteDatabase): void {
+  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'edges'").get()) return;
+  db.exec(`
+    CREATE TEMP VIEW edges AS SELECT e.*, s.rowid AS source_seq, t.rowid AS target_seq
+      FROM main.edges e LEFT JOIN main.nodes s ON s.id = e.source LEFT JOIN main.nodes t ON t.id = e.target;
+    CREATE TEMP VIEW links AS SELECT * FROM temp.edges;
+  `);
+}
+
+/**
  * Run the rest of an open on the connection `db`. Its first statements read
  * the file, so a database SQLite cannot use (locked, damaged, not a database,
  * an I/O error) fails here as well as when the connection is made. Such a
@@ -231,7 +245,10 @@ export class DatabaseConnection {
     const conn = new DatabaseConnection(db, dbPath, backend, fts5Available, options.readOnly, options.compactConnection);
     // A concurrent reader must leave migrations, bulk-load repair, and WAL
     // maintenance to the writer, including when versions differ (#1963).
-    if (options.readOnly) return conn;
+    if (options.readOnly) {
+      if (getCurrentVersion(db) < 28) readOldEdgesAsLinks(db);
+      return conn;
+    }
     const currentVersion = getCurrentVersion(db);
 
     if (currentVersion < CURRENT_SCHEMA_VERSION) {

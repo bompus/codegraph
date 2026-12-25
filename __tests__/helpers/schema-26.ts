@@ -6,13 +6,14 @@ const COLUMNS = `id, kind, name, qualified_name, file_path, language, start_line
 
 /**
  * Take an index back to the tables schema 26 and older had: nodes known by id
- * alone, and unresolved_refs a table with the symbol's id and file in each row.
+ * alone, and unresolved_refs and edges tables with symbols' ids in each row.
  * For a test of an older index, or of a migration before version 27.
  */
 export function toSchema26(db: SqliteDatabase): void {
   const triggers = (db.prepare("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'nodes'").all() as Array<{ sql: string }>).map((r) => r.sql);
-  const indexes = (db.prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND tbl_name IN ('nodes', 'refs') AND sql IS NOT NULL").all() as Array<{ sql: string }>)
-    .map((r) => r.sql.replace('ON refs(from_seq,', 'ON unresolved_refs(from_node_id,').replace('ON refs(', 'ON unresolved_refs('));
+  const indexes = (db.prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND tbl_name IN ('nodes', 'refs', 'links') AND sql IS NOT NULL").all() as Array<{ sql: string }>)
+    .map((r) => r.sql.replace('ON refs(from_seq,', 'ON unresolved_refs(from_node_id,').replace('ON refs(', 'ON unresolved_refs(')
+      .replace('ON links(', 'ON edges(').replace('source_seq', 'source').replace('target_seq', 'target'));
   db.pragma('foreign_keys = OFF');
   db.exec(`
     CREATE TABLE nodes_26 (
@@ -31,11 +32,20 @@ export function toSchema26(db: SqliteDatabase): void {
     );
     INSERT INTO refs_26 SELECT id, from_node_id, reference_name, reference_kind, line, col, candidates,
       file_path, language, status, name_tail, failure_reason FROM unresolved_refs;
+    CREATE TABLE edges_26 (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT NOT NULL, target TEXT NOT NULL, kind TEXT NOT NULL, metadata TEXT,
+      line INTEGER, col INTEGER, provenance TEXT DEFAULT NULL,
+      FOREIGN KEY (source) REFERENCES nodes(id) ON DELETE CASCADE, FOREIGN KEY (target) REFERENCES nodes(id) ON DELETE CASCADE
+    );
+    INSERT INTO edges_26 SELECT id, source, target, kind, metadata, line, col, provenance FROM edges;
+    DROP VIEW edges;
+    DROP TABLE links;
     DROP VIEW unresolved_refs;
     DROP TABLE refs;
     DROP TABLE nodes;
     ALTER TABLE nodes_26 RENAME TO nodes;
     ALTER TABLE refs_26 RENAME TO unresolved_refs;
+    ALTER TABLE edges_26 RENAME TO edges;
     ${[...indexes, ...triggers].join(';\n')};
     CREATE INDEX idx_unresolved_file_path ON unresolved_refs(file_path);
     DELETE FROM schema_versions WHERE version >= 27;

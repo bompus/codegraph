@@ -362,8 +362,8 @@ describe('Incremental sync converges to a full rebuild (CG-33)', INDEXING_TIMEOU
       // Strip the stamp off the real edge, leaving the rest of its metadata
       // intact — the shape an index built before the stamp existed has.
       db.prepare(
-        `UPDATE edges SET metadata = json_remove(metadata, '$.refName')
-         WHERE target = ? AND kind = 'calls'`
+        `UPDATE links SET metadata = json_remove(metadata, '$.refName')
+         WHERE target_seq = (SELECT seq FROM nodes WHERE id = ?) AND kind = 'calls'`
       ).run(pct.id);
 
       return {
@@ -700,7 +700,7 @@ export function onPing(): void {}
     const ordinary = readEdges(false).filter(e => e.provenance !== 'heuristic');
     const { db } = createDatabase(path.join(dir, '.codegraph', 'codegraph.db'));
     try {
-      db.exec(`CREATE TRIGGER fail_synthesis BEFORE INSERT ON edges
+      db.exec(`CREATE TRIGGER fail_synthesis BEFORE INSERT ON links
         WHEN NEW.provenance = 'heuristic' BEGIN SELECT RAISE(FAIL, 'publish failed'); END`);
       fs.appendFileSync(path.join(dir, 'wiring.ts'), '// changed registration file\n');
       await cg.sync({ paths: ['wiring.ts'] });

@@ -1372,7 +1372,7 @@ describe('sync pending-reference recovery reporting (#1360)', () => {
     const queries = (cg as unknown as { queries: import('../src/db/queries').QueryBuilder }).queries;
     const caller = cg.searchNodes('caller').find(r => r.node.name === 'caller')!.node;
     const target = cg.searchNodes('target').find(r => r.node.name === 'target')!.node;
-    queries.db.prepare("DELETE FROM edges WHERE source = ? AND target = ? AND kind = 'calls'")
+    queries.db.prepare("DELETE FROM links WHERE source_seq = (SELECT seq FROM nodes WHERE id = ?) AND target_seq = (SELECT seq FROM nodes WHERE id = ?) AND kind = 'calls'")
       .run(caller.id, target.id);
     queries.insertUnresolvedRef({
       fromNodeId: caller.id, referenceName: resolvable ? 'target' : 'missingTarget',

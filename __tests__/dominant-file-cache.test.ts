@@ -99,7 +99,7 @@ describe('dominant file — computed once per index state (#1864)', () => {
     const db = (cg as any).db.getDb();
     db.exec('BEGIN');
     try {
-      db.exec('DELETE FROM edges');
+      db.exec('DELETE FROM links');
       expect(q.getDominantFile()).toBeNull();
     } finally {
       db.exec('ROLLBACK');

@@ -38,7 +38,7 @@ function statusJson(cwd: string): Record<string, unknown> {
 /** The secondary indexes on `edges`, the ones a bulk edge load drops. */
 function edgeIndexes(conn: DatabaseConnection): string[] {
   return (conn.getDb().prepare(
-    "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'edges' AND sql IS NOT NULL"
+    "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name IN ('edges', 'links') AND sql IS NOT NULL"
   ).all() as Array<{ name: string }>).map((r) => r.name).sort();
 }
 

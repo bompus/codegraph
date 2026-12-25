@@ -12,7 +12,7 @@ import { referenceNameTail, MEMBER_TAIL_SQL, MODULE_PARKED_SQL } from './referen
 /**
  * Current schema version
  */
-export const CURRENT_SCHEMA_VERSION = 27;
+export const CURRENT_SCHEMA_VERSION = 28;
 
 /** How long an open waits for a process that is migrating the same index. */
 const MIGRATION_WAIT_MS = 45_000;
@@ -24,6 +24,11 @@ interface Migration {
   version: number;
   description: string;
   up: (db: SqliteDatabase) => void;
+}
+
+/** The statements of schema.sql that `pattern` matches. */
+function schemaDdl(pattern: RegExp): string {
+  return (fs.readFileSync(path.join(__dirname, 'schema.sql'), 'utf-8').match(pattern) ?? []).join('\n');
 }
 
 /**
@@ -532,8 +537,6 @@ CREATE TABLE synth_skips (
     up: (db) => {
       const tables = db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name IN ('nodes', 'unresolved_refs')").get() as { n: number };
       if (tables.n < 2) return;
-      const schema = fs.readFileSync(path.join(__dirname, 'schema.sql'), 'utf-8');
-      const ddl = (pattern: RegExp): string => (schema.match(pattern) ?? []).join('\n');
       // SQLite cannot give a table a primary key, so nodes is copied, with the
       // row numbers nodes_fts knows its rows by. Dropping a table drops its
       // indexes, its planner statistics and its triggers. The triggers come back
@@ -549,7 +552,7 @@ CREATE TABLE synth_skips (
       db.exec(`
         CREATE TABLE nodes_by_seq (${definitions.join(', ')}, seq INTEGER PRIMARY KEY);
         INSERT INTO nodes_by_seq (seq, ${columns}) SELECT rowid, ${columns} FROM nodes ORDER BY rowid;
-        ${ddl(/CREATE TABLE IF NOT EXISTS refs \([\s\S]*?\n\);/)}
+        ${schemaDdl(/CREATE TABLE IF NOT EXISTS refs \([\s\S]*?\n\);/)}
         INSERT INTO refs (id, from_seq, reference_name, reference_kind, line, col, candidates, language, status, name_tail, failure_reason)
           SELECT r.id, n.rowid, r.reference_name, r.reference_kind, r.line, r.col, r.candidates,
                  NULLIF(r.language, n.language), r.status, r.name_tail, r.failure_reason
@@ -557,12 +560,32 @@ CREATE TABLE synth_skips (
         DROP TABLE unresolved_refs;
         DROP TABLE nodes;
         ALTER TABLE nodes_by_seq RENAME TO nodes;
-        ${ddl(/CREATE VIEW IF NOT EXISTS unresolved_refs\b[^;]*;/)}
-        ${ddl(/CREATE INDEX IF NOT EXISTS \w+ ON (nodes|refs)\([^;]*;/g)}
+        ${schemaDdl(/CREATE VIEW IF NOT EXISTS unresolved_refs\b[^;]*;/)}
+        ${schemaDdl(/CREATE INDEX IF NOT EXISTS \w+ ON (nodes|refs)\([^;]*;/g)}
         ${triggers}
         PRAGMA analysis_limit = 1000;
         ANALYZE nodes;
         ANALYZE refs;
+        PRAGMA analysis_limit = 0;
+      `);
+    },
+  },
+  {
+    version: 28,
+    description: 'Keep edges by symbol row number (links), with edges as a view over them',
+    up: (db) => {
+      const tables = db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name IN ('nodes', 'edges')").get() as { n: number };
+      if (tables.n < 2) return;
+      db.exec(`
+        ${schemaDdl(/CREATE TABLE IF NOT EXISTS links \([\s\S]*?\n\);/)}
+        INSERT INTO links (id, source_seq, target_seq, kind, metadata, line, col, provenance)
+          SELECT e.id, s.rowid, t.rowid, e.kind, e.metadata, e.line, e.col, e.provenance
+            FROM edges e JOIN nodes s ON s.id = e.source JOIN nodes t ON t.id = e.target ORDER BY e.id;
+        DROP TABLE edges;
+        ${schemaDdl(/CREATE VIEW IF NOT EXISTS edges\b[^;]*;/)}
+        ${schemaDdl(/CREATE (?:UNIQUE )?INDEX IF NOT EXISTS \w+\s+ON links\([^;]*;/g)}
+        PRAGMA analysis_limit = 1000;
+        ANALYZE links;
         PRAGMA analysis_limit = 0;
       `);
     },

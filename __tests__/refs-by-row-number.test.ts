@@ -1,7 +1,7 @@
 /**
- * Failed references hold their symbol by row number (`refs`), and are read
- * through the view `unresolved_refs`, which adds the symbol's id, file and
- * language. Schema 26 and older wrote those into every row.
+ * Failed references and edges hold their symbols by row number (`refs`,
+ * `links`), and are read through the views `unresolved_refs` and `edges`, which
+ * add the ids. Schema 26 and older wrote ids into every row.
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import * as fs from 'node:fs';
@@ -37,7 +37,7 @@ describe('references by symbol row number', () => {
       reference('alpha', 'util.missing', { filePath: 'src/a.ts', language: 'typescript' }),
       reference('beta', 'NSObject.alloc', { filePath: 'src/b.mm', language: 'objc', line: 7, column: 3, candidates: ['NSObject'] }),
     ]);
-    queries.insertEdges([{ source: 'alpha', target: 'beta', kind: 'calls', line: 4, column: 1 }]);
+    queries.insertEdges([{ source: 'alpha', target: 'beta', kind: 'calls', line: 4, column: 1, metadata: { refName: 'beta' } }]);
     queries.markReferencesFailed([reference('beta', 'NSObject.alloc', { failureReason: 'unknown-receiver' })]);
   });
 
@@ -67,12 +67,16 @@ describe('references by symbol row number', () => {
   it('converts an older index in place: same references, links and search, foreign keys back on', () => {
     queries.deleteNode('gone'); // row numbers no longer start at 1
     const before = byName(queries);
+    const edges = queries.getOutgoingEdges('alpha');
+    expect(edges).toMatchObject([{ source: 'alpha', target: 'beta', kind: 'calls', line: 4, column: 1, metadata: { refName: 'beta' } }]);
     toSchema26(conn.getDb());
     conn.close();
     conn = DatabaseConnection.open(file);
     queries = new QueryBuilder(conn.getDb());
     expect(byName(queries)).toEqual(before);
-    expect(queries.getOutgoingEdges('alpha').map((e) => e.target)).toEqual(['beta']);
+    expect(queries.getOutgoingEdges('alpha')).toEqual(edges);
+    queries.insertEdges(edges);
+    expect(queries.getIncomingEdges('beta')).toEqual(edges); // still told apart from a second one
     expect(queries.searchNodes('beta').map((r) => r.node.id)).toEqual(['beta']);
     expect(conn.getDb().prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name LIKE 'idx_unresolved%' AND tbl_name = 'refs'").all()).toHaveLength(8);
     queries.deleteNode('beta');
@@ -80,6 +84,7 @@ describe('references by symbol row number', () => {
     expect(queries.getOutgoingEdges('alpha')).toEqual([]);
     expect(conn.getDb().prepare('PRAGMA foreign_key_check').all()).toEqual([]);
     expect(conn.getDb().prepare("SELECT DISTINCT tbl FROM sqlite_stat1 WHERE tbl IN ('nodes', 'refs') ORDER BY tbl").all()).toEqual([{ tbl: 'nodes' }, { tbl: 'refs' }]);
+    expect(conn.getDb().prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name LIKE 'idx_edges%' AND tbl_name = 'links'").all()).toHaveLength(5);
   });
 
   // Up to schema 23 search_text did not exist, so an index from then has it last.
@@ -116,5 +121,16 @@ describe('references by symbol row number', () => {
     const found = conn.getDb().prepare("SELECT n.id FROM nodes_fts JOIN nodes n ON n.seq = nodes_fts.rowid WHERE nodes_fts MATCH 'renamed'").all();
     expect(found).toEqual([{ id: 'beta' }]);
     expect(conn.getDb().prepare("SELECT count(*) AS n FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'nodes'").get()).toEqual({ n: 3 });
+  });
+
+  it('reads an older index as it is through a read-only connection', () => {
+    const calls = [queries.getOutgoingEdges('alpha'), queries.countIncomingEdges(['beta']), queries.getDependentFilePaths('src/b.mm'), queries.getStats().edgeCount, queries.getTopDependedOn(5)];
+    expect(calls[2]).toEqual(['src/a.ts']);
+    toSchema26(conn.getDb());
+    conn.close();
+    conn = DatabaseConnection.open(file, { readOnly: true });
+    const old = new QueryBuilder(conn.getDb());
+    expect([old.getOutgoingEdges('alpha'), old.countIncomingEdges(['beta']), old.getDependentFilePaths('src/b.mm'), old.getStats().edgeCount, old.getTopDependedOn(5)]).toEqual(calls);
+    expect(conn.getSchemaVersion()?.version).toBe(26);
   });
 });

@@ -503,7 +503,7 @@ describe('edge traversal order', () => {
       kind, line, column, provenance: 'tree-sitter',
     }));
     for (const insertionOrder of [edges, [...edges].reverse()]) {
-      db.getDb().exec('DELETE FROM edges');
+      db.getDb().exec('DELETE FROM links');
       q.insertEdges(insertionOrder);
       const inserted = insertionOrder.map(edge => [edge[peerKey], edge.kind, edge.line, edge.column]);
       const expected = ['calls', 'imports', 'references'].flatMap(kind => inserted.filter(e => e[1] === kind));
