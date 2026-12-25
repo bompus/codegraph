@@ -444,6 +444,9 @@ impl KernelResolver {
             let mut by_name: HashMap<String, Vec<JsBindingFact>> = HashMap::new();
             let mut heads: HashMap<String, Vec<(Point, Point)>> = HashMap::new();
             let mut queue = vec![tree.root_node()];
+            // By id: looking a field up by its name compares it with each name of the grammar.
+            let field = |name| tree.language().field_id_for_name(name).map_or(0, |id| id.get());
+            let (parameters, parameter) = (field("parameters"), field("parameter"));
             while let Some(node) = queue.pop() {
                 if matches!(
                     node.kind(),
@@ -489,15 +492,16 @@ impl KernelResolver {
                             });
                         }
                 }
-                let head = node.child_by_field_name("parameters")
-                    .or_else(|| node.child_by_field_name("parameter"))
+                let head = node.child_by_field_id(parameters)
+                    .or_else(|| node.child_by_field_id(parameter))
                     .or_else(|| pattern.filter(|_| node.kind() == "for_in_statement"));
                 for name in head.map(pattern_names).unwrap_or_default() {
                     let spans: &mut Vec<_> = heads.entry(source.text()[name.byte_range()].to_string()).or_default();
                     let span = (node.start_position(), node.end_position());
                     if spans.last() != Some(&span) { spans.push(span); }
                 }
-                queue.extend(super::iteration::named_children(node));
+                // A node with no children declares nothing.
+                queue.extend(node.named_children(&mut node.walk()).filter(|child| child.child_count() > 0));
             }
             self.upstream_js_bindings.put(
                 key.clone(),
