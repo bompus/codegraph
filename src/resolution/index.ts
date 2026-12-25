@@ -1656,6 +1656,8 @@ export class ReferenceResolver {
    * its own tables); per-batch work is then a read + a settle call.
    */
   private kernelResolver: KernelResolverLike | null = null;
+  /** Opens another kernel resolver like the last one {@link initKernelResolver} opened. */
+  private reopenKernel: (() => KernelResolverLike) | null = null;
   /**
    * Checkpointed copy of the db file handed to resolver-pool workers' kernel
    * conns — see ensureKernelReaderSnapshot for why it exists. `undefined` =
@@ -1678,7 +1680,20 @@ export class ReferenceResolver {
     queryLookups = false,
   ): void {
     this.closeKernel();
-    this.kernelResolver = this.openKernelResolver(dbPath, generation, supertypesComplete, snapshot, queryLookups);
+    this.reopenKernel = () => this.openKernelResolver(dbPath, generation, supertypesComplete, snapshot, queryLookups);
+    this.kernelResolver = this.reopenKernel();
+  }
+
+  /**
+   * Drop what linking kept: the caches here and those inside the kernel, whose
+   * resolver starts again on the same db file. A pool worker calls this before
+   * its first synthesis pass, which loads its own data and reads few of them.
+   */
+  releaseLinkingCaches(): void {
+    this.clearCaches();
+    if (!this.kernelResolver || !this.reopenKernel) return;
+    this.closeKernel();
+    this.kernelResolver = this.reopenKernel();
   }
 
   /** Whether a kernel over the live db answers node lookups by query rather
