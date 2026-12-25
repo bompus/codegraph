@@ -525,7 +525,7 @@ impl KernelResolver {
         let [only] = returns.as_slice() else { return Ok(None) };
         let Some(value) = children(*only).first().copied().filter(|_| only.parent() == Some(body)) else { return Ok(None) };
         let read = self.value_type(file, value, r, depth, false)?;
-        Ok(read.map(|mut read| { read.from.extend(from); read }))
+        Ok(read.map(|mut read| { read.from.splice(0..0, from); read }))
     }
 
     /// The type of the value `value` is: a call of one project function, a
@@ -718,10 +718,11 @@ impl KernelResolver {
             if let Some(held_node) = &held_node {
                 if held_node.id == node.id { continue; }
                 let Some(files) = self.subtype_files(&node, held_node, r)? else { continue };
-                from.extend(files);
+                from.extend(read.from.iter().cloned().chain(files));
+            } else {
+                // The type's own file too: an edit there can change what it extends.
+                from.extend(read.from.iter().cloned().chain([node.file_path.clone()]));
             }
-            // The type's own file too: an edit there can change what it extends.
-            from.extend(read.from.iter().cloned().chain([node.file_path.clone()]));
             held_node = Some(node);
             narrowed = Some(read);
             asked.clear();
@@ -794,7 +795,9 @@ impl KernelResolver {
         // A type written but not read as one name says nothing a guard can narrow.
         let narrowed = if held.is_none() && typed { None } else { self.narrowed_type(&file, receiver, bind, at, held, r)? };
         let Some(read) = narrowed.or(elsewhere) else { return Ok(None) };
-        self.ts_type_from = read.from.iter().filter(|f| **f != r.file_path).cloned().collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+        // In the order read: a call that links nothing waits for the first, the callee's file.
+        let mut seen = HashSet::new();
+        self.ts_type_from = read.from.iter().filter(|f| **f != r.file_path && seen.insert(f.as_str())).cloned().collect();
         self.member_of_read(&read, method, r)
     }
 

@@ -260,4 +260,25 @@ describe("a callback's untyped parameter takes its callee's declared type", () =
     const fresh = await index({ ...files, 'src/helpers.ts': edited });
     expect(methodCalls(fresh.graph, 'src/use.test.ts')).toEqual(synced);
   }, 90_000);
+
+  it("a sync links a call that had nothing to link to when the callee's file gives the parameter a project type", async () => {
+    // The type's file comes before the callee's by name; the call waits for the callee's.
+    const helpers = "import type { KeyPress } from './athing';\nexport function withKey(run: (event: KeyPress) => void): void {\n  run(null as never);\n}\n";
+    const files = {
+      'package.json': JSON.stringify({ name: 'app' }),
+      'src/athing.ts': 'export interface KeyPress extends KeyboardEvent {}\n',
+      'src/thing.ts': 'export class Thing {\n  preventDefault(): void {}\n}\nexport class Other {\n  preventDefault(): void {}\n}\n',
+      'src/zhelpers.ts': helpers,
+      'src/use.ts': "import { withKey } from './zhelpers';\nexport function use(): void {\n  withKey((event) => {\n    event.preventDefault();\n  });\n}\n",
+    };
+    const { graph, root } = await index(files);
+    expect(methodCalls(graph, 'src/use.ts')).toEqual([]);
+    const edited = helpers.replace("{ KeyPress } from './athing'", "{ Thing } from './thing'").replace('event: KeyPress', 'event: Thing');
+    write(root, { 'src/zhelpers.ts': edited });
+    await graph.sync();
+    const synced = methodCalls(graph, 'src/use.ts');
+    expect(synced).toEqual(['4 event.preventDefault -> Thing::preventDefault 0.9']);
+    const fresh = await index({ ...files, 'src/zhelpers.ts': edited });
+    expect(methodCalls(fresh.graph, 'src/use.ts')).toEqual(synced);
+  }, 90_000);
 });
