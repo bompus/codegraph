@@ -44,7 +44,7 @@ import { isTestPath } from '../../search/query-utils';
 import { recordSkip, skipped } from '../synth-skips';
 import { declaredDependencies, dependsOn } from './package-deps';
 import { joinPaths } from './express';
-import { callRefs, closesOnLine, handlerRefs, scanCall, topLevelArgs, type ScriptLanguage } from './script-calls';
+import { callRefs, closesOnLine, handlerRefs, regexLiteralEndAt, scanCall, topLevelArgs, type ScriptLanguage } from './script-calls';
 
 const SCRIPT_FILE = /\.(?:[cm]?[jt]sx?)$/;
 
@@ -248,6 +248,7 @@ function blockEnd(search: string, at: number): number {
   for (let i = at; i < search.length; i++) {
     if (search[i] === '{') depth++;
     else if (search[i] === '}' && depth-- === 0) return i;
+    else if (search[i] === '/') i = Math.max(i, regexLiteralEndAt(search, i));
   }
   return search.length;
 }
