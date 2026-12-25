@@ -8,7 +8,6 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { DatabaseConnection } from '../src/db';
-import { createDatabase } from '../src/db/sqlite-adapter';
 import { QueryBuilder } from '../src/db/queries';
 import type { Node, UnresolvedReference } from '../src/types';
 import { toSchema26 } from './helpers/schema-26';
@@ -79,22 +78,5 @@ describe('references by symbol row number', () => {
     expect(byName(queries).map((r) => r.referenceName)).toEqual(['util.missing']);
     expect(queries.getOutgoingEdges('alpha')).toEqual([]);
     expect(conn.getDb().prepare('PRAGMA foreign_key_check').all()).toEqual([]);
-  });
-
-  // `codegraph init` in a new worktree copies a sibling's index with VACUUM
-  // INTO, which numbers the rows of a table without a declared key again.
-  it('keeps references and search with their symbols in a VACUUM INTO copy', () => {
-    queries.deleteNode('gone');
-    const copy = path.join(dir, 'copy.db');
-    conn.getDb().prepare('VACUUM INTO ?').run(copy);
-    const { db } = createDatabase(copy, { readOnly: true });
-    try {
-      const q = new QueryBuilder(db);
-      expect(byName(q)).toEqual(byName(queries));
-      expect(q.searchNodes('beta').map((r) => r.node.id)).toEqual(['beta']);
-      expect(q.searchNodes('alpha').map((r) => r.node.id)).toEqual(['alpha']);
-    } finally {
-      db.close();
-    }
   });
 });

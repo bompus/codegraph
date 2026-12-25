@@ -17,8 +17,7 @@ VALUES (1, strftime('%s', 'now') * 1000, 'Initial schema');
 -- =============================================================================
 
 -- Nodes: Code symbols (functions, classes, variables, etc.)
--- `seq` is the row number, declared so that VACUUM keeps it: nodes_fts and refs
--- point at it.
+-- `seq` is the row number nodes_fts and refs point at.
 CREATE TABLE IF NOT EXISTS nodes (
     seq INTEGER PRIMARY KEY,
     id TEXT NOT NULL UNIQUE,

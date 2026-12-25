@@ -57,6 +57,18 @@ Every fresh index of a build had the same node and edge counts.
 | supabase | 126,755 / 332,768 | 136,141 / 312,190 | +9% |
 | n8n | 316,317 / 1,239,576 | 325,276 / 1,244,191 | +9% |
 
+Later that day the fork changed how it stores references that found no target. Indexed again with that build, same node and edge counts, against the same upstream databases:
+
+| Corpus | Upstream database | Fork database before | Fork database after | After against upstream |
+|---|---:|---:|---:|---:|
+| gin | 9.0 MB | 9.7 MB | 8.1 MB | −10% |
+| Alamofire | 17.0 MB | 17.7 MB | 14.0 MB | −18% |
+| pretix | 131 MB | 134 MB | 103 MB | −21% |
+| CPython | 523 MB | 582 MB | 514 MB | −2% |
+| discourse | 428 MB | 425 MB | 353 MB | −17% |
+| supabase | 401 MB | 437 MB | 373 MB | −7% |
+| n8n | 1,543 MB | 1,681 MB | 1,312 MB | −15% |
+
 How many of the links that only one build has are right was not graded in this run.
 
 ## Rejected runs
