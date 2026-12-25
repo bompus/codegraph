@@ -887,6 +887,8 @@ impl KernelResolver {
         let Some((receiver, method)) = r.reference_name.split_once('.') else { return Ok(None) };
         let word = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '$');
         if !word(receiver) || !word(method) || matches!(receiver, "this" | "super") { return Ok(None); }
+        // An imported receiver, `Effect.succeed()`, has no declaration here to read.
+        if !self.js_may_bind(&r.file_path, receiver) { return Ok(None); }
         let Some(file) = self.flow_file(&r.file_path, &r.language, r) else { return Ok(None) };
         let Some(line) = file.source.get((r.line - 1).max(0) as usize) else { return Ok(None) };
         let at = file.line_start(r.line) + names::js_unit_to_byte(line, r.column.max(0) as usize);
