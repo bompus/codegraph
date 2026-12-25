@@ -852,6 +852,10 @@ export class ReferenceResolver {
           language: ref.language,
         }));
       },
+      scanFile: (filePath) => {
+        if (this.fileCache.has(filePath)) return this.fileCache.get(filePath) ?? null;
+        try { return readSourceText(path.join(this.projectRoot, filePath), 'latin1'); } catch { return null; }
+      },
       cppTemplates: {
         classWritten: (written, place, declared = false) => {
           const hit = (this.kernelResolver ?? this.liveKernel(1)).cppClassWritten(written, place, declared);
@@ -2422,7 +2426,7 @@ export class ReferenceResolver {
     const scoped = gateRustScope(gateTypeParameter(settled, ref, this.context), ref, this.context);
     const result = gateSuperSelfCall(scoped, ref, this.context);
     if (result && outcome.typeFrom?.length) result.metadata = { ...result.metadata, typeFrom: outcome.typeFrom };
-    if (!result) ref.nameTail = importBindingTail(ref, this.context, outcome.typeHead);
+    if (!result) ref.nameTail = importBindingTail(ref, this.context, outcome.typeHead, outcome.typeFrom?.[0]);
     return { ref, result };
   }
 

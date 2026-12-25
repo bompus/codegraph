@@ -1,0 +1,506 @@
+/**
+ * A C++ template parameter reaches the classes the template is instantiated
+ * with.
+ *
+ * `Txn::PutEntity(…)` in rocksdb's `template <typename Txn> class
+ * SecondaryIndexMixin` is a member of whatever class the template is given, so
+ * no lookup at the call can answer it, and the resolver leaves it failed. What
+ * decides the target is written elsewhere, in
+ * `new SecondaryIndexMixin<WriteCommittedTxn>(…)`, and with several
+ * instantiations each really runs its own. So this is a whole-graph pass over
+ * the references that failed: one reference gets one edge per class the
+ * project writes as the argument.
+ *
+ *  - The template that declares the parameter is the class template around the
+ *    reference or, for a member defined outside its class, the one whose head
+ *    matches `C<T>::`. What goes through a function template's parameter, or
+ *    through a class template that has specializations, is left alone.
+ *  - Its instantiations are wherever `Name<…>` is written and `Name` is that
+ *    class by C++ lookup: a base clause, a variable, member or `new`, an
+ *    alias, `template class Name<Foo>;`.
+ *  - An argument that is itself a parameter of a template around the site is
+ *    followed to that template's instantiations, a few hops at most.
+ *  - An argument is a project class by the lookup a declared type gets, in a
+ *    file that sees it. Anything else (`std::string`, `int`, a pointer) gives
+ *    no edge, and takes nothing from the other instantiations.
+ *  - The member must be that class's own or inherited.
+ *
+ * The argument's site is the edge's `registeredAt`: a file holding only an
+ * instantiation is what the edge depends on, so a sync that touches it runs
+ * this pass again. A reference with no answer stays failed.
+ */
+import type { Edge, EdgeKind, Node } from '../types';
+import type { QueryBuilder } from '../db/queries';
+import { isCppFileName } from '../extraction/grammars';
+import type { CppPlace } from '../extraction/kernel/loader';
+import type { MaybeYield } from './cooperative-yield';
+import type { ResolutionContext, UnresolvedRef } from './types';
+import {
+  addNamesBeforeAngle, argumentsBetween, closingAngle, cppCodeText, cppNamespaceBlocks, cppTemplateHeads, cppTypeNamesDeclared, cppTypeSegments,
+  isGlobalCppName, qualifiersBefore, stripCppTemplateArguments, type CppNamespaceBlock, type CppTemplateParameter,
+} from './cpp-template-text';
+import { escapeRegExp } from '../utils';
+import { LRUCache } from './lru-cache';
+import { makeLineAt } from './synth-utils';
+
+/**
+ * How many classes one parameter may reach before it reaches none. A template
+ * written with more than this is a container or a test helper, whose every
+ * instantiation is no hop a flow takes. A template over the cap gets no edges,
+ * not some.
+ */
+export const CPP_TEMPLATE_ARGUMENT_CAP = 40;
+
+/**
+ * How many files may write a class template's name before it reaches nothing
+ * either. The classes a template reaches can only be known by reading all of
+ * them, so on a very large project a name like `SmallVector`, in tens of
+ * thousands of files, would cost every template of its kind a walk over them
+ * all. It is decided from what `read` has counted, before any is read.
+ */
+export const CPP_TEMPLATE_SITE_CAP = 1024;
+
+/** How many templates an argument is followed through, from a parameter to the parameter it is written as. */
+const MAX_TEMPLATE_HOPS = 4;
+/** How much text before a `Name<` tells what is written there: a template head, at most. */
+const HEAD_WINDOW = 400;
+/** How many files' text and declarations are kept: every file of most projects, and a bound on the rest. */
+const MAX_FILES_HELD = 4096;
+
+const CLASS_KINDS: ReadonlySet<string> = new Set(['class', 'struct', 'union']);
+const FUNCTION_KINDS: ReadonlySet<string> = new Set(['function', 'method']);
+/** What a template argument is written in, and so what a site can sit in. */
+const DECLARATION_KINDS: ReadonlySet<string> = new Set([...CLASS_KINDS, ...FUNCTION_KINDS, 'type_alias', 'variable', 'constant']);
+const IDENTIFIER = /^[A-Za-z_]\w*$/;
+/** What may stand beside a class keyword: an attribute, `__declspec(…)`, `alignas(…)`, an export macro. */
+const CLASS_SPECIFIER = String.raw`(?:\[\[[^\]]*\]\]\s*|(?:__attribute__|__declspec|alignas)\s*\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)\s*|[A-Z][A-Z0-9_]*(?:\s*\([^()]*\)\s*|\s+))`;
+/** A class head right before a name: `struct EXPORT ns::`. */
+const CLASS_HEAD = new RegExp(String.raw`\b(?:class|struct|union)\b\s*${CLASS_SPECIFIER}*(?:[\w:]+::\s*)?$`);
+/** The template head a class keyword follows: `template <class T> EXPORT `. */
+const HEAD_BEFORE_CLASS = new RegExp(String.raw`\btemplate\s*<[^;{}]*>\s*${CLASS_SPECIFIER}*$`);
+
+/** A template's head, as the declaration it belongs to writes it. */
+interface Template {
+  /** One per template, whichever declaration of it a reference is in. */
+  key: string;
+  kind: 'class' | 'alias' | 'function';
+  node: Node;
+  parameters: readonly CppTemplateParameter[];
+}
+
+/** A parameter of a template. */
+interface Slot {
+  template: Template;
+  index: number;
+}
+
+/** Where a type name is written. */
+interface Place extends CppPlace {
+  /** The templates around it, innermost first. */
+  templates: readonly Template[];
+  /** The names that are parameters there, those of a head no node holds as well. */
+  parameters: ReadonlySet<string>;
+}
+
+/** A template argument as written. */
+interface Argument {
+  text: string;
+  place: Place;
+}
+
+/** What a template's name is written as across the project: the arguments of each site, or null once it is specialized. */
+type Instantiations = ReadonlyArray<readonly Argument[]> | null;
+
+const slotKey = (slot: Slot): string => `${slot.template.key}#${slot.index}`;
+const scopeOf = (qualified: string): string => qualified.slice(0, Math.max(0, qualified.lastIndexOf('::')));
+const endOf = (n: Node): number => n.endLine ?? n.startLine;
+
+/** Do the arguments a declaration writes for its template repeat its head: `C<T, U>` under `template <class T, class U>`? */
+const isOwnHead = (args: readonly string[], head: readonly CppTemplateParameter[]): boolean =>
+  args.length === head.length && args.every((a, k) => a.replace(/\s*\.\.\.$/, '') === head[k]!.name);
+
+class TemplateInstantiations {
+  private readonly sources = new LRUCache<string, { text: string; lineAt: (offset: number) => number; blocks?: CppNamespaceBlock[] } | null>(MAX_FILES_HELD);
+  private readonly declarations = new LRUCache<string, Node[]>(MAX_FILES_HELD);
+  private readonly templates = new Map<string, readonly Template[]>();
+  private readonly written = new Map<string, Instantiations>();
+  private readonly seen = new Map<string, boolean>();
+  private readonly includers = new Map<string, ReadonlySet<string>>();
+  private includedBy: Map<string, string[]> | null = null;
+  /** The C and C++ files that write each name before a `<`. */
+  private readonly filesNaming = new Map<string, string[]>();
+  private scanned = 0;
+
+  constructor(
+    private readonly queries: QueryBuilder,
+    private readonly ctx: ResolutionContext,
+    private readonly lookups: NonNullable<ResolutionContext['cppTemplates']>,
+    private readonly onYield: MaybeYield,
+  ) {}
+
+  /** Read every C and C++ file once for the names it writes before a `<`, and return the names each file that uses templates declares as a parameter or an alias. */
+  async read(): Promise<Map<string, ReadonlySet<string>>> {
+    const declared = new Map<string, ReadonlySet<string>>();
+    for (const file of this.ctx.getAllFiles()) {
+      if (!isCppFileName(file)) continue;
+      if ((++this.scanned & 63) === 0) await this.onYield();
+      const text = this.ctx.scanFile ? this.ctx.scanFile(file) : this.ctx.readFile(file);
+      if (!text) continue;
+      const names = new Set<string>();
+      addNamesBeforeAngle(text, names);
+      for (const name of names) {
+        const list = this.filesNaming.get(name);
+        if (list) list.push(file);
+        // (A copy: V8 keeps a whole text alive for a part of it.)
+        else this.filesNaming.set(`_${name}`.slice(1), [file]);
+      }
+      if (text.includes('template')) declared.set(file, new Set([...cppTypeNamesDeclared(text)].map((n) => `_${n}`.slice(1))));
+    }
+    return declared;
+  }
+
+  private lines(file: string): readonly string[] {
+    return this.ctx.getFileLines?.(file) ?? this.ctx.readFile(file)?.split(/\r?\n/) ?? [];
+  }
+
+  private source(file: string) {
+    let source = this.sources.get(file);
+    if (source === undefined) {
+      const raw = this.ctx.readFile(file);
+      const text = raw === null ? null : cppCodeText(raw);
+      source = text === null ? null : { text, lineAt: makeLineAt(text, 1) };
+      this.sources.set(file, source);
+    }
+    return source;
+  }
+
+  /** The declaration of a class or function around `node`, whose lines hold it, in the scope its qualified name gives. */
+  private declarationAround(node: Node): Node | null {
+    for (let scope = scopeOf(node.qualifiedName); scope; scope = scopeOf(scope)) {
+      const around = this.ctx.getNodesByQualifiedName(scope).find((n) =>
+        n.id !== node.id && (CLASS_KINDS.has(n.kind) || FUNCTION_KINDS.has(n.kind)) && n.filePath === node.filePath &&
+        n.startLine <= node.startLine && endOf(n) >= endOf(node));
+      if (around) return around;
+    }
+    return null;
+  }
+
+  private headsOf(node: Node): CppTemplateParameter[][] {
+    return cppTemplateHeads(this.lines(node.filePath), node.startLine, node.startColumn);
+  }
+
+  private classTemplate(decl: Node, parameters: readonly CppTemplateParameter[]): Template {
+    return { key: `class:${decl.qualifiedName}@${decl.filePath}`, kind: 'class', node: decl, parameters };
+  }
+
+  /**
+   * The class templates a definition outside its class writes in its
+   * declarator (`template <class T> void C<T>::f()`), innermost first, after a
+   * member template's own head. (A specialization's arguments are no head.)
+   */
+  private outOfLineTemplates(node: Node, heads: ReadonlyArray<readonly CppTemplateParameter[]>): Template[] {
+    const text = this.lines(node.filePath).slice(node.startLine - 1, node.startLine + 11).join('\n').slice(node.startColumn);
+    const name = new RegExp(String.raw`(?:::\s*(?:template\s+)?~?${escapeRegExp(node.name)}\s*[({<:]|::\s*${escapeRegExp(node.name)}\b)`).exec(text);
+    const written = name ? qualifiersBefore(text, name.index + 2).filter((q) => q.args) : [];
+    const out: Template[] = [];
+    if (heads.length !== written.length && heads.length !== written.length + 1) return out;
+    if (heads.length === written.length + 1) out.push({ key: `own:${node.id}`, kind: CLASS_KINDS.has(node.kind) ? 'class' : 'function', node, parameters: heads[heads.length - 1]! });
+    const segments = node.qualifiedName.split('::');
+    for (let i = written.length - 1; i >= 0; i--) {
+      const { name: owner, args } = written[i]!;
+      const at = segments.lastIndexOf(owner, segments.length - 2);
+      const decls = at < 0 ? [] : this.ctx.getNodesByQualifiedName(segments.slice(0, at + 1).join('::')).filter((n) => CLASS_KINDS.has(n.kind));
+      const decl = decls.find((n) => n.filePath === node.filePath) ?? decls.find((n) => this.sees(node.filePath, n));
+      if (decl && isOwnHead(args!, heads[i]!)) out.push(this.classTemplate(decl, heads[i]!));
+    }
+    return out;
+  }
+
+  /** The templates around a declaration, innermost first, each with the parameters its body sees. */
+  templatesAround(node: Node): readonly Template[] {
+    const hit = this.templates.get(node.id);
+    if (hit) return hit;
+    const out: Template[] = [];
+    this.templates.set(node.id, out);
+    const heads = this.headsOf(node);
+    const around = this.declarationAround(node);
+    if (heads.length > 0) {
+      const own = heads[heads.length - 1]!;
+      const text = (this.lines(node.filePath)[node.startLine - 1] ?? '').slice(node.startColumn);
+      if (CLASS_KINDS.has(node.kind)) {
+        // `template <class T> struct List<T>::Node {`: its head is `List`'s.
+        if (/^(?:class|struct|union)\s[^{;]*>\s*::/.test(text)) out.push(...this.outOfLineTemplates(node, heads));
+        else out.push(this.classTemplate(node, own));
+      } else if (node.kind === 'type_alias') out.push({ key: `alias:${node.qualifiedName}@${node.filePath}`, kind: 'alias', node, parameters: own });
+      else if (FUNCTION_KINDS.has(node.kind)) {
+        if (around || !scopeOf(node.qualifiedName)) out.push({ key: `own:${node.id}`, kind: 'function', node, parameters: own });
+        else out.push(...this.outOfLineTemplates(node, heads));
+      }
+    }
+    if (around) out.push(...this.templatesAround(around));
+    return out;
+  }
+
+  slotNamed(name: string, templates: readonly Template[]): Slot | null {
+    for (const template of templates) {
+      const index = template.parameters.findIndex((p) => p.name === name);
+      if (index >= 0) return { template, index };
+    }
+    return null;
+  }
+
+  /** The tightest declaration whose lines hold `line`. */
+  private declarationAt(file: string, line: number): Node | null {
+    let decls = this.declarations.get(file);
+    if (!decls) {
+      decls = this.ctx.getNodesInFile(file).filter((n) => DECLARATION_KINDS.has(n.kind) && (n.language === 'cpp' || n.language === 'c'));
+      this.declarations.set(file, decls);
+    }
+    let best: Node | null = null;
+    for (const n of decls) {
+      if (n.startLine > line || endOf(n) < line) continue;
+      if (!best || n.startLine > best.startLine || (n.startLine === best.startLine && endOf(n) < endOf(best))) best = n;
+    }
+    return best;
+  }
+
+  /** The namespace at `offset`, outside every declaration: the index holds no node for one. */
+  private namespaceAt(file: string, offset: number, line: number): string {
+    const source = this.source(file)!;
+    let path: readonly string[] = [];
+    for (const block of (source.blocks ??= cppNamespaceBlocks(source.text))) {
+      if (block.start > offset) break;
+      if (offset < block.end) path = block.path;
+    }
+    const macros = this.lookups.namespaceFrames(file).filter((f) => f.start <= line && f.end >= line).flatMap((f) => f.path);
+    return [...macros, ...path].join('::');
+  }
+
+  /** Where a declaration writes a name at `line`. */
+  private placeIn(around: Node, line: number): Place {
+    const templates = this.templatesAround(around);
+    return {
+      filePath: around.filePath, line, column: 0, fromNodeId: around.id, templates,
+      scope: CLASS_KINDS.has(around.kind) ? around.qualifiedName : scopeOf(around.qualifiedName),
+      parameters: new Set(templates.flatMap((t) => t.parameters.flatMap((p) => (p.name ? [p.name] : [])))),
+    };
+  }
+
+  /** Where the text at `offset` of `file` is written. */
+  private placeAt(file: string, offset: number): Place {
+    const { text, lineAt } = this.source(file)!;
+    const line = lineAt(offset);
+    const around = this.declarationAt(file, line);
+    const place: Place = around ? this.placeIn(around, line)
+      : { filePath: file, line, column: 0, fromNodeId: '', templates: [], parameters: new Set(), scope: this.namespaceAt(file, offset, line) };
+    // A head no node holds: a prototype's, or a default's in a head.
+    const before = text.slice(Math.max(0, offset - HEAD_WINDOW), offset);
+    const statement = before.slice(Math.max(before.lastIndexOf(';'), before.lastIndexOf('{'), before.lastIndexOf('}')) + 1);
+    if (statement.includes('template')) place.parameters = new Set([...place.parameters, ...cppTypeNamesDeclared(`${statement}>`)]);
+    return place;
+  }
+
+  /** Every file that includes `file`, directly or through others, by the include edges the graph holds. */
+  private includersOf(file: string): ReadonlySet<string> {
+    const hit = this.includers.get(file);
+    if (hit) return hit;
+    if (!this.includedBy) {
+      this.includedBy = new Map();
+      for (const { source, target } of this.queries.getCppIncludeEdges()) {
+        const list = this.includedBy.get(target);
+        if (list) list.push(source);
+        else this.includedBy.set(target, [source]);
+      }
+    }
+    const found = new Set<string>();
+    const queue = [file];
+    for (let i = 0; i < queue.length; i++) {
+      for (const source of this.includedBy.get(queue[i]!) ?? []) {
+        if (found.has(source)) continue;
+        found.add(source);
+        queue.push(source);
+      }
+    }
+    this.includers.set(file, found);
+    return found;
+  }
+
+  /**
+   * Can code in `file` see `decl`: its own, what it includes, or a header
+   * beside it in one translation unit? A project's vendored copy of itself
+   * declares the same names, and nothing it declares is any other file's.
+   */
+  private sees(file: string, decl: Node): boolean {
+    if (decl.filePath === file) return true;
+    const key = `${file}\0${decl.filePath}`;
+    let seen = this.seen.get(key);
+    if (seen === undefined) {
+      const includers = this.includersOf(decl.filePath);
+      seen = includers.has(file) || this.includersOf(file).has(decl.filePath) || [...this.includersOf(file)].some((unit) => includers.has(unit));
+      this.seen.set(key, seen);
+    }
+    return seen;
+  }
+
+  /** Is the line a preprocessor directive, or a continuation of one? */
+  private isDirective(file: string, line: number): boolean {
+    const lines = this.lines(file);
+    let at = line - 1;
+    while (at > 0 && /\\\s*$/.test(lines[at - 1] ?? '')) at--;
+    return /^\s*#/.test(lines[at] ?? '');
+  }
+
+  /** What C++ lookup finds for a name written at a place: null for a parameter there, or a name no project class has. */
+  private named(written: string, place: Place, declared = false): Node | null {
+    const head = cppTypeSegments(written)?.[0];
+    if (!head || (place.parameters.has(head) && !isGlobalCppName(written))) return null;
+    const found = this.lookups.classWritten(written, place, declared);
+    return found?.exact ? found.node : null;
+  }
+
+  /** The arguments of every `name<…>` a class or alias template is written as, in file and offset order; null when it has specializations. */
+  private async writtenAs(template: Template): Promise<Instantiations> {
+    const hit = this.written.get(template.key);
+    if (hit !== undefined) return hit;
+    const out: Argument[][] = [];
+    const { name } = template.node;
+    let specialized = false;
+    for (const file of this.filesNaming.get(name) ?? []) {
+      if ((++this.scanned & 15) === 0) await this.onYield();
+      const source = this.source(file);
+      if (!source) continue;
+      const { text } = source;
+      for (const m of text.matchAll(new RegExp(String.raw`(?<!\w)${escapeRegExp(name)}\s*<`, 'g'))) {
+        const at = m.index!;
+        const open = at + m[0].length - 1;
+        const close = closingAngle(text, open);
+        const before = text.slice(Math.max(0, at - HEAD_WINDOW), at);
+        // (`x.get<Foo>()` and `p->get<Foo>()` call a member template.)
+        if (close < 0 || /(?:\.|->)\s*(?:template\s+)?$/.test(before) || /\bfriend\s+(?:class|struct)\s+[\w:\s]*$/.test(before)) continue;
+        if (this.isDirective(file, source.lineAt(at))) continue;
+        const place = this.placeAt(file, at);
+        const found = this.named([...qualifiersBefore(text, at).map((q) => q.name), name].join('::'), place, template.kind === 'alias');
+        if (found?.qualifiedName !== template.node.qualifiedName || !this.sees(file, template.node)) continue;
+        // `template class Name<Foo>;` instantiates; `template <…> class Name<T*> {` specializes.
+        const keyword = CLASS_HEAD.exec(before);
+        if (keyword && /^\s*(?:[{;]|:(?!:)|final\b)/.test(text.slice(close + 1, close + 8)) && HEAD_BEFORE_CLASS.test(before.slice(0, keyword.index))) specialized = true;
+        else out.push(argumentsBetween(text, open, close).map((a) => ({ text: a.text, place: { ...place, line: source.lineAt(a.offset) } })));
+      }
+    }
+    const result = specialized ? null : out;
+    this.written.set(template.key, result);
+    return result;
+  }
+
+  /** The arguments each instantiation gives a parameter, its default for one it doesn't write; null when they aren't read. */
+  private async argumentsOf({ template, index }: Slot): Promise<Argument[] | null> {
+    if (template.kind === 'function') return [];
+    if ((this.filesNaming.get(template.node.name)?.length ?? 0) > CPP_TEMPLATE_SITE_CAP) return null;
+    const parameter = template.parameters[index]!;
+    const decl = template.node;
+    const fallback: Argument[] = parameter.fallback === null ? [] : [{ text: parameter.fallback, place: this.placeIn(decl, decl.startLine) }];
+    return (await this.writtenAs(template))?.flatMap((args) => {
+      if (parameter.pack) return args.slice(index);
+      return args[index] ? [args[index]!] : fallback;
+    }) ?? null;
+  }
+
+  /**
+   * The classes a parameter reaches, each once, with the argument that writes
+   * it: those its own instantiations write, then those of each template whose
+   * parameter they pass on, a hop at a time and each parameter once, so a
+   * cycle ends. It stops past the class cap, and gives null at a template
+   * whose instantiations aren't read.
+   */
+  async classesOf(start: Slot): Promise<Map<string, { node: Node; at: Argument }> | null> {
+    const classes = new Map<string, { node: Node; at: Argument }>();
+    const seen = new Set([slotKey(start)]);
+    let frontier = [start];
+    for (let hop = 0; hop <= MAX_TEMPLATE_HOPS && frontier.length > 0; hop++) {
+      const next: Slot[] = [];
+      for (const slot of frontier) {
+        const args = await this.argumentsOf(slot);
+        if (!args) return null;
+        for (const arg of args) {
+          const text = arg.text.replace(/\s*\.\.\.$/, '').trim();
+          const name = text.replace(/\b(?:const|volatile|typename)\b/g, ' ').trim();
+          const outer = IDENTIFIER.test(name) ? this.slotNamed(name, arg.place.templates) : null;
+          if (outer) {
+            if (!seen.has(slotKey(outer))) next.push(outer);
+            seen.add(slotKey(outer));
+            continue;
+          }
+          const node = this.classWritten(text, arg.place);
+          if (node && !classes.has(node.id)) classes.set(node.id, { node, at: arg });
+          if (classes.size > CPP_TEMPLATE_ARGUMENT_CAP) return classes;
+        }
+      }
+      frontier = next;
+    }
+    return classes;
+  }
+
+  /** The project class an argument names, or null: a class local to the function that writes it first. */
+  private classWritten(text: string, place: Place): Node | null {
+    if (/[&*()[\]]|\bdecltype\b/.test(stripCppTemplateArguments(text))) return null;
+    const segments = cppTypeSegments(text);
+    if (!segments) return null;
+    const fn = place.fromNodeId ? this.ctx.getNodeById?.(place.fromNodeId) : null;
+    if (segments.length === 1 && !isGlobalCppName(text) && fn && FUNCTION_KINDS.has(fn.kind)) {
+      const local = this.ctx.getNodesInFile(place.filePath).filter((n) => CLASS_KINDS.has(n.kind) && n.name === segments[0] &&
+        n.startLine >= fn.startLine && endOf(n) <= endOf(fn) && n.startLine <= place.line);
+      if (local.length > 0) return local[local.length - 1]!;
+    }
+    const found = this.named(text, place);
+    return found && CLASS_KINDS.has(found.kind) && this.sees(place.filePath, found) ? found : null;
+  }
+}
+
+const position = (a: UnresolvedRef, b: UnresolvedRef): number =>
+  (a.filePath < b.filePath ? -1 : a.filePath > b.filePath ? 1 : 0) || a.line - b.line || a.column - b.column ||
+  (a.referenceName < b.referenceName ? -1 : a.referenceName > b.referenceName ? 1 : 0) || (a.referenceKind < b.referenceKind ? -1 : a.referenceKind > b.referenceKind ? 1 : 0);
+
+/** One edge per class a failed reference through a template parameter reaches (see the top of this file). Reads the graph and source only. */
+export async function cppTemplateArgumentEdges(queries: QueryBuilder, ctx: ResolutionContext, onYield: MaybeYield): Promise<Edge[]> {
+  if (!ctx.cppTemplates) return [];
+  const reader = new TemplateInstantiations(queries, ctx, ctx.cppTemplates, onYield);
+  // The names in a file's template heads: most references go no further.
+  const declared = await reader.read();
+  if (declared.size === 0) return [];
+  const refs: UnresolvedRef[] = [];
+  for (const ref of queries.iterateFailedCppMemberReferences([...declared.keys()])) {
+    if (declared.get(ref.filePath as string)!.has(ref.referenceName.split('::')[0]!)) refs.push(ref as UnresolvedRef);
+  }
+  const groups = new Map<string, { slot: Slot; refs: UnresolvedRef[] }>();
+  for (const ref of refs.sort(position)) {
+    const caller = ctx.getNodeById?.(ref.fromNodeId);
+    if (!caller || !/^[A-Za-z_]\w*::(?:\s*template\s+)?[A-Za-z_]\w*$/.test(ref.referenceName)) continue;
+    const slot = reader.slotNamed(ref.referenceName.split('::')[0]!, reader.templatesAround(caller));
+    if (!slot) continue;
+    const group = groups.get(slotKey(slot));
+    if (group) group.refs.push(ref);
+    else groups.set(slotKey(slot), { slot, refs: [ref] });
+  }
+  const edges: Edge[] = [];
+  for (const { slot, refs: through } of groups.values()) {
+    await onYield();
+    const classes = await reader.classesOf(slot);
+    if (!classes || classes.size > CPP_TEMPLATE_ARGUMENT_CAP) continue;
+    for (const ref of through) {
+      const [parameter, member] = ref.referenceName.split(/::(?:\s*template\s+)?/) as [string, string];
+      const kind: EdgeKind = ref.referenceKind === 'function_ref' ? 'references' : 'calls';
+      for (const { node, at } of classes.values()) {
+        const target = ctx.cppTemplates.classMethod(node, member, ref);
+        if (!target || target.id === ref.fromNodeId) continue;
+        edges.push({
+          source: ref.fromNodeId, target: target.id, kind, line: ref.line, column: ref.column, provenance: 'heuristic',
+          metadata: {
+            synthesizedBy: 'cpp-template-argument', via: parameter, argument: node.name, registeredAt: `${at.place.filePath}:${at.place.line}`,
+            ...(ref.referenceKind === 'function_ref' ? { fnRef: true } : {}),
+          },
+        });
+      }
+    }
+  }
+  return edges;
+}

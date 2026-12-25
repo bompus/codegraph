@@ -13,7 +13,7 @@ import { CROSS_PROCESS_LINKS, PARTLY_CROSS_PROCESS_LINKS } from '../src/resoluti
 
 /** Both sides run in one program: a native module in its own app, an event a process sends itself. */
 const WITHIN_ONE_PROGRAM = [
-  'angular-binding', 'angular-event', 'angular-router-link', 'angular-template', 'arkui-emitter', 'arkui-route', 'arkui-state', 'callback', 'closure-collection', 'const-alias', 'cpp-override', 'drupal-hook',
+  'angular-binding', 'angular-event', 'angular-router-link', 'angular-template', 'arkui-emitter', 'arkui-route', 'arkui-state', 'callback', 'closure-collection', 'const-alias', 'cpp-override', 'cpp-template-argument', 'drupal-hook',
   'erlang-behaviour', 'erlang-gen-server', 'event-emitter', 'expo-cross-platform', 'expo-router-return',
   'fabric-native-impl', 'flutter-build', 'flutter-nav', 'fn-pointer-dispatch', 'gin-middleware-chain', 'go-func-field', 'go-grpc-stub-impl', 'go-implements', 'go-method-contains', 'goframe-route', 'interface-impl',
   'jsx-render', 'kotlin-expect-actual', 'laravel-event', 'mediatr-dispatch', 'mybatis-java-xml', 'next-link',
