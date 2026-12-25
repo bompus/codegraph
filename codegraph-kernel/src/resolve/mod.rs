@@ -921,6 +921,8 @@ pub struct KernelResolver {
     python_via_local: bool,
     /// How many loop and `with` targets are being read for one another.
     python_target_depth: usize,
+    /// The project def a Python receiver's binding names: file, name, binding line.
+    python_receiver_defs: HashMap<(String, String, i64), Option<Arc<KNode>>>,
     /// kotlinFileScope, by file.
     declared_member_memo: HashMap<(String, String), Option<String>>,
     declared_member_lines: HashMap<String, Rc<Vec<(String, usize)>>>,
@@ -1327,6 +1329,7 @@ impl KernelResolver {
             kotlin_alias_depth: 0,
             python_via_local: false,
             python_target_depth: 0,
+            python_receiver_defs: HashMap::new(),
             py_descendants_memo: HashMap::new(),
             py_bases_memo: HashMap::new(),
             cpp_visible_memo: None,
@@ -1436,6 +1439,7 @@ impl KernelResolver {
         self.python_local = None;
         self.python_expression = None;
         self.python_attributes.clear();
+        self.python_receiver_defs.clear();
         self.vb = Default::default();
     }
 

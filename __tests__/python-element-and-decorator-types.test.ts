@@ -242,6 +242,10 @@ describe("the issue's repro (#3445)", () => {
   it('a variable named after no class is typed the same way', () => {
     expect(methodCalls('src/use.py', 'other_name')).toEqual(['Parameter::describe']);
   });
+
+  it("a decorated function is what its decorator's `-> T` names", () => {
+    expect(methodCalls('src/cmd.py', 'run')).toEqual(['Command::invoke']);
+  });
 });
 
 describe('an element type read from one declaration', () => {
@@ -274,5 +278,21 @@ describe('a variable nothing types links nothing', () => {
   it('a parameter or a local named like the decorated function is not that function', () => {
     expect(methodCalls('src/more.py', 'param_named_cli')).toEqual([]);
     expect(methodCalls('src/more.py', 'local_named_cli')).toEqual(['CliRunner::invoke']);
+  });
+});
+
+describe('a receiver that names a def', () => {
+  it('is typed by its decorator from another module and inside a function too', () => {
+    expect(methodCalls('src/more.py', 'imported_def')).toEqual(['Command::invoke']);
+    expect(methodCalls('src/more.py', 'nested_def')).toEqual(['Command::invoke']);
+  });
+
+  it('is no class named like it: a decorator factory, a library decorator, no decorator', () => {
+    expect(methodCalls('src/more.py', 'defs_nothing_types')).toEqual([]);
+    expect(methodCalls('src/more.py', 'nested_factory')).toEqual([]);
+  });
+
+  it('links nothing where the decorator says nothing, even a method only one class has', () => {
+    expect(methodCalls('src/more.py', 'one_method_of_the_name')).toEqual([]);
   });
 });
