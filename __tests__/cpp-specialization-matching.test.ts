@@ -78,6 +78,34 @@ describe('the specialization an instantiation takes', () => {
       'app::Traits<app::Box<Plain>> x;',
       'app::Traits<struct ::app::Box<Fancy>> y;',
     ], ['Run: Fancy::Make', 'Run: Plain::Make']],
+    ['fills the default it reads with the instantiation it takes', [
+      'template <class T> struct Box {};',
+      'template <class T, class U = Box<T>> struct Traits { void Primary() { T::Make(); } };',
+      'template <class T, class V> struct Traits<T*, Box<V>> { void Inner() { V::Make(); } };',
+      'Traits<Plain*> x;',
+      'Traits<Fancy, int> y;',
+    ], ['Primary: Fancy::Make']],
+    ['fills a default that is another parameter', [
+      'template <class T, class U = T> struct Traits { };',
+      'template <class T, class V> struct Traits<T*, V*> { void Inner() { V::Make(); } };',
+      'Traits<Plain*> x;',
+    ], ['Inner: Plain::Make']],
+    ['takes its shape under const and a scope', [
+      'namespace app {',
+      'template <class T> struct Box {};',
+      'template <class T> struct Traits { void Primary() { T::Make(); } };',
+      'template <class T> struct Traits<const Box<T>> { void Run() { T::Make(); } };',
+      '}',
+      'app::Traits<const app::Box<Plain>> x;',
+    ], ['Run: Plain::Make']],
+    ['has one argument where its shape has one', [
+      'template <class... T> struct Box {};',
+      'template <class T> struct Traits { };',
+      'template <class T> struct Traits<Box<T>> { void One() { T::Make(); } };',
+      'template <class T, class U, class V> struct Traits<Box<T, U, V>> { void Three() { T::Make(); V::Make(); } };',
+      'Traits<Box<Plain, int>> x;',
+      'Traits<Box<Fancy, Box<int, int>, Plain>> y;',
+    ], ['Three: Fancy::Make', 'Three: Plain::Make']],
   ])('%s', async (_what, code, expected) => {
     const { cg } = await indexed({ 'all.cc': `${TYPES}${lines(...(code as string[]))}` });
     expect(reached(cg)).toEqual(expected);
