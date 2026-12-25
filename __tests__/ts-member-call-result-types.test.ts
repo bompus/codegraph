@@ -179,6 +179,26 @@ describe('a local a member call fills in takes the type the member returns (#342
     }
   });
 
+  it('reads an inherited member only where its supertypes agree on what it returns', async () => {
+    const { graph } = await index({
+      'src/shapes.ts': SHAPES,
+      'src/other.ts': OTHER,
+      'src/apis.ts':
+        "import type { MakerApi, Shape } from './shapes';\nimport type { Circle } from './other';\n" +
+        'export interface Sized {\n\tmake(size: number): Circle;\n}\n' +
+        'export interface Loaded {\n\tmake(): Circle;\n\tmake(size: number): Circle;\n}\n' +
+        'export interface Second {\n\tmake(): Shape;\n}\n' +
+        'export interface Left extends MakerApi {}\nexport interface Right extends MakerApi {}\n' +
+        'export interface Differs extends Sized, MakerApi {}\nexport interface Overloaded extends Loaded, MakerApi {}\n' +
+        'export interface Diamond extends Left, Right {}\nexport interface Both extends Second, MakerApi {}\n',
+      'src/use.ts':
+        "import type { Differs, Overloaded, Diamond, Both } from './apis';\n" +
+        ['Differs', 'Overloaded', 'Diamond', 'Both'].map((t) => `export function in${t}(m: ${t}) {\n\tconst s = m.make();\n\treturn s.area();\n}\n`).join(''),
+    });
+    for (const fn of ['inDiffers', 'inOverloaded']) expect(calls(graph, fn, 'area'), fn).toEqual([]);
+    for (const fn of ['inDiamond', 'inBoth']) expect(calls(graph, fn, 'area'), fn).toEqual(['Shape::area (src/shapes.ts:2) 0.9']);
+  });
+
   it('a sync re-reads the call when the file of an alias points it at another type', async () => {
     const files = {
       'src/shapes.ts': SHAPES + 'export interface Solid {\n\tarea(): number;\n}\nexport class SolidMaker {\n\tmake(): Solid {\n\t\treturn {area: () => 1};\n\t}\n}\n',
