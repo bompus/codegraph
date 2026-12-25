@@ -963,7 +963,7 @@ mod tests {
 
     #[test]
     fn receiver_position_uses_its_line_and_utf16_column() {
-        let source = SourceFile::new(vec!["// header".into(), "/* 🦊 */ kit".into(), "  .helper();".into()]);
+        let source = SourceFile::new("// header\n/* 🦊 */ kit\n  .helper();".into());
         let byte = source.text().find("kit").unwrap();
         assert_eq!(token_position(&source, byte), Some((2, 9)));
         assert_eq!(token_position(&source, source.text().find("helper").unwrap()), Some((3, 3)));

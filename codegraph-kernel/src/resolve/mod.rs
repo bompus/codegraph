@@ -419,11 +419,12 @@ fn node_span(node: tree_sitter::Node<'_>) -> NodeSpan {
 type NodeView = (bool, bool);
 type LineTypeKey = (String, i64, bool, NodeView);
 
-/// A cached source file: its lines (what the TS fileCache holds), plus
-/// whole-file derivations computed on first use instead of once per ref.
+/// A cached source file: its text, plus its lines and other whole-file
+/// derivations, computed on first use instead of once per ref.
 pub(super) struct SourceFile {
-    lines: Vec<String>,
-    text: OnceCell<String>,
+    /// With `\n` for every line break.
+    text: String,
+    lines: OnceCell<Vec<String>>,
     rust_uses: OnceCell<HashMap<String, String>>,
     rust_scope_uses: OnceCell<name_scope::RustScopeUses>,
     java_static_imports: OnceCell<name_scope::JavaStaticImports>,
@@ -477,10 +478,10 @@ pub(super) struct SourceFile {
 }
 
 impl SourceFile {
-    fn new(lines: Vec<String>) -> Self {
+    fn new(text: String) -> Self {
         SourceFile {
-            lines,
-            text: OnceCell::new(),
+            text: if text.contains("\r\n") { text.replace("\r\n", "\n") } else { text },
+            lines: OnceCell::new(),
             rust_uses: OnceCell::new(),
             rust_scope_uses: OnceCell::new(),
             java_static_imports: OnceCell::new(),
@@ -515,21 +516,24 @@ impl SourceFile {
         }
     }
 
-    /// The lines rejoined with `\n` (CRLF already normalized).
     pub(super) fn text(&self) -> &str {
-        self.text.get_or_init(|| self.lines.join("\n"))
+        &self.text
+    }
+
+    fn lines(&self) -> &Vec<String> {
+        self.lines.get_or_init(|| self.text.split('\n').map(str::to_string).collect())
     }
 
     /// The 0-based line, or None past the file's end.
     pub(super) fn line(&self, i: usize) -> Option<&str> {
-        self.lines.get(i).map(String::as_str)
+        self.lines().get(i).map(String::as_str)
     }
 
     /// The UTF-16 units before 0-based line `i`; the text's end past the last.
     fn units_before_line(&self, i: usize) -> i64 {
         let sums = self.line_units.get_or_init(|| {
             let mut sums = vec![0i64];
-            for line in &self.lines {
+            for line in self.lines() {
                 sums.push(sums[sums.len() - 1] + utf16_len(line) as i64 + 1);
             }
             sums
@@ -549,8 +553,9 @@ impl SourceFile {
             return hit.clone();
         }
         let finder = memchr::memmem::Finder::new(needle.as_bytes());
-        let hits: Rc<[u32]> = (0..self.lines.len() as u32)
-            .filter(|&i| finder.find(self.lines[i as usize].as_bytes()).is_some())
+        let lines = self.lines();
+        let hits: Rc<[u32]> = (0..lines.len() as u32)
+            .filter(|&i| finder.find(lines[i as usize].as_bytes()).is_some())
             .collect();
         self.needle_lines.borrow_mut().insert(needle.to_string(), hits.clone());
         hits
@@ -593,13 +598,13 @@ impl SourceFile {
     /// The file's Python statements and the scopes they run in
     /// (bound::PyFile).
     pub(super) fn python_file(&self) -> &bound::PyFile {
-        self.python_file.get_or_init(|| bound::PyFile::new(&self.lines))
+        self.python_file.get_or_init(|| bound::PyFile::new(self.lines()))
     }
 
     /// [`Self::python_file`] with f- and t-string field expressions kept as
     /// code.
     pub(super) fn python_field_file(&self) -> &bound::PyFile {
-        self.python_field_file.get_or_init(|| bound::PyFile::with_field_code(&self.lines))
+        self.python_field_file.get_or_init(|| bound::PyFile::with_field_code(self.lines()))
     }
 
     /// The file's PHP `namespace` and header `use` imports (phpFileScope).
@@ -618,7 +623,7 @@ impl SourceFile {
 impl std::ops::Deref for SourceFile {
     type Target = Vec<String>;
     fn deref(&self) -> &Vec<String> {
-        &self.lines
+        self.lines()
     }
 }
 
@@ -1915,7 +1920,7 @@ mod tests {
         for prefix in ["R", "u8R", "uR", "UR", "LR"] {
             for delimiter in ["", "payload"] {
                 let text = format!("Slice *ptr;\nauto text = {prefix}\"{delimiter}(\nWidget *ptr;\n){delimiter}\";\nptr->size();");
-                let source = SourceFile::new(text.lines().map(str::to_string).collect());
+                let source = SourceFile::new(text);
                 let code = source.cpp_code_lines();
                 assert_eq!(code.len(), 5);
                 assert_eq!(code[0], "Slice *ptr;");

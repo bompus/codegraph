@@ -1590,7 +1590,7 @@ impl KernelResolver {
                 return Ok(None);
             };
             let start = (decl.start_line - 1) as usize;
-            let stop = (decl.start_line as usize + 30).min(src.lines.len());
+            let stop = (decl.start_line as usize + 30).min(src.len());
             for l in start..stop {
                 let Some(text) = src.line(l) else { break };
                 match text.find('{') {
@@ -1858,7 +1858,7 @@ impl KernelResolver {
             return Ok(header);
         };
         let start = (decl.start_line - 1) as usize;
-        let stop = (decl.start_line as usize + 30).min(src.lines.len());
+        let stop = (decl.start_line as usize + 30).min(src.len());
         for l in start..stop {
             let Some(text) = src.line(l) else { break };
             match text.find('{') {

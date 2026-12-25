@@ -608,7 +608,7 @@ pub(super) fn cpp_macro_method_head(n: &KNode) -> Option<&str> {
 
 /// The expansion `head` of a method a macro defines, parsed as a definition of its own.
 pub(super) fn cpp_macro_method_tree(head: &str) -> Option<(Rc<SourceFile>, tree_sitter::Tree)> {
-    let source = Rc::new(SourceFile::new(vec![format!("{head} {{}}")]));
+    let source = Rc::new(SourceFile::new(format!("{head} {{}}")));
     let text = super::cpp_annotations::cpp_without_annotations(source.text()).into_owned();
     let tree = crate::tree::parse_with_cached_parser(&text, "cpp").ok()?;
     Some((source, tree))
