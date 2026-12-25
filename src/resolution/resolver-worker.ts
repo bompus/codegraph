@@ -46,6 +46,8 @@ port.postMessage({
 let db: SqliteDatabase | null = null;
 let queries: QueryBuilder | null = null;
 let resolver: ReferenceResolver | null = null;
+/** Whether the resolver still holds what linking filled its caches with. */
+let linked = false;
 
 type InMessage =
   | { type: 'open'; dbPath: string; projectRoot: string; kernelDbPath?: string | null; kernelGeneration?: string; supertypesComplete?: boolean; frameworks?: string[] }
@@ -123,6 +125,7 @@ port.on('message', (msg: InMessage) => {
       }
       case 'resolve': {
         if (!resolver) throw new Error('resolver-worker: resolve before open');
+        linked = true;
         const tRes = Date.now();
         const out = resolver.resolveListForAdmission(msg.refs);
         if (process.env.CODEGRAPH_SYNTH_TIMINGS) console.error(`[pool-timing] worker resolve: ${msg.refs.length} refs in ${Date.now() - tRes}ms`);
@@ -162,6 +165,10 @@ port.on('message', (msg: InMessage) => {
         if (!resolver || !queries) throw new Error('resolver-worker: synth before open');
         const pass = SYNTH_PASSES.find((p) => p.name === msg.pass);
         if (!pass) throw new Error(`resolver-worker: unknown synth pass '${msg.pass}'`);
+        if (linked) {
+          resolver.releaseLinkingCaches();
+          linked = false;
+        }
         const q = queries;
         const r = resolver;
         void (async () => {
