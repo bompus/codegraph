@@ -26,11 +26,6 @@ describe('HTTP framework declarations', () => {
       'GET /users/:id',
     ],
     [
-      'Elysia',
-      "import { Elysia } from 'elysia'; new Elysia().get('/users', handler, { beforeHandle: auth })",
-      'GET /users',
-    ],
-    [
       'Fastify',
       "import Fastify from 'fastify'; const api = Fastify(); api.get('/users', { schema: {} }, handler)",
       'GET /users',
@@ -142,11 +137,10 @@ api.route({method:'PUT',url:'/c',handler(req,reply){ save(req); }});`);
     ).toEqual(['ANY /x']);
   });
 
-  it('keeps static Elysia responses and uses the f property of Vixeny route objects', () => {
-    const result = extract(`import {Elysia} from 'elysia'; import {wrap} from 'vixeny';
-new Elysia().get('/text', 'ok').route('PUT','/object',{ok:true},{beforeHandle:auth});
+  it('uses the f property of Vixeny route objects', () => {
+    const result = extract(`import {wrap} from 'vixeny';
 wrap()().route({method:'PATCH',path:'/v',f:handler,resolve:{x:{f:unrelated}}});`);
-    expect(result.nodes.map((n) => n.name)).toEqual(['GET /text', 'PUT /object', 'PATCH /v']);
+    expect(result.nodes.map((n) => n.name)).toEqual(['PATCH /v']);
     expect(result.references.map((r) => r.referenceName)).toEqual(['handler']);
   });
 
@@ -188,11 +182,6 @@ const root=new Hono(); root.route('/book',child); child.get('/late',handler);`),
   });
 
   it('applies scoped group/register prefixes and isolates callback parameters', () => {
-    expect(
-      names(
-        `import {Elysia} from 'elysia'; new Elysia({prefix:'/api'}).group('/v1', app => app.get('/x',handler)).get('/y',handler)`,
-      ),
-    ).toEqual(['GET /api/v1/x', 'GET /api/y']);
     expect(
       names(
         `import Fastify from 'fastify'; const api=Fastify(); api.register(async (instance) => { instance.get('/x',handler) }, {prefix:'/api'});`,
@@ -237,11 +226,8 @@ api.get('/real',handler);`),
 
   it('leaves dynamic paths, prefixes, and spread options unresolved', () => {
     expect(
-      names(`import {Elysia} from 'elysia'; import Fastify from 'fastify';
-new Elysia({prefix:env.PREFIX}).get('/x',handler);
-new Elysia().group(prefix, app=>app.get('/y',handler));
-new Elysia().get('/'+id,handler);
-new Elysia({...config}).get('/unknown-prefix',handler);
+      names(`import {Hono} from 'hono'; import Fastify from 'fastify';
+new Hono().get('/'+id,handler);
 Fastify().register(app=>app.get('/unknown-prefix',handler), options);
 Fastify().route({method:'GET',url:'/x',handler,...options});`),
     ).toEqual([]);

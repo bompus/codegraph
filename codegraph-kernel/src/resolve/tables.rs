@@ -402,7 +402,7 @@ pub(super) fn framework_claims_reference(framework: &str, name: &str) -> bool {
             vue_nav_re().is_match(name) || name.starts_with("import:") || name.starts_with("layout:")
         }
         "vue" => name.starts_with("page-component:"),
-        "aspnet" | "express" | "expo-modules" | "expo-modules-js" | "fabric-view" | "fastapi" | "flask"
+        "aspnet" | "elysia" | "express" | "expo-modules" | "expo-modules-js" | "fabric-view" | "fastapi" | "flask"
         | "go" | "goframe" | "http-routing" | "nestjs" | "nuxt" | "react-router-files" | "redwood"
         | "rust" | "svelte"
         | "swiftui" | "uikit" => false,
