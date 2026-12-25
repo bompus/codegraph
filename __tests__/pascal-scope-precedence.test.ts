@@ -21,6 +21,7 @@ const FILES: Record<string, string> = {
   'CSay.pas': 'unit CSay;\ninterface\nprocedure Say; overload;\nprocedure Say(const S: string); overload;\nimplementation\nprocedure Say;\nbegin\nend;\nprocedure Say(const S: string);\nbegin\nend;\nend.\n',
   'NearerUsed.pas': 'unit NearerUsed;\ninterface\nuses BSay, CSay;\ntype\n  TNoise = class\n    procedure Say(const S: string);\n  end;\n  TNearerUsed = class\n    procedure Run;\n  end;\nimplementation\nprocedure TNoise.Say(const S: string);\nbegin\nend;\nprocedure TNearerUsed.Run;\nbegin\n  Say(\'x\');\nend;\nend.\n',
   'NearerOwn.pas': 'unit NearerOwn;\ninterface\nuses BSay;\nprocedure Say(const S: string);\ntype\n  TNoise = class\n    procedure Say(const S: string);\n  end;\n  TNearerOwn = class\n    procedure Run;\n  end;\nimplementation\nprocedure TNoise.Say(const S: string);\nbegin\nend;\nprocedure Say(const S: string);\nbegin\nend;\nprocedure TNearerOwn.Run;\nbegin\n  Say(\'x\');\nend;\nend.\n',
+  'FieldNamed.pas': 'unit FieldNamed;\ninterface\nuses BSay, ASay;\ntype\n  TNoise = class\n    Say: Integer;\n  end;\n  TFieldNamed = class\n    procedure Run;\n  end;\nimplementation\nprocedure TFieldNamed.Run;\nbegin\n  Say(\'x\');\nend;\nend.\n',
   'Vault.pas': 'unit Vault;\ninterface\ntype\n  TConn = class\n    procedure Secret(N: Integer);\n  end;\nprocedure Open(N: Integer);\nimplementation\nprocedure TConn.Secret(N: Integer);\nbegin\nend;\nprocedure Secret(N: Integer);\nbegin\nend;\nprocedure Open(N: Integer);\nbegin\nend;\nend.\n',
   'Private.pas': 'unit Private;\ninterface\nuses Vault;\ntype\n  TPrivate = class\n    procedure Run;\n  end;\nimplementation\nprocedure TPrivate.Run;\nbegin\n  Secret(1);\nend;\nend.\n',
   'Public.pas': 'unit Public;\ninterface\nuses Vault;\ntype\n  TPublic = class\n    procedure Run;\n  end;\nimplementation\nprocedure TPublic.Run;\nbegin\n  Open(1);\nend;\nend.\n',
@@ -56,6 +57,8 @@ describe('which declaration a bare Pascal call means', () => {
     // (Of two that fit, the nearer unit's.)
     ['TNearerUsed::Run', ['Say@CSay.pas']],
     ['TNearerOwn::Run', ['Say@NearerOwn.pas']],
+    // (A field of another class called that changes nothing.)
+    ['TFieldNamed::Run', ['Say@BSay.pas']],
     // (A method of the name in the interface exports no routine.)
     ['TPrivate::Run', []],
     ['TPublic::Run', ['Open@Vault.pas']],
