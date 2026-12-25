@@ -92,6 +92,38 @@ def own_parameter():
 
     cli.invoke()
 `,
+  // Imports from a package that hide the file's own defs of those names.
+  'own.py': `from cmd import Command
+
+
+def command(f) -> Command:
+    return Command()
+
+
+@command
+def tool():
+    pass
+
+
+def hidden_decorator():
+    from ext_lib import command
+
+    @command
+    def cli():
+        pass
+
+    cli.invoke()
+
+
+def hidden_receiver():
+    from ext_lib import tool
+
+    tool.invoke()
+
+
+def visible():
+    tool.invoke()
+`,
 };
 
 describe('a decorated def and the bindings of its names', () => {
@@ -117,8 +149,12 @@ describe('a decorated def and the bindings of its names', () => {
     ['nested_decorator', ['Group::invoke']],
     ['decorator_parameter', []],
     ['own_parameter', ['Command::invoke']],
+    // (A package's import hides the file's own def of the name.)
+    ['hidden_decorator', []],
+    ['hidden_receiver', []],
+    ['visible', ['Command::invoke']],
   ])('%s calls %j', (caller, expected) => {
-    const from = cg!.getNodesInFile('app.py').find((n) => n.name === caller)!;
+    const from = ['app.py', 'own.py'].flatMap((file) => cg!.getNodesInFile(file)).find((n) => n.name === caller)!;
     const calls = cg!.getOutgoingEdges(from.id).filter((e) => e.kind === 'calls').map((e) => cg!.getNode(e.target)!);
     expect(calls.filter((n) => n.name === 'invoke').map((n) => n.qualifiedName)).toEqual(expected);
   });

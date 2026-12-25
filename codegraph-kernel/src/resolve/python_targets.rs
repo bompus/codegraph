@@ -357,7 +357,8 @@ impl KernelResolver {
         }
         let named = match &binding.node_id {
             Some(id) => self.node_by_id(id)?,
-            None if binding.kind == "import" => self.python_factory_function(name, site)?,
+            // (An import never means the file's own def of that name.)
+            None if binding.kind == "import" => self.python_factory_function(name, site)?.filter(|n| n.file_path != site.file_path),
             None => None,
         };
         Ok(named.filter(|n| matches!(n.kind.as_str(), "function" | "method")))
