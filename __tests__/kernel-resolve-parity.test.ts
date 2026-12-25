@@ -546,10 +546,10 @@ describe.skipIf(!kernelBuilt)('kernel resolver (Phase 4)', () => {
     // extraction leaves them, from the already-indexed call sites.
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const db = (cg as any).db.db as import('node:sqlite').DatabaseSync;
-    const runFn = cg.getNodesByKind('function').find((n) => n.name === 'run')!.id;
+    const runFn = cg.getNodesByKind('function').find((n) => n.name === 'run' && n.filePath === 'src/main.ts')!.id;
     const goFn = cg.getNodesByKind('function').find((n) => n.name === 'go')!.id;
     const ins = db.prepare(
-      "INSERT INTO unresolved_refs (from_node_id, reference_name, reference_kind, line, col, file_path, language, status) VALUES (?,?,?,?,?,?,?,'pending')",
+      "INSERT INTO refs (from_seq, reference_name, reference_kind, line, col, language, status) VALUES ((SELECT seq FROM nodes WHERE id = ?1 AND file_path = ?6), ?2, ?3, ?4, ?5, ?7, 'pending')",
     );
     ins.run(runFn, 'helper', 'calls', 5, 2, 'src/main.ts', 'typescript');
     ins.run(runFn, 'console.log', 'calls', 9, 2, 'src/main.ts', 'typescript');
@@ -683,7 +683,7 @@ describe.skipIf(!kernelBuilt)('kernel resolver (Phase 4)', () => {
     const nodeId = (name: string, file: string, kind = 'function') =>
       byName(name, kind).find((n) => n.filePath.endsWith(file))!.id;
     const ins = db.prepare(
-      "INSERT INTO unresolved_refs (from_node_id, reference_name, reference_kind, line, col, file_path, language, status) VALUES (?,?,?,?,?,?,?,'pending')",
+      "INSERT INTO refs (from_seq, reference_name, reference_kind, line, col, language, status) VALUES ((SELECT seq FROM nodes WHERE id = ?1 AND file_path = ?6), ?2, ?3, ?4, ?5, ?7, 'pending')",
     );
     const seed = (from: string, name: string, file: string, lang: string, kind = 'function_ref', line = 1) =>
       ins.run(from, name, kind, line, 0, file, lang);
@@ -1483,7 +1483,7 @@ describe.skipIf(!kernelBuilt)('kernel resolver (Phase 4)', () => {
     const nodeId = (name: string, file: string, kind = 'function') =>
       cg!.getNodesByKind(kind).find((n) => n.name === name && n.filePath.endsWith(file))!.id;
     const ins = db.prepare(
-      "INSERT INTO unresolved_refs (from_node_id, reference_name, reference_kind, line, col, file_path, language, status) VALUES (?,?,?,?,?,?,?,'pending')",
+      "INSERT INTO refs (from_seq, reference_name, reference_kind, line, col, language, status) VALUES ((SELECT seq FROM nodes WHERE id = ?1 AND file_path = ?6), ?2, ?3, ?4, ?5, ?7, 'pending')",
     );
     const seed = (from: string, name: string, file: string, lang: string, kind: string, line: number) =>
       ins.run(from, name, kind, line, 0, file, lang);
@@ -1563,12 +1563,12 @@ describe.skipIf(!kernelBuilt)('kernel resolver (Phase 4)', () => {
     cg = await CodeGraph.init(tempDir, { index: true });
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const db = (cg as any).db.db as import('node:sqlite').DatabaseSync;
-    const runFn = cg.getNodesByKind('function').find((n) => n.name === 'run')!.id;
+    const runFn = cg.getNodesByKind('function').find((n) => n.name === 'run' && n.filePath === 'src/main.ts')!.id;
     db.prepare(
-      "INSERT INTO unresolved_refs (from_node_id, reference_name, reference_kind, line, col, file_path, language, status) VALUES (?,?,?,?,?,?,?,'pending')",
+      "INSERT INTO refs (from_seq, reference_name, reference_kind, line, col, language, status) VALUES ((SELECT seq FROM nodes WHERE id = ?1 AND file_path = ?6), ?2, ?3, ?4, ?5, ?7, 'pending')",
     ).run(runFn, 'neverDeclared', 'calls', 5, 2, 'src/main.ts', 'typescript');
     db.prepare(
-      "INSERT INTO unresolved_refs (from_node_id, reference_name, reference_kind, line, col, file_path, language, status) VALUES (?,?,?,?,?,?,?,'pending')",
+      "INSERT INTO refs (from_seq, reference_name, reference_kind, line, col, language, status) VALUES ((SELECT seq FROM nodes WHERE id = ?1 AND file_path = ?6), ?2, ?3, ?4, ?5, ?7, 'pending')",
     ).run(runFn, 'navigate', 'calls', 6, 2, 'src/main.ts', 'typescript');
 
     const config = {

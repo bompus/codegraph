@@ -8,7 +8,6 @@
 
 import type { Edge, Language, Node, UnresolvedReference } from '../types';
 import type { QueryBuilder } from './queries';
-import { referenceNameTail } from './reference-tail';
 import type { SqliteDatabase, SqliteStatement } from './sqlite-adapter';
 
 /** One call a language's code makes, as the pass reads it. */
@@ -51,7 +50,8 @@ type CallEdgeRow = { id: number; source: string; target: string; line: number | 
 type FailedCallRow = { id: number; from_node_id: string; line: number; col: number; reference_name: string; file_path: string; candidates: string | null };
 
 /** How a failed row says a parameter flow ruled its guess out. */
-const FLOW_MARK = '["parameter-flow"]';
+const FLOW_CANDIDATES = ['parameter-flow'];
+const FLOW_MARK = JSON.stringify(FLOW_CANDIDATES);
 /** Set once a pass has written to the index. */
 const FLOW_MARK_KEY = 'parameter_flows';
 
@@ -77,7 +77,7 @@ const CALLS_OF_NAME = `SELECT e.id, e.source, e.target, e.line, e.col, e.metadat
 const FAILED_CALL_COLUMNS = 'SELECT id, from_node_id, line, col, reference_name, file_path, candidates FROM unresolved_refs';
 const FAILED_CALL_SITE = `${FAILED_CALL_COLUMNS} WHERE status = 'failed' AND reference_kind = 'calls' AND language = ?`;
 const FAILED_CALLS_OF_NAME = `${FAILED_CALL_SITE} AND name_tail = ?`;
-const FAILED_CALLS_BY = `${FAILED_CALL_COLUMNS} INDEXED BY idx_unresolved_from_name
+const FAILED_CALLS_BY = `${FAILED_CALL_COLUMNS}
   WHERE from_node_id = ? AND status = 'failed' AND reference_kind = 'calls' AND language = ? ORDER BY id`;
 
 /**
@@ -255,17 +255,10 @@ export class ParameterFlowQueries {
    * reference back through resolution.
    */
   replaceEdgesWithFlowMarkedRefs(edgeIds: number[], refs: UnresolvedReference[]): void {
-    const insert = this.db.prepare(
-      `INSERT INTO unresolved_refs (from_node_id, reference_name, reference_kind, line, col, candidates, file_path, language, status, name_tail)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'failed', ?)`
-    );
     if (refs.length === 0) return;
     this.db.transaction(() => {
       this.queries.deleteEdgesByIds(edgeIds);
-      for (const ref of refs) {
-        insert.run(ref.fromNodeId, ref.referenceName, ref.referenceKind, ref.line, ref.column, FLOW_MARK, ref.filePath ?? '', ref.language ?? 'unknown',
-          referenceNameTail(ref.referenceName, ref.referenceKind));
-      }
+      this.queries.insertUnresolvedRefsBatch(refs.map((ref) => ({ ...ref, candidates: FLOW_CANDIDATES })), 'failed');
     })();
   }
 

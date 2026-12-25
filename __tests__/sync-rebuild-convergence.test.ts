@@ -206,7 +206,7 @@ describe('Incremental sync converges to a full rebuild (CG-33)', INDEXING_TIMEOU
         .get() as { source: string; target: string; kind: string };
       db.exec(
         `CREATE TRIGGER interrupt_pct_requeue
-         BEFORE INSERT ON unresolved_refs
+         BEFORE INSERT ON refs
          WHEN NEW.reference_name = 'pct'
          BEGIN
            SELECT RAISE(ABORT, 'forced rebind interruption');

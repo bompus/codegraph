@@ -4,13 +4,18 @@
  * Schema versioning and migration support.
  */
 
+import * as fs from 'fs';
+import * as path from 'path';
 import { SqliteDatabase } from './sqlite-adapter';
 import { referenceNameTail, MEMBER_TAIL_SQL, MODULE_PARKED_SQL } from './reference-tail';
 
 /**
  * Current schema version
  */
-export const CURRENT_SCHEMA_VERSION = 26;
+export const CURRENT_SCHEMA_VERSION = 27;
+
+/** How long an open waits for a process that is migrating the same index. */
+const MIGRATION_WAIT_MS = 45_000;
 
 /**
  * Migration definition
@@ -521,6 +526,47 @@ CREATE TABLE synth_skips (
       db.exec("CREATE INDEX IF NOT EXISTS idx_unresolved_pending ON unresolved_refs(status) WHERE status = 'pending'");
     },
   },
+  {
+    version: 27,
+    description: 'Keep failed references by symbol row number (refs), with unresolved_refs as a view over them',
+    up: (db) => {
+      const tables = db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name IN ('nodes', 'unresolved_refs')").get() as { n: number };
+      if (tables.n < 2) return;
+      const schema = fs.readFileSync(path.join(__dirname, 'schema.sql'), 'utf-8');
+      const ddl = (pattern: RegExp): string => (schema.match(pattern) ?? []).join('\n');
+      // SQLite cannot give a table a primary key, so nodes is copied, with the
+      // row numbers nodes_fts knows its rows by. Dropping a table drops its
+      // indexes, its planner statistics and its triggers. The triggers come back
+      // only if they were there: without them, an interrupted bulk load left
+      // nodes_fts stale, and the open that called this rebuilds it.
+      const triggers = (db.prepare("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'nodes'").all() as Array<{ sql: string }>).map((t) => `${t.sql};`).join('\n');
+      // Its columns keep their order, which depends on the release that made the
+      // index: a statement another connection prepared reads them by position.
+      const old = db.prepare('PRAGMA table_info(nodes)').all() as Array<{ name: string; type: string; notnull: number; dflt_value: string | null }>;
+      const columns = old.map((c) => c.name).join(', ');
+      const definitions = old.map((c) => c.name === 'id' ? 'id TEXT NOT NULL UNIQUE'
+        : `${c.name} ${c.type}${c.notnull ? ' NOT NULL' : ''}${c.dflt_value === null ? '' : ` DEFAULT ${c.dflt_value}`}`);
+      db.exec(`
+        CREATE TABLE nodes_by_seq (${definitions.join(', ')}, seq INTEGER PRIMARY KEY);
+        INSERT INTO nodes_by_seq (seq, ${columns}) SELECT rowid, ${columns} FROM nodes ORDER BY rowid;
+        ${ddl(/CREATE TABLE IF NOT EXISTS refs \([\s\S]*?\n\);/)}
+        INSERT INTO refs (id, from_seq, reference_name, reference_kind, line, col, candidates, language, status, name_tail, failure_reason)
+          SELECT r.id, n.rowid, r.reference_name, r.reference_kind, r.line, r.col, r.candidates,
+                 NULLIF(r.language, n.language), r.status, r.name_tail, r.failure_reason
+            FROM unresolved_refs r JOIN nodes n ON n.id = r.from_node_id ORDER BY r.id;
+        DROP TABLE unresolved_refs;
+        DROP TABLE nodes;
+        ALTER TABLE nodes_by_seq RENAME TO nodes;
+        ${ddl(/CREATE VIEW IF NOT EXISTS unresolved_refs\b[^;]*;/)}
+        ${ddl(/CREATE INDEX IF NOT EXISTS \w+ ON (nodes|refs)\([^;]*;/g)}
+        ${triggers}
+        PRAGMA analysis_limit = 1000;
+        ANALYZE nodes;
+        ANALYZE refs;
+        PRAGMA analysis_limit = 0;
+      `);
+    },
+  },
 ];
 
 /**
@@ -570,13 +616,27 @@ export function runMigrations(db: SqliteDatabase, fromVersion: number): void {
   // Sort by version
   pending.sort((a, b) => a.version - b.version);
 
-  // Run each migration in a transaction
-  for (const migration of pending) {
-    db.transaction(() => {
-      if (Math.max(fromVersion, getCurrentVersion(db)) >= migration.version) return;
-      migration.up(db);
-      recordMigration(db, migration.version, migration.description);
-    }, { immediate: true })();
+  // With foreign keys on, dropping a table to replace it (v27) would first
+  // delete its rows and all that points at them. The setting cannot change
+  // inside a transaction.
+  const foreignKeys = db.pragma('foreign_keys', { simple: true });
+  db.pragma('foreign_keys = OFF');
+  // Another process may be migrating a large index, which takes longer than a
+  // connection waits for an ordinary write. Below the liveness watchdog's minute.
+  const busyTimeout = db.prepare('PRAGMA busy_timeout').get() as { timeout: number };
+  db.pragma(`busy_timeout = ${Math.max(busyTimeout.timeout, MIGRATION_WAIT_MS)}`);
+  try {
+    // Run each migration in a transaction
+    for (const migration of pending) {
+      db.transaction(() => {
+        if (Math.max(fromVersion, getCurrentVersion(db)) >= migration.version) return;
+        migration.up(db);
+        recordMigration(db, migration.version, migration.description);
+      }, { immediate: true })();
+    }
+  } finally {
+    db.pragma(`busy_timeout = ${busyTimeout.timeout}`);
+    db.pragma(`foreign_keys = ${foreignKeys}`);
   }
 }
 

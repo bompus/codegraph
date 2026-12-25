@@ -33,6 +33,7 @@ import { DatabaseConnection, getDatabasePath } from '../src/db';
 import { CURRENT_SCHEMA_VERSION, getCurrentVersion, runMigrations } from '../src/db/migrations';
 import { QueryBuilder } from '../src/db/queries';
 import { MEMBER_TAIL_SQL, MODULE_PARKED_SQL, moduleReferenceKeys, moduleTail, referenceNameTail } from '../src/db/reference-tail';
+import { toSchema26 } from './helpers/schema-26';
 
 type Files = Record<string, string>;
 
@@ -398,7 +399,7 @@ describe('schema v16', () => {
       ['extApi.get', 'calls', 'get', 6],
     ] as const) {
       queries.insertUnresolvedRef({ fromNodeId: 'f', referenceName, referenceKind, line, column: 0, filePath: 'src/save.ts', language: 'typescript' });
-      db.getDb().prepare("UPDATE unresolved_refs SET status = 'failed', name_tail = ? WHERE line = ?").run(tail, line);
+      db.getDb().prepare("UPDATE refs SET status = 'failed', name_tail = ? WHERE line = ?").run(tail, line);
     }
     return queries;
   }
@@ -463,6 +464,7 @@ describe('schema v16', () => {
   it('adds the member index to an older index, and replays cleanly', () => {
     fixture();
     const indexes = () => db!.getDb().prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_unresolved_failed_module_member'").all();
+    toSchema26(db!.getDb());
     db!.getDb().exec(`DROP INDEX idx_unresolved_failed_module_member;
       DELETE FROM schema_versions WHERE version >= 22;
       INSERT OR IGNORE INTO schema_versions(version, applied_at, description) VALUES (21, 0, 'legacy fixture');`);
@@ -470,6 +472,7 @@ describe('schema v16', () => {
     runMigrations(db!.getDb(), 21);
     expect(getCurrentVersion(db!.getDb())).toBe(CURRENT_SCHEMA_VERSION);
     expect(indexes()).toHaveLength(1);
+    toSchema26(db!.getDb());
     db!.getDb().exec('DELETE FROM schema_versions WHERE version >= 22');
     runMigrations(db!.getDb(), 21);
     expect(indexes()).toHaveLength(1);
@@ -478,6 +481,6 @@ describe('schema v16', () => {
   it('defines the member index in schema.sql with the expression the queries spell', () => {
     const schema = fs.readFileSync(path.join(__dirname, '..', 'src', 'db', 'schema.sql'), 'utf8');
     const definition = /CREATE INDEX IF NOT EXISTS idx_unresolved_failed_module_member[^;]*;/.exec(schema)?.[0];
-    expect(definition).toBe(`CREATE INDEX IF NOT EXISTS idx_unresolved_failed_module_member ON unresolved_refs(status, ${MEMBER_TAIL_SQL}) WHERE ${MODULE_PARKED_SQL};`);
+    expect(definition).toBe(`CREATE INDEX IF NOT EXISTS idx_unresolved_failed_module_member ON refs(status, ${MEMBER_TAIL_SQL}) WHERE ${MODULE_PARKED_SQL};`);
   });
 });

@@ -18,6 +18,7 @@ import { DatabaseConnection, getDatabasePath } from '../src/db';
 import { CURRENT_SCHEMA_VERSION, getCurrentVersion, runMigrations } from '../src/db/migrations';
 import { QueryBuilder } from '../src/db/queries';
 import { referenceNameTail } from '../src/db/reference-tail';
+import { toSchema26 } from './helpers/schema-26';
 
 let root: string | undefined;
 let cg: CodeGraph | undefined;
@@ -74,6 +75,7 @@ describe('sync links a path reference whose file appears later', () => {
 
     // What a version before 19 left: the extension as the tail.
     db = DatabaseConnection.open(getDatabasePath(root));
+    toSchema26(db.getDb());
     db.getDb().exec(`UPDATE unresolved_refs SET name_tail = 'liquid' WHERE reference_kind = 'references';
       DELETE FROM schema_versions WHERE version >= 19;
       INSERT OR IGNORE INTO schema_versions(version, applied_at, description) VALUES (18, 0, 'legacy fixture');`);
@@ -105,7 +107,7 @@ describe('schema v19', () => {
       ['lists::map/2', 'calls', 'failed', 'map'],
     ] as const) {
       queries.insertUnresolvedRef({ fromNodeId: 'a', referenceName, referenceKind, line: 1, column: 0, filePath: 'layout/theme.liquid', language: 'liquid' });
-      db.getDb().prepare('UPDATE unresolved_refs SET status = ?, name_tail = ? WHERE reference_name = ?').run(status, tail, referenceName);
+      db.getDb().prepare('UPDATE refs SET status = ?, name_tail = ? WHERE reference_name = ?').run(status, tail, referenceName);
     }
     return queries;
   }
@@ -114,6 +116,7 @@ describe('schema v19', () => {
 
   it('rewrites the tail of a path reference parked by an older version, and replays cleanly', () => {
     fixture();
+    toSchema26(db!.getDb());
     db!.getDb().exec(`DELETE FROM schema_versions WHERE version >= 19;
       INSERT OR IGNORE INTO schema_versions(version, applied_at, description) VALUES (18, 0, 'legacy fixture');`);
     db!.close();
@@ -132,6 +135,7 @@ describe('schema v19', () => {
     const queries = new QueryBuilder(db.getDb());
     expect(queries.getRetryableFailedReferences(['price.liquid', 'liquid']).map((ref) => ref.referenceName)).toEqual(['snippets/price.liquid']);
 
+    toSchema26(db.getDb());
     db.getDb().exec('DELETE FROM schema_versions WHERE version >= 19');
     runMigrations(db.getDb(), 18);
     expect(tails()).toEqual(migrated);

@@ -254,15 +254,15 @@ function writeFixtureProject(): void {
 
 async function seedPendingRefs(cg: CodeGraph): Promise<void> {
   const raw = (cg as unknown as { db: DatabaseConnection }).db.getDb();
-  const node = raw.prepare("SELECT id, file_path FROM nodes WHERE kind = 'function' LIMIT 1").get() as
-    | { id: string; file_path: string }
+  const node = raw.prepare("SELECT id FROM nodes WHERE kind = 'function' LIMIT 1").get() as
+    | { id: string }
     | undefined;
   expect(node).toBeDefined();
   const ins = raw.prepare(
-    "INSERT INTO unresolved_refs (from_node_id, reference_name, reference_kind, line, col, file_path, language, status) VALUES (?, ?, 'calls', 1, 0, ?, 'typescript', 'pending')"
+    "INSERT INTO refs (from_seq, reference_name, reference_kind, line, col) VALUES ((SELECT seq FROM nodes WHERE id = ?), ?, 'calls', 1, 0)"
   );
-  ins.run(node!.id, 'helper0', node!.file_path);
-  ins.run(node!.id, 'helper1', node!.file_path);
+  ins.run(node!.id, 'helper0');
+  ins.run(node!.id, 'helper1');
 }
 
 describe('indexAll WAL deferral end-to-end', () => {
