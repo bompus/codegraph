@@ -450,15 +450,18 @@ impl KernelResolver {
             out = self.gate_pascal_nested_target(out, r)?;
         } else if pascal_is_routine(&target) {
             // `Canvas.FillRect(R)` on the VCL's canvas is no FireMonkey helper's.
-            if let Some(helper) = self.pascal_helper_owned(&target)? {
-                if !self.pascal_helper_visible(&helper, &r.file_path)? {
+            let hidden = |this: &mut Self| match this.pascal_helper_owned(&target)? {
+                Some(helper) => this.pascal_helper_visible(&helper, &r.file_path).map(|visible| !visible),
+                None => Ok(false),
+            };
+            if !bare {
+                if hidden(self)? {
                     return Ok(ResolveOutcome::unresolved());
                 }
-            }
-            if bare {
+            } else {
                 let class = self.pascal_class_of_call(r)?;
                 let Some(mut decl) = self.pascal_declaration_in_scope(&r.reference_name.to_lowercase(), class.as_deref(), r)? else {
-                    return if self.pascal_scope_known(&r.file_path)? { Ok(ResolveOutcome::unresolved()) } else { self.fit_pascal_overload(out, r) };
+                    return if self.pascal_scope_known(&r.file_path)? || hidden(self)? { Ok(ResolveOutcome::unresolved()) } else { self.fit_pascal_overload(out, r) };
                 };
                 // What the scope declares first is what the name means, whatever namesake was chosen.
                 let Some(called) = self.pascal_called_in_scope(&decl, &target, r)? else { return Ok(ResolveOutcome::unresolved()) };

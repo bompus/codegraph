@@ -79,7 +79,7 @@ impl KernelResolver {
 
     /// How near a file's declarations are to code in `from_file`: greatest for
     /// its own unit's, then by the order of its `uses`. None when it sees none.
-    fn pascal_unit_rank(&mut self, file: &str, from_file: &str) -> Res<Option<usize>> {
+    pub(super) fn pascal_unit_rank(&mut self, file: &str, from_file: &str) -> Res<Option<usize>> {
         if self.pascal_own_unit_files(from_file)?.iter().any(|own| own == file) {
             return Ok(Some(usize::MAX));
         }
