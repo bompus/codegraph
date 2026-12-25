@@ -1,6 +1,28 @@
 //! C++ owner aliases are resolved at their declaration, with include visibility.
 use super::*;
 
+/// Can `name` be a type parameter of a template head in `text`: is it written after `class` or
+/// `typename`, where that starts no declaration? Asked before a file is parsed to find out.
+fn may_be_template_parameter(text: &str, name: &str) -> bool {
+    if name.is_empty() { return false; }
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    text.match_indices(name).any(|(at, _)| {
+        let after = &text[at + name.len()..];
+        if after.starts_with(word) { return false; }
+        let before = text[..at].trim_end();
+        let before = before.strip_suffix("...").unwrap_or(before).trim_end();
+        let Some(head) = before.strip_suffix("class").or_else(|| before.strip_suffix("typename")) else { return false };
+        if head.ends_with(word) { return false; }
+        // `; class Name`, `enum class Name` and `template <…> class Name {` declare a class, and
+        // `template <class> class Name>` a parameter; a comment may end in anything.
+        let head = head.trim_end();
+        let line = &head[head.rfind('\n').map_or(0, |i| i + 1)..];
+        let declares = head.is_empty() || head.ends_with([';', '{', '}'])
+            || head.ends_with('>') && !after.trim_start().starts_with([',', '>', '=', '/']) || head.ends_with("enum") || head.ends_with("friend");
+        !declares || line.contains("//")
+    })
+}
+
 impl KernelResolver {
     pub(super) fn resolve_cpp_supertype(&mut self, r: &ResolveRefIn) -> Res<ResolveOutcome> {
         let Some(derived) = self.node_by_id(&r.from_node_id)? else { return Ok(ResolveOutcome::unresolved()); };
@@ -197,6 +219,7 @@ impl KernelResolver {
         if ty.starts_with("::") { return Ok(false); }
         let root = ty.split("::").next().unwrap_or(ty);
         let Some(source) = self.read_file(&owner.file_path) else { return Ok(false) };
+        if !may_be_template_parameter(source.text(), root) { return Ok(false); }
         let mut site = r.clone().at(owner); site.from_node_id = owner.id.clone(); site.column = owner.start_column;
         let Some(tree) = self.parsed_tree(&source, &site) else { return Ok(false) };
         let mut node = super::iteration::descendant_for_position(tree.root_node(), source.text(), ((owner.start_line - 1).max(0) as usize, owner.start_column.max(0) as usize));
@@ -548,5 +571,21 @@ impl KernelResolver {
         // down, renames nothing.
         let names = self.cpp_type_alias_names(r, &r.file_path, r.line, name);
         (names.len() == 1 && names[0] == target).then_some(target)
+    }
+}
+
+#[cfg(test)]
+mod template_parameter_tests {
+    use super::may_be_template_parameter;
+
+    #[test]
+    fn a_name_is_ruled_out_only_where_it_is_declared() {
+        for text in ["template <class T>", "template <int N, typename ... T>", "template <template <class> class T>", "template <template <class> class T = Box>",
+            "template <template <class> class T /* a */>", "template <  // for a; b;\n class T>", "class T; template <class T>"] {
+            assert!(may_be_template_parameter(text, "T"), "{text}");
+        }
+        for text in ["class T;", "; class T {", "template <class U> class T : U {", "template <> class T<int> {", "enum class T {", "friend class T;", "T value;", "class Tag, subclass T"] {
+            assert!(!may_be_template_parameter(text, "T"), "{text}");
+        }
     }
 }

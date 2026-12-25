@@ -875,15 +875,24 @@ const position = (a: UnresolvedRef, b: UnresolvedRef): number =>
   (a.filePath < b.filePath ? -1 : a.filePath > b.filePath ? 1 : 0) || a.line - b.line || a.column - b.column ||
   (a.referenceName < b.referenceName ? -1 : a.referenceName > b.referenceName ? 1 : 0) || (a.referenceKind < b.referenceKind ? -1 : a.referenceKind > b.referenceKind ? 1 : 0);
 
-/** One edge per class a failed reference through a template parameter reaches (see the top of this file). Reads the graph and source only. */
-export async function cppTemplateArgumentEdges(queries: QueryBuilder, ctx: ResolutionContext, onYield: MaybeYield): Promise<Edge[]> {
+/**
+ * One edge per class a failed reference through a template parameter reaches
+ * (see the top of this file), in file and line order. Reads the graph and
+ * source only. A shard takes the references of a run of the C++ files.
+ */
+export async function cppTemplateArgumentEdges(
+  queries: QueryBuilder, ctx: ResolutionContext, onYield: MaybeYield, shard?: { index: number; count: number; from?: number; to?: number },
+): Promise<Edge[]> {
   if (!ctx.cppTemplates) return [];
   const reader = new TemplateInstantiations(queries, ctx, ctx.cppTemplates, onYield);
   // The names in a file's template heads: most references go no further.
   const declared = await reader.read();
   if (declared.size === 0) return [];
   const refs: UnresolvedRef[] = [];
-  for (const ref of queries.iterateFailedCppMemberReferences([...declared.keys()])) refs.push(ref as UnresolvedRef);
+  const files = ctx.getAllFiles().filter(isCppFileName);
+  const from = shard ? (shard.from ?? Math.floor((files.length * shard.index) / shard.count)) : 0;
+  const to = shard ? (shard.to ?? Math.floor((files.length * (shard.index + 1)) / shard.count)) : files.length;
+  for (const ref of queries.iterateFailedCppMemberReferences(files.slice(from, to).filter((file) => declared.has(file)))) refs.push(ref as UnresolvedRef);
   const groups = new Map<string, { slot: Slot; refs: Array<{ ref: UnresolvedRef; through: Through }> }>();
   let scanned = 0;
   for (const ref of refs.sort(position)) {
@@ -895,12 +904,14 @@ export async function cppTemplateArgumentEdges(queries: QueryBuilder, ctx: Resol
     if (group) group.refs.push({ ref, through });
     else groups.set(slotKey(through.slot), { slot: through.slot, refs: [{ ref, through }] });
   }
-  const edges: Edge[] = [];
+  const found = new Map<UnresolvedRef, Edge[]>();
   for (const { slot, refs: through } of groups.values()) {
     await onYield();
     const classes = await reader.classesOf(slot);
     if (!classes || classes.size > CPP_TEMPLATE_ARGUMENT_CAP) continue;
     for (const { ref, through: way } of through) {
+      const edges: Edge[] = [];
+      found.set(ref, edges);
       const kind: EdgeKind = ref.referenceKind === 'function_ref' ? 'references' : ref.referenceKind === 'instantiates' ? 'instantiates' : 'calls';
       for (const { node, at } of classes.values()) {
         const target = reader.target(node, way, ref);
@@ -915,5 +926,5 @@ export async function cppTemplateArgumentEdges(queries: QueryBuilder, ctx: Resol
       }
     }
   }
-  return edges;
+  return refs.flatMap((ref) => found.get(ref) ?? []);
 }
