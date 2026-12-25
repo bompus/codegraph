@@ -133,4 +133,41 @@ describe('references by symbol row number', () => {
     expect([old.getOutgoingEdges('alpha'), old.countIncomingEdges(['beta']), old.getDependentFilePaths('src/b.mm'), old.getStats().edgeCount, old.getTopDependedOn(5)]).toEqual(calls);
     expect(conn.getSchemaVersion()?.version).toBe(26);
   });
+
+  // A fresh index is read before it has planner statistics, and an older one,
+  // read-only, through views of the connection's own.
+  it.each(['a fresh index', 'an older index, read-only'])('reaches the edges of given symbols by index in %s', (made) => {
+    if (made !== 'a fresh index') {
+      toSchema26(conn.getDb());
+      conn.close();
+      conn = DatabaseConnection.open(file, { readOnly: true });
+    }
+    const db = conn.getDb();
+    const prepared: string[] = [];
+    const q = new QueryBuilder(new Proxy(db, {
+      get(target, key) {
+        const value = Reflect.get(target, key);
+        if (key === 'prepare') return (sql: string) => { prepared.push(sql); return target.prepare(sql); };
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }));
+    const ids = Array.from({ length: 50 }, (_, i) => `x${i}`).concat('alpha', 'beta');
+    const kinds = ['calls', 'references', 'extends', 'implements'] as Array<'calls'>;
+    expect(q.findEdgesBetweenNodes(ids, kinds)).toHaveLength(1);
+    expect(q.findEdgesBetweenNodes(ids)).toHaveLength(1);
+    expect(q.getOutgoingEdgesFrom(ids, kinds)).toHaveLength(1);
+    expect(q.getIncomingEdgesTo(ids, kinds)).toHaveLength(1);
+    expect(q.getOutgoingEdges('alpha', kinds)).toHaveLength(1);
+    expect(q.getIncomingEdges('beta', kinds)).toHaveLength(1);
+    expect(q.countIncomingEdges(ids)).toEqual(new Map([['beta', 1]]));
+    expect(q.countOutgoingEdges(ids)).toEqual(new Map([['alpha', 1]]));
+    expect(q.getImportBindingEdges(['src/a.ts', 'src/b.mm'])).toEqual([]);
+    const reads = prepared.filter((sql) => /\b(?:edges|links)\b/.test(sql) && !sql.includes('sqlite_master'));
+    expect(reads.length).toBeGreaterThanOrEqual(9);
+    for (const sql of reads) {
+      const plan = (db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all() as Array<{ detail: string }>).map((r) => r.detail).join(' | ');
+      expect(plan, sql).toMatch(/idx_edges_(?:source_kind|target_kind|identity)/);
+      expect(plan, sql).not.toMatch(/SCAN (?:l|e|links|edges)\b|idx_edges_kind/);
+    }
+  });
 });

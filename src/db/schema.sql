@@ -17,7 +17,7 @@ VALUES (1, strftime('%s', 'now') * 1000, 'Initial schema');
 -- =============================================================================
 
 -- Nodes: Code symbols (functions, classes, variables, etc.)
--- `seq` is the row number nodes_fts and refs point at. New columns go last: a
+-- `seq` is the row number nodes_fts, refs and links point at. New columns go last: a
 -- statement prepared before a migration keeps reading the others by position.
 CREATE TABLE IF NOT EXISTS nodes (
     id TEXT NOT NULL UNIQUE,
@@ -48,7 +48,8 @@ CREATE TABLE IF NOT EXISTS nodes (
 -- Edges: Relationships between nodes
 -- Written through `links`, which holds both symbols by row number. The view
 -- `edges` adds their ids. It joins them LEFT, which costs a query that names
--- neither id nothing, unless it aggregates: such a query reads `links`.
+-- neither id nothing, unless it aggregates: such a query reads `links`. Filter on
+-- the row numbers: SQLite reaches the indexes from an id only now and then.
 CREATE TABLE IF NOT EXISTS links (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     source_seq INTEGER NOT NULL,

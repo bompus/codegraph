@@ -65,7 +65,8 @@ function configureConnection(db: SqliteDatabase, readOnly = false, compact = fal
 function readOldEdgesAsLinks(db: SqliteDatabase): void {
   if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'edges'").get()) return;
   db.exec(`
-    CREATE TEMP VIEW edges AS SELECT e.*, s.rowid AS source_seq, t.rowid AS target_seq
+    CREATE TEMP VIEW edges AS SELECT e.id, e.source, e.target, e.kind, e.metadata, e.line, e.col, e.provenance,
+        s.rowid AS source_seq, t.rowid AS target_seq
       FROM main.edges e LEFT JOIN main.nodes s ON s.id = e.source LEFT JOIN main.nodes t ON t.id = e.target;
     CREATE TEMP VIEW links AS SELECT * FROM temp.edges;
   `);
@@ -341,7 +342,7 @@ export class DatabaseConnection {
    * DB, because an incremental index deletes per-file rows mid-phase and needs
    * the file_path indexes): drop every parse-lane secondary index, including
    * the four non-unique edge indexes (parse inserts contains-edges too; the
-   * UNIQUE identity index stays for INSERT OR IGNORE dedup, and its `source`
+   * UNIQUE identity index stays for INSERT OR IGNORE dedup, and its `source_seq`
    * prefix keeps source-keyed reads indexed, as in the edge window). MUST be
    * paired with endBulkParseLoad(); a crash inside the window is healed on the
    * next DatabaseConnection open (schema.sql re-applies CREATE INDEX IF NOT
@@ -423,7 +424,7 @@ export class DatabaseConnection {
   /**
    * Names of the NON-UNIQUE edge indexes dropped for a bulk edge load.
    * idx_edges_identity deliberately stays: INSERT OR IGNORE's dedup conflicts
-   * on it (#1034), and its leftmost column is `source`, so the source-keyed
+   * on it (#1034), and its leftmost column is `source_seq`, so the source-keyed
    * reads resolution makes mid-window (supertype walks over
    * `implements`/`extends`) keep an index via its prefix — verified with
    * EXPLAIN QUERY PLAN. Target-keyed and kind-keyed reads (traversal,

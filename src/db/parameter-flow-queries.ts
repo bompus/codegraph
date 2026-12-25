@@ -69,8 +69,8 @@ const METHOD_NAMED = `SELECT 1 FROM nodes INDEXED BY idx_nodes_name WHERE name =
 const CALL_INTO = `SELECT 1 FROM links WHERE target_seq = (SELECT rowid FROM nodes WHERE id = ?) AND kind = 'calls' LIMIT 1`;
 
 const EDGE_COLUMNS = 'id, source, target, line, col, metadata';
-const CALLS_INTO = `SELECT ${EDGE_COLUMNS} FROM edges WHERE target = ? AND kind = 'calls'`;
-const CALLS_OUT_OF = `SELECT ${EDGE_COLUMNS} FROM edges WHERE source = ? AND kind = 'calls'`;
+const CALLS_INTO = `SELECT ${EDGE_COLUMNS} FROM edges WHERE target_seq = (SELECT rowid FROM nodes WHERE id = ?) AND kind = 'calls'`;
+const CALLS_OUT_OF = `SELECT ${EDGE_COLUMNS} FROM edges WHERE source_seq = (SELECT rowid FROM nodes WHERE id = ?) AND kind = 'calls'`;
 const CALLS_OF_NAME = `SELECT e.id, e.source, e.target, e.line, e.col, e.metadata FROM nodes n CROSS JOIN edges e ON e.target_seq = n.rowid
   WHERE n.name = ? AND e.kind = 'calls'`;
 

@@ -520,8 +520,7 @@ export class QueryBuilder {
     getNodeById?: NodeStatement;
     getNodesByFile?: NodeStatement;
     getNodesByKind?: NodeStatement;
-    lastNodeSeq?: SqliteStatement;
-    nodesAfterSeq?: SqliteStatement;
+    lastNodes?: SqliteStatement;
     upsertFile?: SqliteStatement;
     deleteEdgesBySource?: SqliteStatement;
     deleteEdgesByTarget?: SqliteStatement;
@@ -1105,11 +1104,14 @@ export class QueryBuilder {
     file: FileRecord;
   }): void {
     this.db.transaction(() => {
-      // The rows a bundle adds are numbered past every row before them, so one
-      // read finds them all; by id, a full index would look each symbol up.
-      const { last } = (this.stmts.lastNodeSeq ??= this.db.prepare('SELECT IFNULL(MAX(seq), 0) AS last FROM nodes')).get() as { last: number };
       this.insertNodes(bundle.nodes);
-      const added = (this.stmts.nodesAfterSeq ??= this.db.prepare('SELECT id, seq, language FROM nodes WHERE seq > ?')).all(last) as Array<{ id: string; seq: number; language: string }>;
+      // Each row just written was numbered past every row before it, so one read
+      // of the table's end has them all; by id, a full index would look each
+      // symbol up. (A write comes first: a transaction that opens with a read
+      // cannot wait for another process's write.)
+      const added = (this.stmts.lastNodes ??= this.db.prepare(
+        'SELECT id, seq, language FROM nodes WHERE seq > (SELECT MAX(seq) FROM nodes) - ?'
+      )).all(bundle.nodes.length) as Array<{ id: string; seq: number; language: string }>;
       if (bundle.bindings && bundle.bindings.length > 0) this.insertBindings(bundle.bindings);
       if (bundle.edges.length > 0) this.insertLinkRows(bundle.edges, new Map(added.map((n) => [n.id, n.seq])));
       if (bundle.refs.length > 0) this.insertUnresolvedRefsBatch(bundle.refs, 'pending', new Map(added.map((n) => [n.id, n])));
@@ -2881,7 +2883,7 @@ export class QueryBuilder {
     const wide = this.stmts.hasEdgesPastBound ??= this.db.prepare(`SELECT 1 AS wide FROM links WHERE source_seq = (SELECT rowid FROM nodes WHERE id = ?) LIMIT 1 OFFSET ${WIDE_NODE_EDGES}`);
     if (wide.get(sourceId) === undefined) return this.getOutgoingEdges(sourceId, kinds);
 
-    let sql = 'SELECT * FROM edges WHERE source = ?';
+    let sql = 'SELECT * FROM edges WHERE source_seq = (SELECT rowid FROM nodes WHERE id = ?)';
     const params: string[] = [sourceId];
     if (kinds && kinds.length > 0) {
       sql += ` AND kind IN (${kinds.map(() => '?').join(',')})`;
@@ -2905,7 +2907,7 @@ export class QueryBuilder {
    */
   getOutgoingEdges(sourceId: string, kinds?: EdgeKind[], provenance?: string, limit?: number): Edge[] {
     if ((kinds && kinds.length > 0) || provenance || limit !== undefined) {
-      let sql = 'SELECT * FROM edges WHERE source = ?';
+      let sql = 'SELECT * FROM edges WHERE source_seq = (SELECT rowid FROM nodes WHERE id = ?)';
       const params: (string | number)[] = [sourceId];
 
       if (kinds && kinds.length > 0) {
@@ -2928,7 +2930,7 @@ export class QueryBuilder {
     }
 
     if (!this.stmts.getEdgesBySource) {
-      this.stmts.getEdgesBySource = this.db.prepare('SELECT * FROM edges WHERE source = ? ORDER BY kind, id');
+      this.stmts.getEdgesBySource = this.db.prepare('SELECT * FROM edges WHERE source_seq = (SELECT rowid FROM nodes WHERE id = ?) ORDER BY kind, id');
     }
     const rows = this.stmts.getEdgesBySource.all(sourceId) as EdgeRow[];
     return rows.map(rowToEdge);
@@ -2945,7 +2947,7 @@ export class QueryBuilder {
   getIncomingEdgesExceptContains(targetId: string): Edge[] {
     if (!this.stmts.getDependentEdgesByTarget) {
       this.stmts.getDependentEdgesByTarget = this.db.prepare(
-        "SELECT * FROM edges WHERE target = ? AND kind != 'contains' ORDER BY kind, id"
+        "SELECT * FROM edges WHERE target_seq = (SELECT rowid FROM nodes WHERE id = ?) AND kind != 'contains' ORDER BY kind, id"
       );
     }
     const rows = this.stmts.getDependentEdgesByTarget.all(targetId) as EdgeRow[];
@@ -2960,7 +2962,7 @@ export class QueryBuilder {
    */
   getIncomingEdges(targetId: string, kinds?: EdgeKind[], limit?: number): Edge[] {
     if ((kinds && kinds.length > 0) || limit !== undefined) {
-      let sql = 'SELECT * FROM edges WHERE target = ?';
+      let sql = 'SELECT * FROM edges WHERE target_seq = (SELECT rowid FROM nodes WHERE id = ?)';
       const params: (string | number)[] = [targetId];
       if (kinds && kinds.length > 0) {
         sql += ` AND kind IN (${kinds.map(() => '?').join(',')})`;
@@ -2976,7 +2978,7 @@ export class QueryBuilder {
     }
 
     if (!this.stmts.getEdgesByTarget) {
-      this.stmts.getEdgesByTarget = this.db.prepare('SELECT * FROM edges WHERE target = ? ORDER BY kind, id');
+      this.stmts.getEdgesByTarget = this.db.prepare('SELECT * FROM edges WHERE target_seq = (SELECT rowid FROM nodes WHERE id = ?) ORDER BY kind, id');
     }
     const rows = this.stmts.getEdgesByTarget.all(targetId) as EdgeRow[];
     return rows.map(rowToEdge);
@@ -2996,7 +2998,7 @@ export class QueryBuilder {
     for (let i = 0; i < unique.length; i += SQLITE_PARAM_CHUNK_SIZE) {
       const chunk = unique.slice(i, i + SQLITE_PARAM_CHUNK_SIZE);
       const placeholders = chunk.map(() => '?').join(',');
-      let sql = `SELECT * FROM edges WHERE source IN (${placeholders})`;
+      let sql = `SELECT * FROM edges WHERE source_seq IN (SELECT rowid FROM nodes WHERE id IN (${placeholders}))`;
       const params: string[] = [...chunk];
       if (kinds && kinds.length > 0) {
         sql += ` AND kind IN (${kinds.map(() => '?').join(',')})`;
@@ -3029,8 +3031,9 @@ export class QueryBuilder {
           // A test's request onto a route (tier-synthesizer's `test-request`)
           // is not a production caller: forty tests hitting one endpoint must
           // not make it a hub the Steps walk refuses to enter.
-          `SELECT n.id AS target, COUNT(*) AS count FROM nodes n CROSS JOIN links l ON l.target_seq = n.rowid WHERE n.id IN (${placeholders})
-             AND (l.metadata IS NULL OR l.metadata NOT LIKE '%"synthesizedBy":"test-request"%') GROUP BY n.id`
+          `SELECT (SELECT id FROM nodes WHERE rowid = target_seq) AS target, COUNT(*) AS count FROM links
+            WHERE target_seq IN (SELECT rowid FROM nodes WHERE id IN (${placeholders}))
+              AND (metadata IS NULL OR metadata NOT LIKE '%"synthesizedBy":"test-request"%') GROUP BY target_seq`
         )
         .all(...chunk) as Array<{ target: string; count: number }>;
       for (const row of rows) out.set(row.target, row.count);
@@ -3050,7 +3053,7 @@ export class QueryBuilder {
     for (let i = 0; i < unique.length; i += SQLITE_PARAM_CHUNK_SIZE) {
       const chunk = unique.slice(i, i + SQLITE_PARAM_CHUNK_SIZE);
       const placeholders = chunk.map(() => '?').join(',');
-      let sql = `SELECT * FROM edges WHERE target IN (${placeholders})`;
+      let sql = `SELECT * FROM edges WHERE target_seq IN (SELECT rowid FROM nodes WHERE id IN (${placeholders}))`;
       const params: string[] = [...chunk];
       if (kinds && kinds.length > 0) {
         sql += ` AND kind IN (${kinds.map(() => '?').join(',')})`;
@@ -3076,7 +3079,8 @@ export class QueryBuilder {
       const placeholders = chunk.map(() => '?').join(',');
       const rows = this.db
         .prepare(
-          `SELECT n.id AS source, COUNT(*) AS count FROM nodes n CROSS JOIN links l ON l.source_seq = n.rowid WHERE n.id IN (${placeholders}) GROUP BY n.id`
+          `SELECT (SELECT id FROM nodes WHERE rowid = source_seq) AS source, COUNT(*) AS count FROM links
+            WHERE source_seq IN (SELECT rowid FROM nodes WHERE id IN (${placeholders})) GROUP BY source_seq`
         )
         .all(...chunk) as Array<{ source: string; count: number }>;
       for (const row of rows) out.set(row.source, row.count);
@@ -3813,7 +3817,9 @@ export class QueryBuilder {
     if (nodeIds.length === 0) return [];
 
     const idsJson = JSON.stringify(nodeIds);
-    let sql = `SELECT * FROM edges WHERE source IN (SELECT value FROM json_each(?)) AND target IN (SELECT value FROM json_each(?))`;
+    let sql = `SELECT * FROM edges
+      WHERE source_seq IN (SELECT rowid FROM nodes WHERE id IN (SELECT value FROM json_each(?)))
+        AND target_seq IN (SELECT rowid FROM nodes WHERE id IN (SELECT value FROM json_each(?)))`;
     const params: string[] = [idsJson, idsJson];
 
     if (kinds && kinds.length > 0) {
@@ -3965,7 +3971,7 @@ export class QueryBuilder {
              FROM edges e
              JOIN nodes src ON src.rowid = e.source_seq
              JOIN nodes tgt ON tgt.rowid = e.target_seq
-            WHERE e.source IN (${placeholders})
+            WHERE e.source_seq IN (SELECT rowid FROM nodes WHERE id IN (${placeholders}))
               AND e.kind = 'imports'
               AND (e.provenance IS NULL OR e.provenance != 'heuristic')
               AND json_valid(e.metadata)`
@@ -4003,7 +4009,7 @@ export class QueryBuilder {
              FROM edges e
              JOIN nodes src ON src.rowid = e.source_seq
              JOIN nodes tgt ON tgt.rowid = e.target_seq
-            WHERE e.target IN (${placeholders})
+            WHERE e.target_seq IN (SELECT rowid FROM nodes WHERE id IN (${placeholders}))
               AND e.kind != 'contains'
               AND (e.provenance IS NULL OR e.provenance != 'heuristic')`
         )
@@ -4069,7 +4075,7 @@ export class QueryBuilder {
                 CASE WHEN json_valid(e.metadata) THEN json_extract(e.metadata, '$.refName') END AS ref_name
            FROM edges e
            JOIN nodes src ON src.rowid = e.source_seq
-          WHERE e.target = ? AND e.kind = 'imports' AND src.file_path != ?`
+          WHERE e.target_seq = (SELECT rowid FROM nodes WHERE id = ?) AND e.kind = 'imports' AND src.file_path != ?`
       )
       .all(targetId, exceptFile) as Array<{ file_path: string; language: Language; ref_name: unknown }>)
       .map((row) => ({
@@ -4188,7 +4194,7 @@ export class QueryBuilder {
           `SELECT DISTINCT src.file_path AS file_path
              FROM edges e
              JOIN nodes src ON src.rowid = e.source_seq
-            WHERE e.target IN (${placeholders})
+            WHERE e.target_seq IN (SELECT rowid FROM nodes WHERE id IN (${placeholders}))
               AND e.kind != 'contains'
               AND (e.provenance IS NULL OR e.provenance != 'heuristic')`
         )
@@ -5617,7 +5623,7 @@ export class QueryBuilder {
       for (let i = 0; i < nodeIds.length; i += SQLITE_PARAM_CHUNK_SIZE) {
         const chunk = nodeIds.slice(i, i + SQLITE_PARAM_CHUNK_SIZE);
         const rows = this.db
-          .prepare(`SELECT id FROM edges WHERE ${column} IN (${chunk.map(() => '?').join(',')})`)
+          .prepare(`SELECT id FROM links WHERE ${column}_seq IN (SELECT rowid FROM nodes WHERE id IN (${chunk.map(() => '?').join(',')}))`)
           .all(...chunk) as Array<{ id: number }>;
         for (const r of rows) candidates.add(r.id);
       }
