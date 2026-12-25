@@ -45,6 +45,7 @@ import {
   addNamesBeforeAngle, argumentsBetween, closingAngle, cppCodeText, cppNamespaceBlocks, cppTemplateHeads, cppTypeNamesDeclared, cppTypeSegments,
   isGlobalCppName, qualifiersBefore, splitTopLevel, stripCppTemplateArguments, type CppNamespaceBlock, type CppTemplateParameter,
 } from './cpp-template-text';
+import { cppSpecializationArguments, cppTemplateArgumentKey } from './cpp-specializations';
 import { escapeRegExp } from '../utils';
 import { LRUCache } from './lru-cache';
 import { makeLineAt } from './synth-utils';
@@ -147,6 +148,9 @@ const endOf = (n: Node): number => n.endLine ?? n.startLine;
 /** Do the arguments a declaration writes for its template repeat its head: `C<T, U>` under `template <class T, class U>`? */
 const isOwnHead = (args: readonly string[], head: readonly CppTemplateParameter[]): boolean =>
   args.length === head.length && args.every((a, k) => a.replace(/\s*\.\.\.$/, '') === head[k]!.name);
+
+/** Do two arguments name one type, for all that is written? (One side may spell a scope the other leaves out: `ns::Foo` and `Foo`.) */
+const sameArgument = (a: string, b: string): boolean => a === b || a.endsWith(`::${b}`) || b.endsWith(`::${a}`);
 
 class TemplateInstantiations {
   private readonly sources = new LRUCache<string, { text: string; lineAt: (offset: number) => number; blocks?: CppNamespaceBlock[] } | null>(MAX_FILES_HELD);
@@ -502,19 +506,36 @@ class TemplateInstantiations {
     let end = open.index + open[0].length - 1;
     for (; end < text.length; end++) if (text[end] === '(') depth++; else if (text[end] === ')' && --depth === 0) break;
     const own = splitTopLevel(text.slice(open.index + open[0].length, end)).map((p) => p.trim().replace(/\s+/g, ' '));
-    const whole = new RegExp(String.raw`^(?:const )?${escapeRegExp(name)} ?(?:const ?)?(\*|&&?)? ?(?:const )?(?:[A-Za-z_]\w*)? ?(?:=.*)?$`);
-    const at = own.findIndex((p) => whole.test(p));
-    if (at < 0) return null;
-    const given = ((call.types ??= this.lookups.argumentTypes(node.name, call.ref))[at] ?? '').replace(/&+\s*$/, '').trim();
-    if (!given) return null;
-    if (whole.exec(own[at]!)![1] !== '*') return given;
-    return /\*\s*(?:const\s*)?$/.test(given) ? given.replace(/\*\s*(?:const\s*)?$/, '').trim() : null;
+    const whole = new RegExp(String.raw`^(?:const )?${escapeRegExp(name)}\b ?(?:const ?)?(\*|&&?)? ?(?:const )?(?:[A-Za-z_]\w*)? ?(?:=.*)?$`);
+    for (const [at, parameter] of own.entries()) {
+      const match = whole.exec(parameter);
+      const given = match ? ((call.types ??= this.lookups.argumentTypes(node.name, call.ref))[at] ?? '').replace(/&+\s*$/, '').trim() : '';
+      if (!given) continue;
+      if (match![1] !== '*') return given;
+      if (/\*\s*(?:const\s*)?$/.test(given)) return given.replace(/\*\s*(?:const\s*)?$/, '').trim();
+    }
+    return null;
+  }
+
+  /**
+   * Does an explicit specialization of a function template take a call, for
+   * all that is written? One that leaves its own arguments to be deduced may
+   * take any call that does too.
+   */
+  private specialized(template: Template, call: Call): boolean {
+    const { node, parameters } = template;
+    const specializations = this.ctx.getNodesByQualifiedName(node.qualifiedName).filter((n) =>
+      n.id !== node.id && FUNCTION_KINDS.has(n.kind) && this.headsOf(n).some((head) => head.length === 0) && this.sees(call.place.filePath, n));
+    if (specializations.length === 0) return false;
+    const given = parameters.map((_, k) => call.written[k] ?? this.deduced(template, k, call));
+    return specializations.some((n) => cppSpecializationArguments(n, this.ctx)?.every((arg, k) =>
+      !given[k] || sameArgument(arg, cppTemplateArgumentKey(given[k]!.replace(/\bconst\b/g, ' ').trim()))) ?? call.written.length === 0);
   }
 
   /** The arguments each instantiation gives a parameter, its default for one it doesn't write; null when they aren't read. */
   private async argumentsOf({ template, index }: Slot): Promise<Argument[] | null> {
     if (template.kind === 'function') {
-      return this.callsOf(template)?.flatMap((call): Argument[] => {
+      return this.callsOf(template)?.filter((call) => !this.specialized(template, call)).flatMap((call): Argument[] => {
         if (template.parameters[index]!.pack) return call.written.slice(index).map((text) => ({ text, place: call.place }));
         const text = call.written[index] ?? this.deduced(template, index, call);
         return text ? [{ text, place: call.place }] : [];
