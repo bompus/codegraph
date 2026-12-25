@@ -66,7 +66,7 @@ impl KernelResolver {
         let own = if written.starts_with("::") || place.from_node_id.is_empty() { None } else { self.cpp_alias_declaration(written, &parts, &r, 0, &visible)? };
         if own.is_some_and(|(_, declared_in, _)| declared_in.id == place.from_node_id && declared_in.kind != "type_alias") {
             let class = match self.cpp_alias_expansion(written, &r, 0, &visible)? {
-                Some(super::cpp_aliases::CppAlias { raw: Some(raw), site, pointer: false, .. }) => self.cpp_type_owner_visible(&raw, &site, 0, true, &visible)?,
+                Some(super::cpp_aliases::CppAlias { raw: Some(raw), site, pointer: false, reference: false }) => self.cpp_type_owner_visible(&raw, &site, 0, true, &visible)?,
                 _ => None,
             };
             return Ok(class.map(|n| CppWrittenClass { node_id: n.id.clone(), exact: true }));
@@ -120,12 +120,13 @@ impl KernelResolver {
 
 #[cfg_attr(feature = "addon", napi)]
 impl KernelResolver {
-    /// The type the variable or member `name` is declared with where `r` reads it, as written.
+    /// The type the variable or member `name` is declared with where `r` reads it, as written, and
+    /// the function or class that declares it.
     #[cfg_attr(feature = "addon", napi)]
-    pub fn cpp_value_type(&mut self, name: String, r: ResolveRefIn) -> Result<Option<String>> {
-        per_ref(&r, None, || match self.cpp_owned_receiver_declaration(&name, &r)? {
-            Some(text) => Ok(Some(text)),
-            None => Ok(self.cpp_caller_member(&name, &r)?.map(|written| written.text)),
+    pub fn cpp_value_type(&mut self, name: String, r: ResolveRefIn) -> Result<Option<CppWrittenAlias>> {
+        per_ref(&r, None, || match self.cpp_owned_receiver_declared(&name, &r)? {
+            Some((text, node_id)) => Ok(Some(CppWrittenAlias { text, node_id })),
+            None => Ok(self.cpp_caller_member(&name, &r)?.map(|written| CppWrittenAlias { text: written.text, node_id: written.site.from_node_id })),
         }).or_else(settle)
     }
 

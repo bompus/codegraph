@@ -283,15 +283,32 @@ class TemplateInstantiations {
     return null;
   }
 
-  /** The parameter a type written as `segments` starts with where `ref` is made, itself or through an alias, with the member types after it. */
-  private parameterOf(segments: readonly string[], ref: UnresolvedRef, caller: Node): Pick<Through, 'slot' | 'parameter' | 'types'> | null {
-    const head = segments[0]!;
-    const direct = this.slotNamed(head, this.templatesAround(caller));
-    if (direct) return { slot: direct, parameter: head, types: segments.slice(1) };
-    const alias = this.lookups.aliasWritten(head, ref);
-    const written = alias && cppTypeSegments(alias.text);
-    const slot = written && this.slotNamed(written[0]!, this.templatesAround(alias.node));
-    return slot ? { slot, parameter: written[0]!, types: [...written.slice(1), ...segments.slice(1)] } : null;
+  /**
+   * The parameter a type written as `segments` in `around` starts with, itself
+   * or through aliases `ref` sees, with the member types after it, and whether
+   * an alias on the way is a pointer.
+   */
+  private parameterOf(segments: readonly string[], ref: UnresolvedRef, around: Node): (Pick<Through, 'slot' | 'parameter' | 'types'> & { pointer: boolean }) | null {
+    let [head, ...types] = segments as [string, ...string[]];
+    let pointer = false;
+    let slot = this.slotNamed(head, this.templatesAround(around));
+    for (const seen = new Set<string>(); !slot; ) {
+      const alias = this.lookups.aliasWritten(head, ref);
+      const written = alias && cppTypeSegments(alias.text);
+      if (!written || seen.has(`${alias.node.id}:${head}`)) return null;
+      seen.add(`${alias.node.id}:${head}`);
+      pointer ||= stripCppTemplateArguments(alias.text).includes('*');
+      [head, types] = [written[0]!, [...written.slice(1), ...types]];
+      slot = this.slotNamed(head, this.templatesAround(alias.node));
+      if (alias.node.id !== ref.fromNodeId) ref = { ...ref, fromNodeId: alias.node.id, filePath: alias.node.filePath, line: alias.node.startLine, column: alias.node.startColumn };
+    }
+    return { slot, parameter: head, types, pointer };
+  }
+
+  /** Is the call at `ref` written `receiver->member`, on one line or over a break? */
+  private isArrow(ref: UnresolvedRef, receiver: string, member: string): boolean {
+    const text = this.lines(ref.filePath).slice(ref.line - 1, ref.line + 3).join('\n').slice(ref.column);
+    return new RegExp(String.raw`\b${receiver}\s*(->|\.)\s*(?:template\s+)?${member}\b`).exec(text)?.[1] === '->';
   }
 
   /** How a reference goes through a parameter, or null when it doesn't. `types` are the names its file declares as parameters or aliases. */
@@ -301,18 +318,18 @@ class TemplateInstantiations {
     if (value) {
       // `shard.Clear()` on a `CacheShard& shard`, `p->Clear()` on a `T* p`.
       const [, receiver, member] = value as unknown as [string, string, string];
-      const text = this.lookups.valueType(receiver, ref);
-      const written = text ? cppTypeSegments(text) : null;
-      const type = written && types.has(written[0]!) ? this.parameterOf(written, ref, caller) : null;
+      const declared = this.lookups.valueType(receiver, ref);
+      const written = declared && cppTypeSegments(declared.text);
+      const type = written && types.has(written[0]!) ? this.parameterOf(written, ref, declared.node) : null;
       // (A `->` on a value of the parameter's type is the argument's own `operator->`.)
-      const arrow = new RegExp(String.raw`\b${receiver}\s*->\s*(?:template\s+)?${member}\b`).test(this.lines(ref.filePath)[ref.line - 1] ?? '');
-      return type && arrow === stripCppTemplateArguments(text!).includes('*') ? { ...type, member, arity: null } : null;
+      const pointer = type && (type.pointer || stripCppTemplateArguments(declared!.text).includes('*'));
+      return type && this.isArrow(ref, receiver, member) === pointer ? { ...type, member, arity: null } : null;
     }
     const constructor = /^(.*)::([^:]+)\/(\d+)$/.exec(ref.referenceName);
     const segments = (constructor ? constructor[1]! : ref.referenceName).replace(/::\s*template\s+/g, '::').split('::');
     if (!types.has(segments[0]!) || !segments.every((s) => IDENTIFIER.test(s))) return null;
     const type = this.parameterOf(segments, ref, caller);
-    if (!type) return null;
+    if (!type || type.pointer) return null;
     if (constructor) return { ...type, member: null, arity: Number(constructor[3]) };
     if (ref.referenceKind === 'instantiates') return { ...type, member: null, arity: null };
     return type.types.length === 0 ? null : { ...type, types: type.types.slice(0, -1), member: type.types[type.types.length - 1]!, arity: null };

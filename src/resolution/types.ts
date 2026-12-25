@@ -250,8 +250,8 @@ export interface ResolutionContext {
     writtenArguments(ref: UnresolvedRef): string[];
     /** The written type of each argument a call of the function `name` passes, '' where none is known. (It parses the file.) */
     argumentTypes(name: string, ref: UnresolvedRef): string[];
-    /** The type the variable or member `name` is declared with where `ref` reads it, as written. */
-    valueType(name: string, ref: UnresolvedRef): string | null;
+    /** The type the variable or member `name` is declared with where `ref` reads it, as written, and the function or class that declares it. */
+    valueType(name: string, ref: UnresolvedRef): { text: string; node: Node } | null;
     /** What the alias `name` in scope at `ref` is declared as, with the alias, or the function declaring it. */
     aliasWritten(name: string, ref: UnresolvedRef): { text: string; node: Node } | null;
     /** The type a class's member type is, an alias itself; with `asClass`, the class it names. */
