@@ -453,7 +453,7 @@ impl KernelResolver {
         } else if pascal_is_routine(&target) {
             // `Canvas.FillRect(R)` on the VCL's canvas is no FireMonkey helper's.
             let hidden = |this: &mut Self| match this.pascal_helper_owned(&target)? {
-                Some(helper) => this.pascal_helper_visible(&helper, &r.file_path).map(|visible| !visible),
+                Some(helper) => this.pascal_helper_hidden(&helper, r),
                 None => Ok(false),
             };
             if !bare {
