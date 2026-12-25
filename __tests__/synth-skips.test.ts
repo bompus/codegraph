@@ -175,6 +175,12 @@ describe('the list of files that feed synthesis', () => {
     await cg.sync();
     expect(inputs(cg)).toContain('src/registry.ts');
     expect(inputs(cg)).not.toContain('src/plain.ts');
+    // So does storing files outside a sync.
+    write('src/registry.ts', REGISTRY + '\n');
+    await cg.indexFiles(['src/registry.ts']);
+    write('src/plain.ts', PLAIN + '\n');
+    await cg.sync();
+    expect(inputs(cg)).toContain('src/registry.ts');
   });
 });
 

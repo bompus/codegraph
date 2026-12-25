@@ -1107,6 +1107,9 @@ export class CodeGraph {
         // indexAll and sync hold it: returned unawaited, the promise left the
         // `try` at once and the `finally` let the lock go as soon as indexing
         // started, so another process could write meanwhile (#2845).
+        // Storing a file drops its row, and nothing here lists it again: with
+        // no list, the next sync takes its files for inputs and makes one.
+        this.queries.replaceSynthesisInputs([]);
         return await this.orchestrator.indexFiles(filePaths);
       } finally {
         this.fileLock.release();
