@@ -214,6 +214,9 @@ const doc = \`new Elysia().get('/in-a-string', h)\`
     }
     expect(one("new Elysia().group(prefix, (app) => app.get('/x', h)).get('/after', h)")).toEqual(['GET /after']);
     expect(one("new Elysia({ name: 'prefix', nested: { prefix: X }, prefix: '/v1', list: [...all] }).get('/kept', h)")).toEqual(['GET /v1/kept']);
+    for (const options of ["{ ...config, prefix: '/v1' }", "{ [key]: 1, prefix: '/v1' }", "{ prefix: WEBROOT, prefix: '/v1' }"]) {
+      expect(one(`new Elysia(${options}).get('/kept', h)`), options).toEqual(['GET /v1/kept']);
+    }
     expect(one("new Elysia({ 'prefix': '/v1', 'tagged': 1 }).get('/kept', h)")).toEqual(['GET /v1/kept']);
     expect(one('new Elysia({ "prefix": WEBROOT }).get(\'/kept\', h)')).toEqual([]);
   });

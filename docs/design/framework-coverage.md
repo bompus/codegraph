@@ -194,7 +194,8 @@ instance under the prefix of the `.use()` that mounts it, composed down the moun
 tree across files: an imported instance, through barrels, a functional plugin or
 a factory call, `import('./x')`, a binding that holds one
 (`const auth = on ? (await import('./auth')).default : null`), each plugin of a
-`.use([…])` array, and a plugin named as a `.group()`'s callback. A test suite's
+`.use([…])` array, a second name for one (`export const routes = users`,
+`export const app = createApp()`), and a plugin named as a `.group()`'s callback. A test suite's
 own `new Elysia().use(plugin)` mounts nothing; an instance mounted at two
 prefixes keeps its in-file names. The handler is the first argument after the
 path that is not an object literal (Elysia 1 writes the hook object after the
@@ -204,11 +205,12 @@ a string's text, and leaving out a bare call of the handler's own parameters
 (`({ close }) => close(1000)`), a method an options object defines
 (`AI.ask({ onFinish() { … } })`) and `new X()`.
 
-Two things differ from upstream's reader, which this is ported from. A route
+Three things differ from upstream's reader, which this is ported from. A route
 under a prefix that is not a literal (`prefix: WEBROOT`, options that are a
-variable or spread another object) is left out, where upstream names it without
-the prefix. And an inline handler's calls keep their own lines and repeats, where
-upstream puts each name once on the route's line.
+variable, or that spread another object with no literal `prefix` after it) is left
+out, where upstream names it without the prefix. And an inline handler's calls keep their own lines and repeats, where
+upstream puts each name once on the route's line. And upstream leaves the routes of
+an instance exported under a second name at their in-file names.
 
 Checked 2026-12-24 against the reader in `http-routing.ts` this replaces.
 ConvertX: the same 30 routes, no link lost and 4 gained. PlanningSup: 8 routes to
