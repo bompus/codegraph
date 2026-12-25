@@ -7378,8 +7378,9 @@ export function hasSynthesisPattern(filePath: string, source: string): boolean {
   if (/\.(?:vue|svelte|dfm|fmx|nix|xml)$/.test(filePath)) return true;
   // A Next proxy and the routes its matcher covers are joined by path and config, not by any line of code.
   if (NEXT_PROXY_FILE.test(filePath) || nextRouteForFile(filePath) !== null) return true;
+  // (A call alone is enough: `Build(foo)` gives the template `Build` the class of `foo`.)
   if ((isCppFileName(filePath) || /\.(?:def|inc|tbl)$/i.test(filePath)) &&
-    /\b(?:struct|union|typedef|virtual|override)\b|#\s*(?:include|define|if)|=|->|\[|</.test(content)) return true;
+    /\b(?:struct|union|typedef|virtual|override)\b|#\s*(?:include|define|if)|=|->|\[|<|\w\s*\(/.test(content)) return true;
   if (/\b(?:class|interface|protocol|trait|impl|extends|implements|expect|actual)\b/.test(content)) return true;
   // Drupal hook wiring lives in .module/.install/.theme/.inc and *_alter / invokeAll sites.
   if (/\.(?:module|install|theme|inc)$/.test(filePath) || /\b(?:invokeAll|module_implements|drupal_alter|module_invoke)\s*\(/.test(content)) return true;
