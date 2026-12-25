@@ -162,6 +162,36 @@ describe('a local a member call fills in takes the type the member returns (#342
     expect(calls(graph, 'own', 'area')).toEqual(['Shape::area (src/shapes.ts:2) 0.9']);
   });
 
+  it('reads an inherited member past a supertype of the platform or a package', async () => {
+    const { graph } = await index({
+      'package.json': JSON.stringify({ name: 'app' }),
+      'src/shapes.ts': SHAPES,
+      'src/other.ts': OTHER,
+      'src/use.ts':
+        "import { EventEmitter } from 'events';\nimport type { MakerApi } from './shapes';\n" +
+        'export interface SubApi extends EventTarget, MakerApi {}\n' +
+        'export abstract class Sub extends EventEmitter implements MakerApi {}\n' +
+        'export function platform(m: SubApi) {\n\tconst s = m.make();\n\treturn s.area();\n}\n' +
+        'export function packaged(m: Sub) {\n\tconst s = m.make();\n\treturn s.area();\n}\n',
+    });
+    for (const fn of ['platform', 'packaged']) {
+      expect(calls(graph, fn, 'area'), fn).toEqual(['Shape::area (src/shapes.ts:2) 0.9']);
+    }
+  });
+
+  it('a sync re-reads the call when the file of an alias points it at another type', async () => {
+    const files = {
+      'src/shapes.ts': SHAPES + 'export interface Solid {\n\tarea(): number;\n}\nexport class SolidMaker {\n\tmake(): Solid {\n\t\treturn {area: () => 1};\n\t}\n}\n',
+      'src/aliases.ts': "import type {Maker, SolidMaker} from './shapes';\nexport type MakerAlias = Maker;\nexport type Other = SolidMaker;\n",
+      'src/use.ts': "import type {MakerAlias} from './aliases';\nexport function run(m: MakerAlias) {\n\tconst s = m.make();\n\treturn s.area();\n}\n",
+    };
+    const { graph, root } = await index(files);
+    expect(calls(graph, 'run', 'area')).toEqual(['Shape::area (src/shapes.ts:2) 0.9']);
+    write(root, { 'src/aliases.ts': files['src/aliases.ts'].replace('MakerAlias = Maker', 'MakerAlias = SolidMaker') });
+    await graph.sync();
+    expect(calls(graph, 'run', 'area')).toEqual(['Solid::area (src/shapes.ts:16) 0.9']);
+  }, 90_000);
+
   it('still takes the one method of the name when the project has no other', async () => {
     const { graph } = await index({ 'src/shapes.ts': SHAPES, 'src/use.ts': USE });
     for (const fn of ['viaClass', 'viaInterface', 'viaProperty', 'annotated']) {

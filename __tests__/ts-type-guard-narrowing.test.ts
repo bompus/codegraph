@@ -113,6 +113,81 @@ describe('a type guard narrows the receiver where the checker does', () => {
     for (const call of calls) expect(call).toMatch(/-> IEditor::getSelections$/);
   }, 60_000);
 
+  it('narrows past a negated guard only what follows in its own list of statements', async () => {
+    const { graph } = await index({
+      'src/editors.ts': EDITORS,
+      'src/use.ts':
+        "import { ICodeEditor } from './editors';\n" +
+        'export function elseIf(editor: ICodeEditor, flag: boolean): void {\n  if (flag) {\n    flag = false;\n  } else if (!editor.hasModel()) {\n    return;\n  }\n  editor.getSelections();\n}\n' +
+        'export function braceless(editor: ICodeEditor, flag: boolean): void {\n  if (flag) if (!editor.hasModel()) return;\n  editor.getSelections();\n}\n' +
+        'export function cases(editor: ICodeEditor, k: number): void {\n  switch (k) {\n    case 1:\n      if (!editor.hasModel()) return;\n      editor.getSelections();\n      break;\n    case 2:\n      editor.getSelections();\n  }\n}\n',
+    });
+    expect(methodCalls(graph, 'src/use.ts').filter((c) => c.includes('getSelections'))).toEqual([
+      '8 editor.getSelections -> IEditor::getSelections',
+      '12 editor.getSelections -> IEditor::getSelections',
+      '18 editor.getSelections -> IActiveCodeEditor::getSelections',
+      '21 editor.getSelections -> IEditor::getSelections',
+    ]);
+  }, 60_000);
+
+  it('keeps what one guard says past another test of the receiver, and past the next guard', async () => {
+    const { graph } = await index({
+      'src/editors.ts': EDITORS.replace('  hasModel(): this is', '  hasTextFocus(): boolean;\n  hasModel(): this is'),
+      'src/use.ts':
+        "import { ICodeEditor, IEditor, isCodeEditor } from './editors';\n" +
+        'export function tested(editor: ICodeEditor): void {\n  if (!editor.hasModel()) return;\n  if (editor.hasTextFocus()) {\n    editor.getSelections();\n  }\n}\n' +
+        'export function twice(e: IEditor): void {\n  if (!isCodeEditor(e)) return;\n  if (!e.hasModel()) return;\n  e.getSelections();\n}\n' +
+        'export function between(e: IEditor, other: IEditor): void {\n  if (!isCodeEditor(e)) return;\n  e = other;\n  if (!e.hasModel()) return;\n  e.getSelections();\n}\n',
+    });
+    expect(methodCalls(graph, 'src/use.ts').filter((c) => c.includes('getSelections'))).toEqual([
+      '5 editor.getSelections -> IActiveCodeEditor::getSelections',
+      '11 e.getSelections -> IActiveCodeEditor::getSelections',
+      '17 e.getSelections -> IEditor::getSelections',
+    ]);
+  }, 60_000);
+
+  it('reads no predicate that names more than one type', async () => {
+    const { graph } = await index({
+      'src/result.ts':
+        'export interface Result<T, E> {\n  isSettled(): this is OkImpl<T> | ErrImpl<E>;\n  isMapped(): this is OkImpl<Map<T, () => E>>;\n  unwrap(): T;\n}\n' +
+        'export interface OkImpl<T> extends Result<T, never> {\n  unwrap(): T;\n}\n' +
+        'export interface ErrImpl<E> extends Result<never, E> {\n  unwrap(): never;\n}\n' +
+        'export function settled(r: unknown): r is OkImpl<string> | ErrImpl<Error> {\n  return !!r;\n}\n',
+      'src/use.ts':
+        "import { Result, settled } from './result';\n" +
+        'export function method(r: Result<string, Error>): void {\n  if (r.isSettled()) {\n    r.unwrap();\n  }\n}\n' +
+        'export function called(r: Result<string, Error>): void {\n  if (settled(r)) {\n    r.unwrap();\n  }\n}\n' +
+        'export function nested(r: Result<string, Error>): void {\n  if (r.isMapped()) {\n    r.unwrap();\n  }\n}\n',
+    });
+    expect(methodCalls(graph, 'src/use.ts').filter((c) => c.includes('unwrap'))).toEqual([
+      '4 r.unwrap -> Result::unwrap',
+      '9 r.unwrap -> Result::unwrap',
+      '14 r.unwrap -> OkImpl::unwrap',
+    ]);
+  }, 60_000);
+
+  it('a sync re-reads the call when the narrower type no longer extends the declared one', async () => {
+    const files = {
+      'src/code.ts': 'export interface ICodeEditor {\n  getSelections(): void;\n}\n',
+      'src/middle.ts': "import type { ICodeEditor } from './code';\nexport interface IMiddle extends ICodeEditor {\n  other(): void;\n}\n",
+      'src/active.ts': "import type { IMiddle } from './middle';\nexport interface IActiveCodeEditor extends IMiddle {\n  getSelections(): void;\n}\n",
+      'src/guards.ts':
+        "import type { ICodeEditor } from './code';\nimport type { IActiveCodeEditor } from './active';\n" +
+        'export function isActive(e: ICodeEditor): e is IActiveCodeEditor {\n  return !!e;\n}\n',
+      'src/use.ts':
+        "import type { ICodeEditor } from './code';\nimport { isActive } from './guards';\n" +
+        'export function run(e: ICodeEditor): void {\n  if (isActive(e)) {\n    e.getSelections();\n  }\n}\n',
+    };
+    for (const file of ['src/active.ts', 'src/middle.ts'] as const) {
+      const { graph, root } = await index(files);
+      expect(methodCalls(graph, 'src/use.ts')).toEqual(['5 e.getSelections -> IActiveCodeEditor::getSelections']);
+      const edited = files[file].replace(/ extends \w+/, '');
+      write(root, { [file]: edited });
+      await graph.sync();
+      expect(methodCalls(graph, 'src/use.ts'), file).toEqual(['5 e.getSelections -> ICodeEditor::getSelections']);
+    }
+  }, 120_000);
+
   it('reads a predicate that names a generic type by its name, for a typed local and a typed parameter (react compiler Result)', async () => {
     const results = [
       'export interface Result<T, E> {',

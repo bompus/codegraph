@@ -1959,7 +1959,7 @@ if inferred.is_none() && r.language == "dart" {
                         })
                         .count() as i64;
                     if receiver_words.last().zip(class_words.last()).is_some_and(|(a, b)| a.eq_ignore_ascii_case(b)) { score += 1; }
-                    if m.language == r.language {
+                    if same_script_language(&m.language, &r.language) {
                         score += 1;
                     }
                     if score > best_score {
@@ -1977,7 +1977,11 @@ if inferred.is_none() && r.language == "dart" {
                     best = Some(chosen);
                 }
                 if let Some(bm) = best {
-                    if best_score >= 2 && (bm.id != r.from_node_id || self.same_owner_receiver_proven(&bm,r)) {
+                    // `.ts` and `.tsx` compete as one language, but in the other kind of
+                    // file one shared word is no evidence: an `editorState.read()` in a
+                    // `.tsx` file is no `.ts` `EditorResource`'s.
+                    let other_kind = is_js_family(&r.language) && bm.language != r.language && same_script_language(&bm.language, &r.language);
+                    if best_score >= if other_kind { 3 } else { 2 } && (bm.id != r.from_node_id || self.same_owner_receiver_proven(&bm,r)) {
                         return Ok(Some(KCand {
                             node: bm,
                             confidence: 0.65,
