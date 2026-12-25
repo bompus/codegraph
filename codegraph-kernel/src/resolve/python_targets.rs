@@ -91,11 +91,17 @@ impl KernelResolver {
                 continue;
             }
             let clauses: Vec<_> = children(node).into_iter().filter(|c| c.kind() == "for_in_clause").collect();
-            // The first iterable is evaluated outside the comprehension.
-            if clauses.first().and_then(|c| c.child_by_field_name("right")).is_some_and(inside) {
+            // The first iterable is evaluated outside the comprehension, and
+            // another one where the clauses before it alone have bound a name.
+            let iterable = clauses.iter().position(|c| c.child_by_field_name("right").is_some_and(inside));
+            if iterable == Some(0) {
                 continue;
             }
-            for clause in clauses.iter().rev() {
+            let (before, after) = clauses.split_at(iterable.unwrap_or(clauses.len()));
+            if after.iter().filter_map(|c| c.child_by_field_name("left")).any(|left| super::super::bare_word(text(left, source), name)) {
+                return Ok(Some(Answer::Unknown));
+            }
+            for clause in before.iter().rev() {
                 let (Some(left), Some(right)) = (clause.child_by_field_name("left"), clause.child_by_field_name("right")) else { continue };
                 if left.kind() == "identifier" && text(left, source) == name {
                     return self.python_element_answer(right, source, r, read).map(Some);
@@ -254,7 +260,13 @@ impl KernelResolver {
             }
             self.python_enclosing_class(site)?
         } else if self.python_expression_binds(head, site) {
-            return Ok(None);
+            if path != head || self.python_lambda_parameter_named(head, site)? {
+                return Ok(None);
+            }
+            match self.python_comprehension_answer(head, site, read)? {
+                Some(Answer::Class(class) | Answer::Declared(class)) => Some(class),
+                _ => return Ok(None),
+            }
         } else if self.python_binds_locally(head, &site.file_path, site.line, false)? {
             if path != head || self.python_via_local {
                 return Ok(None);
