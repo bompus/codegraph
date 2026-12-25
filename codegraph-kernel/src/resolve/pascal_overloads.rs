@@ -129,6 +129,17 @@ impl KernelResolver {
         Ok(None)
     }
 
+    /// Of the overloads of a routine, one that takes exactly as many arguments
+    /// as the call passes, none left to a default, else the routine.
+    pub(super) fn pascal_overload_by_arity(&mut self, routine: Arc<KNode>, r: &ResolveRefIn) -> Res<Arc<KNode>> {
+        let Some(count) = self.pascal_argument_count(r) else { return Ok(routine) };
+        let exact = self.nodes_by_qualified_name(&routine.qualified_name)?.iter().find(|n| {
+            n.kind == routine.kind && n.language == "pascal" && n.file_path == routine.file_path
+                && parameter_range(n.signature.as_deref().unwrap_or("")) == Some((count, count))
+        }).cloned();
+        Ok(exact.unwrap_or(routine))
+    }
+
     /// How many arguments a call passes, in the list after the called name;
     /// 0 with no list. None when the name is not there, or is indexed.
     fn pascal_argument_count(&mut self, r: &ResolveRefIn) -> Option<usize> {
