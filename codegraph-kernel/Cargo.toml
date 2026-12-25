@@ -12,12 +12,19 @@ crate-type = ["cdylib", "rlib"]
 
 [features]
 default = ["addon"]
-addon = ["dep:napi", "dep:napi-derive", "dep:napi-build"]
+addon = ["dep:napi", "dep:napi-derive", "dep:napi-build", "dep:mimalloc", "dep:libmimalloc-sys"]
 addon-tests = ["addon", "napi/dyn-symbols"]
 
 [dependencies]
 napi = { version = "3", default-features = false, features = ["napi8"], optional = true }
 napi-derive = { version = "3", optional = true }
+# The addon's allocator (src/allocator.rs). local_dynamic_tls: Node loads the
+# addon after it has started, when the reserve that mimalloc's default thread
+# storage needs is too small, and the load fails. v2: the 3.3.2 this crate has
+# by default crashes the process when a worker thread loaded the addon first,
+# ended, and another allocates (microsoft/mimalloc#1287).
+mimalloc = { version = "0.1.52", default-features = false, features = ["local_dynamic_tls", "v2"], optional = true }
+libmimalloc-sys = { version = "0.1.49", default-features = false, features = ["local_dynamic_tls", "v2"], optional = true }
 tree-sitter = "0.25"
 sha2 = "0.10"
 memchr = "2"
