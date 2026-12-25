@@ -178,11 +178,8 @@ impl KernelResolver {
         let files = match self.c_variants.c_files.clone() {
             Some(files) => files,
             None => {
-                let all: Vec<String> = match self.sorted_files() {
-                    Some(files) => files.to_vec(),
-                    None => self.table().map(|t| t.files.iter().cloned().collect()).unwrap_or_default(),
-                };
-                let files = Rc::new(all.into_iter().filter(|f| re!(r"(?i)\.(c|h|cc|cpp|cxx|c\+\+|hpp|hh|hxx|h\+\+|inl|ipp|tcc|inc|m|mm)$").is_match(f)).collect::<Vec<_>>());
+                let all = self.project_files().unwrap_or_default();
+                let files = Rc::new(all.iter().filter(|f| re!(r"(?i)\.(c|h|cc|cpp|cxx|c\+\+|hpp|hh|hxx|h\+\+|inl|ipp|tcc|inc|m|mm)$").is_match(f)).cloned().collect::<Vec<_>>());
                 self.c_variants.c_files = Some(files.clone());
                 files
             }

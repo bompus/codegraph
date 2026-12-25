@@ -526,13 +526,7 @@ impl KernelResolver {
             return hit.clone();
         }
         let mut map: HashMap<String, Vec<RustModule>> = HashMap::new();
-        let files: Vec<String> = match self.sorted_files() {
-            Some(files) => files.iter().cloned().collect(),
-            None => self
-                .table()
-                .map(|t| t.files.iter().cloned().collect())
-                .unwrap_or_default(),
-        };
+        let files = self.project_files().unwrap_or_default();
         let mut candidates: Vec<String> = Vec::new();
         for file in files.iter().filter(|f| f.ends_with(".rs")) {
             if self

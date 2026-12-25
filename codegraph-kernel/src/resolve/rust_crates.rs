@@ -158,10 +158,7 @@ impl KernelResolver {
     /// The manifests above the indexed `.rs` files, the root's first.
     pub(super) fn rust_manifest_files(&mut self) -> Res<Vec<String>> {
         let mut manifests: HashSet<String> = HashSet::from(["Cargo.toml".to_string()]);
-        let files = match self.sorted_files() {
-            Some(files) => files,
-            None => Arc::new(self.table()?.files.iter().cloned().collect()),
-        };
+        let files = self.project_files()?;
         for file in files.iter().filter(|f| f.ends_with(".rs")) {
             let mut dir = pos_dirname(file);
             while dir != "." && !dir.is_empty() {

@@ -171,10 +171,7 @@ impl KernelResolver {
         if let Some(v) = self.mock_names.get() {
             return Ok(v.clone());
         }
-        let files: Vec<String> = match &self.lookups {
-            Some(_) => self.sorted_files().unwrap_or_default().as_ref().clone(),
-            None => self.table()?.files.iter().cloned().collect(),
-        };
+        let files = self.project_files()?;
         let mut names = HashSet::new();
         let mut lower = HashSet::new();
         for file in files.iter().filter(|f| is_manual_mock_path(f)) {
@@ -379,6 +376,15 @@ impl KernelResolver {
     /// Every indexed path, sorted — query mode's source for the file buckets.
     pub(super) fn sorted_files(&self) -> Option<Arc<Vec<String>>> {
         self.with_lookups(|l, c| l.sorted_files(c)).map(|r| r.unwrap_or_default())
+    }
+
+    /// Every indexed path, sorted, from the lookups or the node table. A walk
+    /// over the table's own set takes a new order each run, and its links with it.
+    pub(super) fn project_files(&self) -> Res<Arc<Vec<String>>> {
+        match self.sorted_files() {
+            Some(files) => Ok(files),
+            None => Ok(self.table()?.sorted_files()),
+        }
     }
 
     /// queries.getBindings — ORDER BY rowid.

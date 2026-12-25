@@ -148,6 +148,8 @@ pub(super) struct NodeTable {
     pub(super) by_id: HashMap<String, Arc<KNode>>,
     /// `SELECT path FROM files` — knownFiles.
     pub(super) files: HashSet<String>,
+    /// `files`, sorted. Built on first use.
+    file_list: std::sync::OnceLock<Arc<Vec<String>>>,
     pub(super) empty: NodeList,
 }
 
@@ -238,6 +240,7 @@ impl NodeTable {
             by_file: freeze(by_file),
             by_id,
             files,
+            file_list: std::sync::OnceLock::new(),
             empty: Arc::new(Vec::new()),
         };
         if std::env::var_os("CODEGRAPH_NODE_TABLE_VERIFY").is_some_and(|v| v == "1") {
@@ -247,13 +250,20 @@ impl NodeTable {
         Ok(table)
     }
 
+    /// Every indexed path, in `ORDER BY path` order.
+    pub(super) fn sorted_files(&self) -> Arc<Vec<String>> {
+        self.file_list.get_or_init(|| {
+            let mut files: Vec<String> = self.files.iter().cloned().collect();
+            files.sort();
+            Arc::new(files)
+        }).clone()
+    }
+
     /// The indexed paths sharing `basename`, in `ORDER BY path` order.
     pub(super) fn lua_basename_bucket(&self, basename: &str) -> Arc<Vec<String>> {
         let index = self.lua_basenames.get_or_init(|| {
-            let mut paths: Vec<&String> = self.files.iter().collect();
-            paths.sort();
             let mut m: HashMap<String, Vec<String>> = HashMap::new();
-            for f in paths {
+            for f in self.sorted_files().iter() {
                 let base = f.rsplit('/').next().unwrap_or("").to_string();
                 m.entry(base).or_default().push(f.clone());
             }

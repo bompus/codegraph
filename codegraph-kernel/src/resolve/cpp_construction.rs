@@ -138,7 +138,7 @@ impl KernelResolver {
     /// including it.
     pub(super) fn cpp_construction_visible_files(&mut self, file: &str) -> Res<Rc<HashSet<String>>> {
         if let Some((memo_file, hit)) = &self.cpp_visible_memo { if memo_file == file { return Ok(hit.clone()); } }
-        let files = match self.sorted_files() { Some(files) => files, None => Arc::new(self.table()?.files.iter().cloned().collect()) };
+        let files = self.project_files()?;
         let mut visible = HashSet::new();
         for f in files.iter().filter(|f| *f == file || !source_file(f)) {
             if !self.cpp_unincluded_test_header(f, file)? { visible.insert(f.clone()); }

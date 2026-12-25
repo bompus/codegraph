@@ -282,17 +282,7 @@ impl KernelResolver {
         d
     }
     fn dart_files(&self) -> Vec<String> {
-        let mut files = self
-            .sorted_files()
-            .map(|v| v.as_ref().clone())
-            .unwrap_or_else(|| {
-                self.table()
-                    .map(|t| t.files.iter().cloned().collect())
-                    .unwrap_or_default()
-            });
-        files.retain(|f| f.ends_with(".dart"));
-        files.sort();
-        files
+        self.project_files().unwrap_or_default().iter().filter(|f| f.ends_with(".dart")).cloned().collect()
     }
     fn dart_package_of(&mut self, file: &str) -> Option<(String, String)> {
         let mut dir = pos_dirname(file).to_string();

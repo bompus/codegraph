@@ -298,11 +298,7 @@ fn declared_roots(content: &str, cfg: bool) -> Vec<String> {
 impl KernelResolver {
     fn build_python_modules(&mut self) -> Res<PythonModules> {
         let mut index = PythonModules::default();
-        let files = if let Some(files) = self.sorted_files() {
-            files
-        } else {
-            Arc::new(self.table()?.files.iter().cloned().collect())
-        };
+        let files = self.project_files()?;
         index.dirs.insert(String::new());
         index.project.insert(String::new());
         for file in files.iter().filter(|f| f.ends_with(".py")) {

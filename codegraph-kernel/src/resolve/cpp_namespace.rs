@@ -25,7 +25,7 @@ impl KernelResolver {
         if self.cpp_namespaces.ready {return Ok(());}
         let mut cache=NamespaceCache::default();
         let mut bodies=Vec::new();
-        let files = match self.sorted_files() {Some(files)=>files, None=>Arc::new(self.table()?.files.iter().cloned().collect())};
+        let files = self.project_files()?;
         for file in files.iter() {
             if !re!(r"(?i)\.(?:h|hh|hpp|hxx|inl|ipp|tcc|c|cc|cpp|cxx)$").is_match(file) {continue;}
             let Some(source)=self.read_file(file) else {continue};

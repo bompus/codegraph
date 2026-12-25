@@ -46,7 +46,7 @@ impl KernelResolver {
         }
         let Some(parts) = super::cpp_aliases::type_segments(&written) else { return Ok(ResolveOutcome::unresolved()); };
         if self.cpp_template_parameter(&derived, &written, r)? { return Ok(ResolveOutcome::unresolved()); }
-        let files = match self.sorted_files() { Some(files) => files, None => Arc::new(self.table()?.files.iter().cloned().collect()) };
+        let files = self.project_files()?;
         let visible: HashSet<_> = files.iter().filter(|file| **file == r.file_path
             || !re!(r"(?i)\.(?:c|cc|cpp|cxx|c\+\+|cu|metal)$").is_match(file)).cloned().collect();
         let mut target = self.cpp_type_owner_visible(&written, r, 0, false, &visible)?;
@@ -347,10 +347,7 @@ impl KernelResolver {
         // A header is a type's home wherever the project keeps it: a C
         // translation unit's source file is the only file that is not shared
         // (the same set `resolve_cpp_supertype` looks in).
-        let files = match self.sorted_files() {
-            Some(files) => files,
-            None => Arc::new(self.table()?.files.iter().cloned().collect()),
-        };
+        let files = self.project_files()?;
         let visible: HashSet<String> = files
             .iter()
             .filter(|file| {
