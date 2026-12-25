@@ -7592,7 +7592,7 @@ export const SYNTH_PASSES: SynthPassDef[] = [
  * order after these. A wrong hint costs wall time, never edges.
  */
 const SYNTH_PASS_COST_HINT: Readonly<Record<string, number>> = {
-  cFnPtrEdges: 100, jsxEdges: 70, registryEdges: 60, tierEdges: 55, piniaEdges: 50, vueEdges: 40,
+  jsxEdges: 110, cFnPtrEdges: 100, registryEdges: 60, tierEdges: 55, piniaEdges: 50, vueEdges: 40,
   ngrxEdges: 35, windowMessageEdges: 30, vuexEdges: 30, emitterEdges: 30,
   rnEventEdgesList: 24, ifaceEdges: 18, flutterEdges: 16, cppEdges: 15, fieldEdges: 11,
   mybatisEdges: 10, closureCollEdges: 6, renderEdges: 4,
