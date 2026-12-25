@@ -165,6 +165,40 @@ describe('the forms of a written instantiation', () => {
     expect(reached(cg, 'Bound::Run')).toEqual(['PlainTxn::Make']);
   });
 
+  it('links an explicit function template argument', async () => {
+    const cg = await indexed({
+      'txn.h': TXN,
+      'run.cc': lines(
+        '#include "txn.h"',
+        'template <typename T>',
+        'void Build() { T::Make(); }',
+        'void Run() {',
+        '  Build<PlainTxn>();',
+        '  Build<FancyTxn>();',
+        '}',
+      ),
+    });
+    expect(reached(cg, 'Build')).toEqual(['FancyTxn::Make', 'PlainTxn::Make']);
+    expect(templateEdges(cg).map((e) => e.registeredAt).sort()).toEqual(['run.cc:5', 'run.cc:6']);
+  });
+
+  it('links a member function template and a class template method each to its own head', async () => {
+    const cg = await indexed({
+      'txn.h': TXN,
+      'host.h': lines(
+        '#include "txn.h"',
+        'template <typename A>',
+        'class Host {',
+        ' public:',
+        '  template <typename B>',
+        '  void Both() { A::Make(); B::Make(); }',
+        '};',
+      ),
+      'use.cc': lines('#include "host.h"', 'void Run() {', '  Host<PlainTxn> h;', '  h.Both<FancyTxn>();', '}'),
+    });
+    expect(reached(cg, 'Host::Both')).toEqual(['FancyTxn::Make', 'PlainTxn::Make']);
+  });
+
   it('reads the parameter of a member defined outside its class, by position', async () => {
     const cg = await indexed({
       'txn.h': TXN,
@@ -186,6 +220,35 @@ describe('the forms of a written instantiation', () => {
     });
     expect(reached(cg, 'Pair::Go')).toEqual(['FancyTxn::Make']);
     expect(reached(cg, 'Pair::More')).toEqual(['PlainTxn::Make']);
+  });
+
+  it('reads the parameter of a class around the caller, and of a function around a local class', async () => {
+    const cg = await indexed({
+      'txn.h': TXN,
+      'all.cc': lines(
+        '#include "txn.h"',
+        'template <typename T>',
+        'class Outer {',
+        ' public:',
+        '  class Inner {',
+        '   public:',
+        '    void Go() { T::Make(); }',
+        '  };',
+        '};',
+        'Outer<PlainTxn> outer;',
+        'template <typename T>',
+        'void Run() {',
+        '  struct Local {',
+        '    void Go() { T::Make(); }',
+        '  };',
+        '  auto later = [] { T::Make(); };',
+        '}',
+        'void Start() { Run<FancyTxn>(); }',
+      ),
+    });
+    expect(reached(cg, 'Outer::Inner::Go')).toEqual(['PlainTxn::Make']);
+    expect(reached(cg, 'Run::Local::Go')).toEqual(['FancyTxn::Make']);
+    expect(reached(cg, 'Run')).toEqual(['FancyTxn::Make']);
   });
 
   it('reads the parameter of a nested class defined outside its template', async () => {
@@ -287,7 +350,137 @@ describe('the forms of a written instantiation', () => {
   });
 });
 
+describe('a call on a value of the parameter\'s type', () => {
+  const body = (code: string): Record<string, string> => ({
+    'shards.h': lines(
+      'struct Inner { void Deep() {} };',
+      'struct FastShard { using Part = Inner; void Clear() {} };',
+      'struct SlowShard { using Part = Inner; void Clear() {} };',
+    ),
+    'cache.h': lines(
+      '#include "shards.h"',
+      'template <typename Shard>',
+      'class Cache {',
+      ' public:',
+      code,
+      ' private:',
+      '  Shard own_;',
+      '  Shard* many_;',
+      '};',
+    ),
+    'use.cc': lines('#include "cache.h"', 'Cache<FastShard> fast;', 'Cache<SlowShard> slow;'),
+  });
+  const CLEARS = ['FastShard::Clear', 'SlowShard::Clear'];
+
+  it.each([
+    ['a parameter by reference', 'void Run(Shard& shard) { shard.Clear(); }'],
+    ['a parameter by const reference', 'void Run(const Shard& shard) { shard.Clear(); }'],
+    ['a parameter by pointer', 'void Run(Shard* shard) { shard->Clear(); }'],
+    ['a local', 'void Run() { Shard shard; shard.Clear(); }'],
+    ['a member', 'void Run() { own_.Clear(); }'],
+    ['a pointer member', 'void Run() { many_->Clear(); }'],
+  ])('reads %s', async (_form, code) => {
+    const cg = await indexed(body(code));
+    expect(reached(cg, 'Cache::Run')).toEqual(CLEARS);
+  });
+
+  it('reads a member of the parameter\'s type, unless a local of another type hides it', async () => {
+    const hidden = await indexed(body('void Run() { Inner own_; own_.Clear(); }'));
+    expect(templateEdges(hidden)).toEqual([]);
+  });
+
+  it('reads a member type of the parameter', async () => {
+    const cg = await indexed(body('void Run() { typename Shard::Part part; part.Deep(); }'));
+    expect(reached(cg, 'Cache::Run')).toEqual(['Inner::Deep']);
+  });
+
+  it('reads an alias of a member type', async () => {
+    const cg = await indexed(body('using Part = typename Shard::Part;\n  void Run(Part& part) { part.Deep(); }'));
+    expect(reached(cg, 'Cache::Run')).toEqual(['Inner::Deep']);
+  });
+
+  it('keeps out an arrow on a value: that is the argument\'s own operator', async () => {
+    const cg = await indexed(body('void Run(Shard& shard) { shard->Clear(); }'));
+    expect(templateEdges(cg)).toEqual([]);
+  });
+
+  it('keeps out a variable of another type', async () => {
+    const cg = await indexed(body('void Run(Other& shard) { shard.Clear(); }'));
+    expect(templateEdges(cg)).toEqual([]);
+  });
+
+  it('leaves a call a resolver links alone', async () => {
+    const cg = await indexed(body('void Run(Inner& inner) { inner.Deep(); }'));
+    expect(templateEdges(cg)).toEqual([]);
+    expect(cg.getCallees(cg.getNodesByKind('method').find((n) => n.qualifiedName === 'Cache::Run')!.id).map((r) => r.node.qualifiedName)).toEqual(['Inner::Deep']);
+  });
+});
+
+describe('a deduced argument', () => {
+  const deduced = (use: string): Promise<CodeGraph> => indexed({
+    'txn.h': TXN,
+    'run.cc': lines(
+      '#include "txn.h"',
+      'template <typename T> void ByValue(T x) { T::Make(); }',
+      'template <typename T> void ByRef(const T& x) { T::Make(); }',
+      'template <typename T> void ByPointer(T* x) { T::Make(); }',
+      'template <typename T> void ByHolder(std::vector<T>* x) { T::Make(); }',
+      use,
+    ),
+  });
+
+  it('reads the type of a declared argument, whole', async () => {
+    const cg = await deduced('void Run() { PlainTxn p; ByValue(p); ByRef(p); }');
+    expect(reached(cg, 'ByValue')).toEqual(['PlainTxn::Make']);
+    expect(reached(cg, 'ByRef')).toEqual(['PlainTxn::Make']);
+  });
+
+  it('reads what a pointer points at', async () => {
+    const cg = await deduced('void Run() { FancyTxn f; ByPointer(&f); FancyTxn* q = nullptr; ByPointer(q); }');
+    expect(reached(cg, 'ByPointer')).toEqual(['FancyTxn::Make']);
+  });
+
+  it('follows an argument whose type is the caller\'s own parameter', async () => {
+    const cg = await deduced('template <typename U> void Outer(U u) { ByRef(u); }\nvoid Run() { Outer<PlainTxn>(PlainTxn()); }');
+    expect(reached(cg, 'ByRef')).toEqual(['PlainTxn::Make']);
+  });
+
+  it('gives no edge for a literal, an unknown name or a type the parameter only holds', async () => {
+    const cg = await deduced('void Run(int i) { ByValue(1); ByRef(nowhere); ByRef(i); std::vector<PlainTxn> v; ByHolder(&v); PlainTxn p; ByPointer(p); }');
+    expect(templateEdges(cg)).toEqual([]);
+  });
+
+  it('keeps a call that gives a type beside one that gives a literal', async () => {
+    const cg = await deduced('void Run() { ByValue(1); PlainTxn p; ByValue(p); }');
+    expect(reached(cg, 'ByValue')).toEqual(['PlainTxn::Make']);
+  });
+
+  it('takes the written argument over the deduced one', async () => {
+    const cg = await deduced('void Run() { PlainTxn p; ByValue<FancyTxn>(p); }');
+    expect(reached(cg, 'ByValue')).toEqual(['FancyTxn::Make']);
+  });
+});
+
 describe('an instantiation inside another template', () => {
+  it('follows the argument to the outer template, through a chain', async () => {
+    const cg = await indexed({
+      'txn.h': TXN,
+      'mixin.h': MIXIN,
+      'chain.h': lines(
+        '#include "mixin.h"',
+        'template <typename U>',
+        'class Middle : public Mixin<U> {};',
+        'template <typename V>',
+        'using Short = Middle<V>;',
+        'template <typename W>',
+        'void Outer() { Short<W> s; }',
+      ),
+      'use.cc': lines('#include "chain.h"', 'void Run() { Outer<PlainTxn>(); }', 'Short<FancyTxn> direct;'),
+    });
+    expect(reached(cg, 'Mixin::Add')).toEqual(['FancyTxn::Put', PUT_PLAIN]);
+    expect(templateEdges(cg).find((e) => e.target === PUT_PLAIN)?.registeredAt).toBe('use.cc:2');
+  });
+
   it('links no call to itself', async () => {
     const cg = await indexed({
       'all.cc': lines(
@@ -354,7 +547,145 @@ describe('an instantiation inside another template', () => {
   });
 });
 
+describe('gtest typed tests', () => {
+  const RIBBON = lines(
+    '#include <gtest/gtest.h>',
+    'struct SmallGen { SmallGen(int a, int b) {} };',
+    'struct BigGen { BigGen(int a, int b) {} };',
+    'struct Base { using KeyGen = BigGen; static int Chance() { return 1; } };',
+    'struct Small : public Base { using KeyGen = SmallGen; static int Chance() { return 2; } };',
+    'struct Other : public Base {};',
+    'template <typename T>',
+    'class RibbonTest : public ::testing::Test {};',
+    'using Listed = ::testing::Types<',
+    '    Small,',
+    '    Other>;',
+    'TYPED_TEST_SUITE(RibbonTest, Listed);',
+    'TYPED_TEST(RibbonTest, Works) {',
+    '  using KeyGen = typename TypeParam::KeyGen;',
+    '  KeyGen one(1, 2);',
+    '  int c = TypeParam::Chance();',
+    '}',
+  );
+
+  it('links TypeParam to each listed type, inherited or its own', async () => {
+    const cg = await indexed({ 'ribbon_test.cc': RIBBON });
+    const edges = templateEdges(cg);
+    expect(edges.filter((e) => e.kind === 'calls' && e.target.endsWith('Chance')).map((e) => e.target).sort()).toEqual(['Base::Chance', 'Small::Chance']);
+    expect(edges.filter((e) => e.kind === 'instantiates').map((e) => e.target).sort()).toEqual(['Base::KeyGen', 'Small::KeyGen']);
+    expect(edges.filter((e) => e.kind === 'instantiates').every((e) => e.targetKind === 'type_alias')).toBe(true);
+    expect(edges.find((e) => e.target === 'Small::KeyGen')).toMatchObject({ via: 'TypeParam', argument: 'Small', registeredAt: 'ribbon_test.cc:10' });
+  });
+
+  it('links the constructor of what each member alias names', async () => {
+    const cg = await indexed({ 'ribbon_test.cc': RIBBON });
+    expect(templateEdges(cg).filter((e) => /Gen$/.test(e.target) && e.targetKind === 'method').map((e) => e.target).sort())
+      .toEqual(['BigGen::BigGen', 'SmallGen::SmallGen']);
+  });
+
+  it.each([
+    ['TYPED_TEST_CASE', 'TYPED_TEST_CASE(T1, Listed);', 'TYPED_TEST(T1, Works)'],
+    ['a list written in the macro', 'TYPED_TEST_SUITE(T1, ::testing::Types<A>);', 'TYPED_TEST(T1, Works)'],
+    ['a typedef of the list', 'typedef ::testing::Types<A> Spare; TYPED_TEST_SUITE(T1, Spare);', 'TYPED_TEST(T1, Works)'],
+    ['a parameterized suite', 'INSTANTIATE_TYPED_TEST_SUITE_P(Pre, T1, Listed);', 'TYPED_TEST_P(T1, Works)'],
+    ['the older parameterized macro', 'INSTANTIATE_TYPED_TEST_CASE_P(Pre, T1, Listed);', 'TYPED_TEST_P(T1, Works)'],
+  ])('reads %s', async (_form, suite, test) => {
+    const cg = await indexed({
+      'a_test.cc': lines(
+        '#include <gtest/gtest.h>',
+        'struct A { static int Go() { return 1; } };',
+        'template <typename T> class T1 : public ::testing::Test { public: int Own() { return T::Go(); } };',
+        'using Listed = ::testing::Types<A>;',
+        suite,
+        `${test} { TypeParam::Go(); }`,
+      ),
+    });
+    const targets = templateEdges(cg).map((e) => e.target);
+    expect(targets).toContain('A::Go');
+    expect(reached(cg, 'T1::Own')).toEqual(['A::Go']);
+  });
+
+  it('reads a typed suite whose tests live in a header', async () => {
+    const cg = await indexed({
+      'suite.h': lines(
+        'template <typename T> class Suite : public ::testing::Test {};',
+        'TYPED_TEST_SUITE_P(Suite);',
+        'TYPED_TEST_P(Suite, Works) { TypeParam::Go(); }',
+      ),
+      'a_test.cc': lines(
+        '#include "suite.h"',
+        'struct A { static int Go() { return 1; } };',
+        'using Listed = ::testing::Types<A>;',
+        'INSTANTIATE_TYPED_TEST_SUITE_P(My, Suite, Listed);',
+      ),
+    });
+    expect(templateEdges(cg).map((e) => e.target)).toEqual(['A::Go']);
+  });
+
+  it('follows TypeParam into a helper the test instantiates', async () => {
+    const cg = await indexed({
+      'a_test.cc': lines(
+        '#include <gtest/gtest.h>',
+        'struct A { static int Go() { return 1; } };',
+        'template <typename T> void Helper() { T::Go(); }',
+        'template <typename T> class T1 : public ::testing::Test {};',
+        'TYPED_TEST_SUITE(T1, ::testing::Types<A>);',
+        'TYPED_TEST(T1, Works) { Helper<TypeParam>(); }',
+      ),
+    });
+    expect(reached(cg, 'Helper')).toEqual(['A::Go']);
+  });
+});
+
 describe('what an argument is', () => {
+  it('finds a class local to the function that writes it, one per function', async () => {
+    const cg = await indexed({
+      'batch.cc': lines(
+        'namespace ns {',
+        'class Batch {',
+        ' public:',
+        '  template <typename Traits> void Impl();',
+        '  void Get();',
+        '  void GetEntity();',
+        '};',
+        'template <typename Traits>',
+        'void Batch::Impl() { Traits::Clear(); }',
+        'void Batch::Get() {',
+        '  struct Traits { static void Clear() {} };',
+        '  Impl<Traits>();',
+        '}',
+        'void Batch::GetEntity() {',
+        '  struct Traits { static void Clear() {} };',
+        '  Impl<Traits>();',
+        '}',
+        '}  // namespace ns',
+      ),
+    });
+    expect(templateEdges(cg).map((e) => [e.source, e.registeredAt])).toEqual([
+      ['ns::Batch::Impl', 'batch.cc:12'],
+      ['ns::Batch::Impl', 'batch.cc:16'],
+    ]);
+    expect(reached(cg, 'ns::Batch::Impl')).toHaveLength(2);
+  });
+
+  it('follows an alias of the class, at namespace scope and in the function', async () => {
+    const cg = await indexed({
+      'txn.h': TXN,
+      'mixin.h': MIXIN,
+      'use.cc': lines(
+        '#include "mixin.h"',
+        'namespace ns { using Named = PlainTxn; }',
+        'ns::Named* unused;',
+        'Mixin<ns::Named> global;',
+        'void Run() {',
+        '  using Local = FancyTxn;',
+        '  Mixin<Local> local;',
+        '}',
+      ),
+    });
+    expect(reached(cg, 'Mixin::Add')).toEqual(['FancyTxn::Put', PUT_PLAIN]);
+  });
+
   it('looks an argument up from where it is written', async () => {
     const cg = await indexed({
       'a.h': lines('namespace a { struct Item { static void Go() {} }; }'),
@@ -408,6 +739,48 @@ describe('what an argument is', () => {
     expect(reached(cg, 'Mixin::Add')).toEqual([PUT_PLAIN]);
   });
 
+  it('reads a member type of a parameter', async () => {
+    const cg = await indexed({
+      'all.cc': lines(
+        'struct Key { static void Make() {} };',
+        'struct Lock { static void Make() {} };',
+        'struct Traits { using K = Key; struct Nested { static void Go() {} }; };',
+        'template <typename T>',
+        'struct User {',
+        '  using Mine = typename T::K;',
+        '  void Run() { Mine::Make(); T::Nested::Go(); }',
+        '};',
+        'User<Traits> user;',
+      ),
+    });
+    expect(reached(cg, 'User::Run')).toEqual(['Key::Make', 'Traits::Nested::Go']);
+  });
+
+  it('reads a member enum of a parameter', async () => {
+    const cg = await indexed({
+      'item.h': lines('struct Item { enum Kind { One }; };', 'struct Odd { enum Kind { Two }; };'),
+      'box.h': lines('#include "item.h"', 'template <typename T>', 'struct Box { void Run() { using K = typename T::Kind; K kind(0); } };'),
+      'use.cc': lines('#include "box.h"', 'Box<Item> box;'),
+    });
+    expect(reached(cg, 'Box::Run')).toEqual(['Item::Kind']);
+  });
+
+  it('constructs through a parameter', async () => {
+    const cg = await indexed({
+      'all.cc': lines(
+        'struct Two { Two(int a, int b) {} };',
+        'template <typename T>',
+        'void Make() {',
+        '  T value(1, 2);',
+        '  T* made = new T(3, 4);',
+        '}',
+        'void Run() { Make<Two>(); }',
+      ),
+    });
+    const edges = templateEdges(cg);
+    expect(edges.filter((e) => e.kind === 'instantiates').map((e) => e.target)).toEqual(['Two']);
+    expect(edges.filter((e) => e.kind === 'calls').map((e) => e.target)).toEqual(['Two::Two']);
+  });
 });
 
 describe('what is no instantiation', () => {
@@ -430,6 +803,21 @@ describe('what is no instantiation', () => {
       ),
     });
     expect(templateEdges(cg)).toEqual([]);
+  });
+
+  it('reads no typed suite from a macro body', async () => {
+    const cg = await indexed({
+      'a_test.cc': lines(
+        '#include <gtest/gtest.h>',
+        'struct A { static int Go() { return 1; } };',
+        'struct B { static int Go() { return 2; } };',
+        'template <typename T> class T1 : public ::testing::Test {};',
+        '#define NEVER TYPED_TEST_SUITE(T1, ::testing::Types<B>)',
+        'TYPED_TEST_SUITE(T1, ::testing::Types<A>);',
+        'TYPED_TEST(T1, Works) { TypeParam::Go(); }',
+      ),
+    });
+    expect(templateEdges(cg).map((e) => e.target)).toEqual(['A::Go']);
   });
 
   it('reads no longer name that ends in the template\'s', async () => {
@@ -486,6 +874,16 @@ describe('what is no instantiation', () => {
     expect(edges).toEqual(['FancyTxn::Make b.cc:3', 'PlainTxn::Make a.cc:3']);
   });
 
+  it('keeps a call from a file that cannot see the function template out', async () => {
+    const cg = await indexed({
+      'txn.h': TXN,
+      'run.h': lines('#include "txn.h"', 'template <typename T>', 'void Run() { T::Make(); }'),
+      'use.cc': lines('#include "run.h"', 'void Use() { Run<PlainTxn>(); }'),
+      'other.cc': lines('#include "txn.h"', 'void Elsewhere() { Run<FancyTxn>(); }'),
+    });
+    expect(reached(cg, 'Run')).toEqual(['PlainTxn::Make']);
+  });
+
   it('keeps a member template call out, whatever it shares a name with', async () => {
     const cg = await indexed({
       'txn.h': TXN,
@@ -505,6 +903,30 @@ describe('what is no instantiation', () => {
       ),
     });
     expect(templateEdges(cg)).toEqual([]);
+  });
+
+  it('keeps two headers that declare one fixture name apart', async () => {
+    const test = (kind: string): string => lines(
+      'template <typename T> class Shared : public ::testing::Test {};',
+      'TYPED_TEST_SUITE_P(Shared);',
+      `TYPED_TEST_P(Shared, ${kind}) { TypeParam::Go(); }`,
+    );
+    const unit = (kind: string): string => lines(
+      `#include "${kind.toLowerCase()}_test.h"`,
+      `struct ${kind}Type { static int Go() { return 1; } };`,
+      `INSTANTIATE_TYPED_TEST_SUITE_P(${kind}, Shared, ::testing::Types<${kind}Type>);`,
+    );
+    const cg = await indexed({
+      'map_test.h': test('Map'),
+      'set_test.h': test('Set'),
+      'map_test.cc': unit('Map'),
+      'set_test.cc': unit('Set'),
+    });
+    const db = (cg as unknown as { db: { db: { prepare(sql: string): { all(): Array<{ file: string; target: string }> } } } }).db.db;
+    expect(db.prepare(
+      `SELECT s.file_path file, t.qualified_name target FROM edges e JOIN nodes s ON s.id = e.source JOIN nodes t ON t.id = e.target
+       WHERE json_extract(e.metadata, '$.synthesizedBy') = 'cpp-template-argument' ORDER BY file`
+    ).all()).toEqual([{ file: 'map_test.h', target: 'MapType::Go' }, { file: 'set_test.h', target: 'SetType::Go' }]);
   });
 
   it('keeps a vendored copy of a class out of a file that does not include it', async () => {
@@ -566,13 +988,111 @@ describe('a member alias of a vendored copy', () => {
   });
 });
 
-describe('what is left alone', () => {
-  it('a template with a specialization: which members an instantiation runs depends on it', async () => {
+describe('specializations', () => {
+  const HEADER = lines(
+    '#include "txn.h"',
+    'template <typename T, typename U = void>',
+    'struct Traits {',
+    '  void Primary() { T::Make(); }',
+    '};',
+    'template <>',
+    'struct Traits<PlainTxn> {',
+    '  void Full() {}',
+    '};',
+    'template <typename U>',
+    'struct Traits<FancyTxn, U> {',
+    '  void Partial() { U::Make(); }',
+    '};',
+    'template <typename T>',
+    'struct Traits<T*, int> {',
+    '  void Pointer() { T::Make(); }',
+    '};',
+  );
+
+  it('an instantiation a full specialization takes does not run the template', async () => {
+    const cg = await indexed({
+      'txn.h': lines(TXN, 'class ThirdTxn { public: static void Make() {} };'),
+      'traits.h': HEADER,
+      'use.cc': lines('#include "traits.h"', 'Traits<PlainTxn> full;', 'Traits<ThirdTxn> plain;'),
+    });
+    expect(reached(cg, 'Traits::Primary')).toEqual(['ThirdTxn::Make']);
+  });
+
+  it('a partial specialization reads its own parameter from what it matches', async () => {
+    const cg = await indexed({
+      'txn.h': lines(TXN, 'class ThirdTxn { public: static void Make() {} };'),
+      'traits.h': HEADER,
+      'use.cc': lines('#include "traits.h"', 'Traits<FancyTxn, PlainTxn> a;', 'Traits<ThirdTxn*, int> b;'),
+    });
+    expect(reached(cg, '<anonymous>::Partial')).toEqual(['PlainTxn::Make']);
+    expect(reached(cg, '<anonymous>::Pointer')).toEqual(['ThirdTxn::Make']);
+    expect(reached(cg, 'Traits::Primary')).toEqual([]);
+  });
+
+  it('an instantiation no specialization matches stays with the template', async () => {
+    const cg = await indexed({
+      'txn.h': lines(TXN, 'class ThirdTxn { public: static void Make() {} };'),
+      'traits.h': HEADER,
+      'use.cc': lines('#include "traits.h"', 'Traits<ThirdTxn, int> a;'),
+    });
+    expect(reached(cg, 'Traits::Primary')).toEqual(['ThirdTxn::Make']);
+    expect(reached(cg, '<anonymous>::Pointer')).toEqual([]);
+  });
+
+  it('each specialization keeps to the instantiations it takes', async () => {
     const cg = await indexed({
       'txn.h': TXN,
-      'all.cc': lines('#include "txn.h"', 'template <typename T> struct Box { void Run() { T::Make(); } };', 'template <> struct Box<int> {};', 'Box<PlainTxn> b;'),
+      'holder.h': lines(
+        '#include "txn.h"',
+        'template <typename T> struct Holder {};',
+        'template <typename T> struct Holder<T*> { void Pointer() { T::Make(); } };',
+        'template <typename T> struct Holder<T&> { void Ref() { T::Make(); } };',
+      ),
+      'use.cc': lines('#include "holder.h"', 'Holder<PlainTxn*> a;', 'Holder<FancyTxn&> b;'),
     });
-    expect(templateEdges(cg)).toEqual([]);
+    expect(reached(cg, '<anonymous>::Pointer')).toEqual(['PlainTxn::Make']);
+    expect(reached(cg, '<anonymous>::Ref')).toEqual(['FancyTxn::Make']);
+  });
+
+  it('reads a member of a partial specialization defined outside it', async () => {
+    const cg = await indexed({
+      'txn.h': TXN,
+      'pair.h': lines(
+        '#include "txn.h"',
+        'template <typename T, typename U>',
+        'struct Pair { void Go(); };',
+        'template <typename T>',
+        'struct Pair<T, int> { void Go(); };',
+        'template <typename T>',
+        'void Pair<T, int>::Go() { T::Make(); }',
+      ),
+      'use.cc': lines('#include "pair.h"', 'Pair<PlainTxn, int> a;', 'Pair<FancyTxn, long> b;'),
+    });
+    expect(templateEdges(cg).map((e) => e.target)).toEqual(['PlainTxn::Make']);
+  });
+
+  it('a condition no one can read keeps an instantiation out of the template', async () => {
+    const cg = await indexed({
+      'txn.h': TXN,
+      'traits.h': lines(
+        '#include "txn.h"',
+        'template <typename T, typename Enable = void>',
+        'struct Traits { void Primary() { T::Make(); } };',
+        'template <typename T>',
+        'struct Traits<T, std::enable_if_t<sizeof(T) == 1>> { void Small() {} };',
+      ),
+      'use.cc': lines('#include "traits.h"', 'Traits<PlainTxn> maybe;'),
+    });
+    expect(reached(cg, 'Traits::Primary')).toEqual([]);
+  });
+
+  it('a member specialized out of line leaves the instantiation with the rest', async () => {
+    const cg = await indexed({
+      'txn.h': TXN,
+      'mixin.h': MIXIN,
+      'use.cc': lines('#include "mixin.h"', 'template <> void Mixin<PlainTxn>::Finish() {}', 'Mixin<PlainTxn> p;'),
+    });
+    expect(reached(cg, 'Mixin::Add')).toEqual([PUT_PLAIN]);
   });
 });
 
@@ -631,6 +1151,23 @@ describe('the site cap', () => {
     expect(reached(cg, 'Held::Run')).toEqual([]);
   }, 120_000);
 
+  it('reads a function template with as many calls as it allows, and leaves one more unread', async () => {
+    const calls = (name: string, n: number): string[] => Array.from({ length: n }, () => `  ${name}<Foo>();`);
+    const cg = await indexed({
+      'all.cc': lines(
+        'struct Foo { static void Go() {} };',
+        'struct Bar { static void Go() {} };',
+        'template <typename T> void Edge() { T::Go(); }',
+        'template <typename T> void Wide() { T::Go(); }',
+        'void Run() {',
+        ...calls('Edge', CPP_TEMPLATE_SITE_CAP),
+        ...calls('Wide', CPP_TEMPLATE_SITE_CAP + 1),
+        '}',
+      ),
+    });
+    expect(reached(cg, 'Edge')).toEqual(['Foo::Go']);
+    expect(reached(cg, 'Wide')).toEqual([]);
+  }, 120_000);
 });
 
 describe('a namespace alias', () => {
@@ -735,6 +1272,23 @@ describe('sync matches a fresh index', () => {
     await syncs(BASE, after);
   });
 
+  it('a typed list edited', async () => {
+    const test = (list: string): string => lines(
+      '#include <gtest/gtest.h>',
+      'struct A { static int Go() { return 1; } };',
+      'struct B { static int Go() { return 2; } };',
+      'template <typename T> class T1 : public ::testing::Test {};',
+      'TYPED_TEST_SUITE(T1, ::testing::Types<A>);',
+      'TYPED_TEST(T1, Works) { TypeParam::Go(); }',
+    ).replace('Types<A>', `Types<${list}>`);
+    const root = project({ 'a_test.cc': test('A') });
+    const cg = await opened(root);
+    write(root, { 'a_test.cc': test('A, B') });
+    await cg.sync();
+    const fresh = await indexed({ 'a_test.cc': test('A, B') });
+    expect(asText(cg)).toEqual(asText(fresh));
+    expect(templateEdges(cg).map((e) => e.target).sort()).toEqual(['A::Go', 'B::Go']);
+  });
 });
 
 describe('determinism', () => {

@@ -260,7 +260,7 @@ impl KernelResolver {
     /// file reads it. An alias names one thing, so this is a loop that follows
     /// the chain to its end, however long, and every alias it passes gets that
     /// one answer; a chain that comes back to itself has none.
-    fn ts_aliased_type(&mut self, name: &str, file: &str, at: &ResolveRefIn) -> Res<Option<Arc<KNode>>> {
+    pub(super) fn ts_aliased_type(&mut self, name: &str, file: &str, at: &ResolveRefIn) -> Res<Option<Arc<KNode>>> {
         let mut walked: HashSet<(String, String)> = HashSet::new();
         let mut key = (file.to_string(), name.to_string());
         let found = loop {

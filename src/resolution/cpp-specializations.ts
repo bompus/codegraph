@@ -52,7 +52,7 @@ function cppTemplateArgumentsAfter(text: string, name: string, from: number): st
 }
 
 /** A C++ template argument as it compares: spaced only between words. */
-function cppTemplateArgumentKey(arg: string): string {
+export function cppTemplateArgumentKey(arg: string): string {
   return arg.replace(/\s*([^\w\s])\s*/g, '$1').replace(/\s+/g, ' ');
 }
 
