@@ -603,7 +603,13 @@ export class ResolverPool {
    * but never while it is still starting up: a pool torn down soon after it
    * booted, on a busy machine, can have a worker still loading its modules.
    */
-  async destroy(closeTimeoutMs = CLOSE_TIMEOUT_MS): Promise<void> {
+  destroy(closeTimeoutMs = CLOSE_TIMEOUT_MS): Promise<void> {
+    return (this.destroyed ??= this.shutDown(closeTimeoutMs));
+  }
+
+  private destroyed: Promise<void> | null = null;
+
+  private async shutDown(closeTimeoutMs: number): Promise<void> {
     // Abandon pending recycles first: their acks can't arrive once the
     // workers are closing, and the per-recycle timeout would otherwise hold
     // the event loop for up to 10s after teardown. Completing the waiters

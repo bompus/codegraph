@@ -41,7 +41,7 @@ import { resolveAliasBinding } from './alias-binding';
 import { cargoManifestFields, readCargoWorkspaceCrateMap } from './frameworks/cargo-workspace';
 import { detectFrameworksWithSkips, getAllFrameworkResolvers, getResolvingFrameworks } from './frameworks';
 import { clearDeclaredDependencies } from './frameworks/package-deps';
-import { collectSynthesisInputs, synthesizeCallbackEdges, type SynthesisOutput } from './callback-synthesizer';
+import { collectSynthesisInputs, MAIN_RETRY_MAX_NODES, synthesizeCallbackEdges, type SynthesisOutput } from './callback-synthesizer';
 import { createYielder, type MaybeYield } from './cooperative-yield';
 import { FlowChange, planParameterFlows } from './parameter-flow';
 import { MAX_SOURCE_FILE_SIZE_BYTES, readRegularFileSync, readSourceText, withoutLongRuns } from '../file-limits';
@@ -614,6 +614,8 @@ export class ReferenceResolver {
    */
   private startSynthesisWorkers(): ResolverPool | null {
     if (this.context.getAllFiles().length < MIN_FILES_FOR_SYNTHESIS_WORKERS) return null;
+    // Past this a pass that runs out of memory must not run on two threads in turn.
+    if (this.queries.getNodeCount() > MAIN_RETRY_MAX_NODES) return null;
     const dbPath = this.queries.getDatabasePath();
     const room = dbPath ? ResolverPool.preflight(dbPath) : null;
     if (!dbPath || room === null) return null;

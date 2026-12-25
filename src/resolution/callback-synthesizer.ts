@@ -7601,6 +7601,9 @@ function synthPassCostHint(name: string): number {
   return SYNTH_PASS_COST_HINT[name] ?? 0;
 }
 
+/** See where a failed pass is retried in {@link synthesizeCallbackEdges}; past it a sync starts no workers. */
+export const MAIN_RETRY_MAX_NODES = 1_500_000;
+
 /** Fixed non-registry steps: goMethodContains, goImplements, dedupe-merge, insertMergedEdges. */
 const FIXED_SYNTH_STEPS = 4;
 export const SYNTH_PROGRESS_STEPS = SYNTH_PASSES.length + FIXED_SYNTH_STEPS;
@@ -7665,7 +7668,7 @@ export async function synthesizeCallbackEdges(
   // A live resolver pool to fan the independent passes across (structural type
   // so this file never imports the pool — resolver-worker imports THIS file).
   // Null/omitted → the sequential path, byte-identical to the pool path.
-  pool?: { runSynthPass(name: string, shard?: { index: number; count: number; from?: number; to?: number }): Promise<{ edges: Edge[]; ms: number; skips?: Array<[string, string, string]>; tagReads?: string[] }>; readonly size?: number; readonly hasKernel?: boolean } | null,
+  pool?: { runSynthPass(name: string, shard?: { index: number; count: number; from?: number; to?: number }): Promise<{ edges: Edge[]; ms: number; skips?: Array<[string, string, string]>; tagReads?: string[] }>; readonly size?: number; readonly hasKernel?: boolean; destroy?(): Promise<void> } | null,
   // WAL-valve writer backstop (WalCheckpointValve.backpressure), called at
   // pool-idle points in the edge-insert loops below — the passes themselves
   // only read; every write in this function happens with the pool idle.
@@ -7690,7 +7693,7 @@ async function synthesizeWith(
   // A live resolver pool to fan the independent passes across (structural type
   // so this file never imports the pool — resolver-worker imports THIS file).
   // Null/omitted → the sequential path, byte-identical to the pool path.
-  pool?: { runSynthPass(name: string, shard?: { index: number; count: number; from?: number; to?: number }): Promise<{ edges: Edge[]; ms: number; skips?: Array<[string, string, string]>; tagReads?: string[] }>; readonly size?: number; readonly hasKernel?: boolean } | null,
+  pool?: { runSynthPass(name: string, shard?: { index: number; count: number; from?: number; to?: number }): Promise<{ edges: Edge[]; ms: number; skips?: Array<[string, string, string]>; tagReads?: string[] }>; readonly size?: number; readonly hasKernel?: boolean; destroy?(): Promise<void> } | null,
   // WAL-valve writer backstop (WalCheckpointValve.backpressure), called at
   // pool-idle points in the edge-insert loops below — the passes themselves
   // only read; every write in this function happens with the pool idle.
@@ -7831,7 +7834,6 @@ async function synthesizeWith(
   // failure is more likely a transient crash than a memory ceiling, and the
   // main-thread retry keeps coverage. Skipping loses only that pass's
   // synthesized edges; the index still completes.
-  const MAIN_RETRY_MAX_NODES = 1_500_000;
   const graphNodes = queries.getNodeAndEdgeCount().nodes;
 
   const heaviestFirst = (a: number, b: number): number =>
@@ -7840,7 +7842,7 @@ async function synthesizeWith(
   if (pool && gatedIn.length > 1) {
     const takePooled = (i: number, out: Awaited<ReturnType<typeof pool.runSynthPass>>): void => {
       passEdges[i] = out.edges;
-      if (out.skips) workerSkips.push(...out.skips);
+      for (const skip of out.skips ?? []) workerSkips.push(skip); // no spread: one row per file
       for (const file of out.tagReads ?? []) emitted?.tagReads?.add(file);
       markPass(SYNTH_PASSES[i]!.name, out.ms);
     };
@@ -7887,7 +7889,9 @@ async function synthesizeWith(
         queue.length = 0;
         await lanes;
       }
-      // One at a time, as a sync without workers runs them all.
+      // One at a time, as a sync without workers runs them all, and once the
+      // workers are gone: one worker's death fails what the other still runs.
+      if (failed.length > 0) await pool.destroy?.();
       for (const i of failed) await runPassOnMain(i);
     } else {
     // Per-file passes whose work is independently mergeable get split into
@@ -7925,7 +7929,7 @@ async function synthesizeWith(
         const edges: Edge[] = [];
         for (const part of parts) {
           edges.push(...part.edges);
-          if (part.skips) workerSkips.push(...part.skips);
+          for (const skip of part.skips ?? []) workerSkips.push(skip);
           for (const file of part.tagReads ?? []) emitted?.tagReads?.add(file);
         }
         passEdges[plan.idx] = edges;
@@ -7985,7 +7989,7 @@ async function synthesizeWith(
     merged.push(e);
   }
   __mark('dedupe-merge');
-  queries.saveSynthSkips(SYNTH_SKIPS_VERSION, [...workerSkips, ...skips.take()]);
+  queries.saveSynthSkips(SYNTH_SKIPS_VERSION, workerSkips.concat(skips.take()));
   // External endpoint nodes the http pass points at: created here, on the
   // writer, because passes may run on read-only workers. insertEdges drops an
   // edge whose target does not exist, so they go in first.

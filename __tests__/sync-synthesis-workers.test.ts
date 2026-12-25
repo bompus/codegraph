@@ -7,6 +7,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import type { Worker } from 'node:worker_threads';
 import { CodeGraph } from '../src';
 import { ReferenceResolver } from '../src/resolution';
 import { ResolverPool } from '../src/resolution/resolver-pool';
@@ -119,6 +120,52 @@ describe('synthesis passes of a sync on worker threads', () => {
       for (const spy of runs) spy.mockRestore();
     }
     expect(most).toBe(1);
+  }, 60_000);
+
+  it('waits for the other worker to end before it runs what a dead one left', async () => {
+    const alone = await synthesize(null);
+    await withWorkers(async (pool) => {
+      await pool.ready();
+      const workers = (pool as unknown as { workers: Array<{ worker: Worker }> }).workers.map((w) => w.worker);
+      let alive = workers.length;
+      for (const worker of workers) worker.once('exit', () => { alive--; });
+      const jsx = SYNTH_PASSES.find((p) => p.name === 'jsxEdges')!;
+      const run = jsx.run;
+      const aliveAtRetry: number[] = [];
+      const spy = vi.spyOn(jsx, 'run').mockImplementation((...args) => {
+        aliveAtRetry.push(alive);
+        return run(...args);
+      });
+      const send = pool.runSynthPass.bind(pool);
+      pool.runSynthPass = (name) => {
+        const sent = send(name);
+        if (name === 'jsxEdges') void workers[0]!.terminate();
+        return sent;
+      };
+      try {
+        expect((await synthesize(pool)).edges).toEqual(alone.edges);
+      } finally {
+        spy.mockRestore();
+      }
+      expect(aliveAtRetry.every((n) => n === 0)).toBe(true);
+    });
+  }, 60_000);
+
+  it('takes a skip list longer than a call has room for arguments', async () => {
+    const skips = Array.from({ length: 200_000 }, (_, i): [string, string, string] => ['jsxEdges', `f${i}.ts`, 'h']);
+    const sent: string[] = [];
+    const pool = { size: 2, hasKernel: false, runSynthPass: async (name: string) => { sent.push(name); return { edges: [], ms: 0, skips: name === 'jsxEdges' ? skips : [] }; } };
+    const jsx = vi.spyOn(SYNTH_PASSES.find((p) => p.name === 'jsxEdges')!, 'run');
+    const save = vi.spyOn(queries, 'saveSynthSkips').mockImplementation(() => undefined);
+    try {
+      await synthesize(pool as unknown as ResolverPool);
+      expect(jsx).not.toHaveBeenCalled();
+      expect(save.mock.calls[0]![1].length).toBeGreaterThanOrEqual(200_000);
+    } finally {
+      jsx.mockRestore();
+      save.mockRestore();
+    }
+    expect(sent).toContain('jsxEdges');
   }, 60_000);
 
   it('ends only once the workers have, when a pass of its own fails', async () => {
