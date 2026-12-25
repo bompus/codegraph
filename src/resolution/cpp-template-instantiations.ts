@@ -48,7 +48,7 @@ import {
   addNamesBeforeAngle, argumentsBetween, closingAngle, cppCodeText, cppNamespaceBlocks, cppTemplateHeads, cppTemplateParametersIn, cppTypeNamesDeclared,
   cppTypeSegments, isGlobalCppName, qualifiersBefore, splitTopLevel, stripCppTemplateArguments, type CppNamespaceBlock, type CppTemplateParameter,
 } from './cpp-template-text';
-import { cppTemplateArgumentKey } from './cpp-specializations';
+import { cppSpecializationArguments, cppTemplateArgumentKey } from './cpp-specializations';
 import { escapeRegExp } from '../utils';
 import { LRUCache } from './lru-cache';
 import { makeLineAt } from './synth-utils';
@@ -471,15 +471,32 @@ class TemplateInstantiations {
     return null;
   }
 
-  /** The parameter a type written as `segments` starts with where `ref` is made, itself or through an alias, with the member types after it. */
-  private parameterOf(segments: readonly string[], ref: UnresolvedRef, caller: Node): Pick<Through, 'slot' | 'parameter' | 'types'> | null {
-    const head = segments[0]!;
-    const direct = this.slotNamed(head, this.templatesAround(caller));
-    if (direct) return { slot: direct, parameter: head, types: segments.slice(1) };
-    const alias = this.lookups.aliasWritten(head, ref);
-    const written = alias && cppTypeSegments(alias.text);
-    const slot = written && this.slotNamed(written[0]!, this.templatesAround(alias.node));
-    return slot ? { slot, parameter: written[0]!, types: [...written.slice(1), ...segments.slice(1)] } : null;
+  /**
+   * The parameter a type written as `segments` in `around` starts with, itself
+   * or through aliases `ref` sees, with the member types after it, and whether
+   * an alias on the way is a pointer.
+   */
+  private parameterOf(segments: readonly string[], ref: UnresolvedRef, around: Node): (Pick<Through, 'slot' | 'parameter' | 'types'> & { pointer: boolean }) | null {
+    let [head, ...types] = segments as [string, ...string[]];
+    let pointer = false;
+    let slot = this.slotNamed(head, this.templatesAround(around));
+    for (const seen = new Set<string>(); !slot; ) {
+      const alias = this.lookups.aliasWritten(head, ref);
+      const written = alias && cppTypeSegments(alias.text);
+      if (!written || seen.has(`${alias.node.id}:${head}`)) return null;
+      seen.add(`${alias.node.id}:${head}`);
+      pointer ||= stripCppTemplateArguments(alias.text).includes('*');
+      [head, types] = [written[0]!, [...written.slice(1), ...types]];
+      slot = this.slotNamed(head, this.templatesAround(alias.node));
+      if (alias.node.id !== ref.fromNodeId) ref = { ...ref, fromNodeId: alias.node.id, filePath: alias.node.filePath, line: alias.node.startLine, column: alias.node.startColumn };
+    }
+    return { slot, parameter: head, types, pointer };
+  }
+
+  /** Is the call at `ref` written `receiver->member`, on one line or over a break? */
+  private isArrow(ref: UnresolvedRef, receiver: string, member: string): boolean {
+    const text = this.lines(ref.filePath).slice(ref.line - 1, ref.line + 3).join('\n').slice(ref.column);
+    return new RegExp(String.raw`\b${receiver}\s*(->|\.)\s*(?:template\s+)?${member}\b`).exec(text)?.[1] === '->';
   }
 
   /** How a reference goes through a parameter, or null when it doesn't. `types` are the names its file declares as parameters or aliases. */
@@ -489,18 +506,18 @@ class TemplateInstantiations {
     if (value) {
       // `shard.Clear()` on a `CacheShard& shard`, `p->Clear()` on a `T* p`.
       const [, receiver, member] = value as unknown as [string, string, string];
-      const text = this.lookups.valueType(receiver, ref);
-      const written = text ? cppTypeSegments(text) : null;
-      const type = written && types.has(written[0]!) ? this.parameterOf(written, ref, caller) : null;
+      const declared = this.lookups.valueType(receiver, ref);
+      const written = declared && cppTypeSegments(declared.text);
+      const type = written && types.has(written[0]!) ? this.parameterOf(written, ref, declared.node) : null;
       // (A `->` on a value of the parameter's type is the argument's own `operator->`.)
-      const arrow = new RegExp(String.raw`\b${receiver}\s*->\s*(?:template\s+)?${member}\b`).test(this.lines(ref.filePath)[ref.line - 1] ?? '');
-      return type && arrow === stripCppTemplateArguments(text!).includes('*') ? { ...type, member, arity: null } : null;
+      const pointer = type && (type.pointer || stripCppTemplateArguments(declared!.text).includes('*'));
+      return type && this.isArrow(ref, receiver, member) === pointer ? { ...type, member, arity: null } : null;
     }
     const constructor = /^(.*)::([^:]+)\/(\d+)$/.exec(ref.referenceName);
     const segments = (constructor ? constructor[1]! : ref.referenceName).replace(/::\s*template\s+/g, '::').split('::');
     if (!types.has(segments[0]!) || !segments.every((s) => IDENTIFIER.test(s))) return null;
     const type = this.parameterOf(segments, ref, caller);
-    if (!type) return null;
+    if (!type || type.pointer) return null;
     if (constructor) return { ...type, member: null, arity: Number(constructor[3]) };
     if (ref.referenceKind === 'instantiates') return { ...type, member: null, arity: null };
     return type.types.length === 0 ? null : { ...type, types: type.types.slice(0, -1), member: type.types[type.types.length - 1]!, arity: null };
@@ -698,13 +715,30 @@ class TemplateInstantiations {
     let end = open.index + open[0].length - 1;
     for (; end < text.length; end++) if (text[end] === '(') depth++; else if (text[end] === ')' && --depth === 0) break;
     const own = splitTopLevel(text.slice(open.index + open[0].length, end)).map((p) => p.trim().replace(/\s+/g, ' '));
-    const whole = new RegExp(String.raw`^(?:const )?${escapeRegExp(name)} ?(?:const ?)?(\*|&&?)? ?(?:const )?(?:[A-Za-z_]\w*)? ?(?:=.*)?$`);
-    const at = own.findIndex((p) => whole.test(p));
-    if (at < 0) return null;
-    const given = ((call.types ??= this.lookups.argumentTypes(node.name, call.ref))[at] ?? '').replace(/&+\s*$/, '').trim();
-    if (!given) return null;
-    if (whole.exec(own[at]!)![1] !== '*') return given;
-    return /\*\s*(?:const\s*)?$/.test(given) ? given.replace(/\*\s*(?:const\s*)?$/, '').trim() : null;
+    const whole = new RegExp(String.raw`^(?:const )?${escapeRegExp(name)}\b ?(?:const ?)?(\*|&&?)? ?(?:const )?(?:[A-Za-z_]\w*)? ?(?:=.*)?$`);
+    for (const [at, parameter] of own.entries()) {
+      const match = whole.exec(parameter);
+      const given = match ? ((call.types ??= this.lookups.argumentTypes(node.name, call.ref))[at] ?? '').replace(/&+\s*$/, '').trim() : '';
+      if (!given) continue;
+      if (match![1] !== '*') return given;
+      if (/\*\s*(?:const\s*)?$/.test(given)) return given.replace(/\*\s*(?:const\s*)?$/, '').trim();
+    }
+    return null;
+  }
+
+  /**
+   * Does an explicit specialization of a function template take a call, for
+   * all that is written? One that leaves its own arguments to be deduced may
+   * take any call that does too.
+   */
+  private specialized(template: Template, call: Call): boolean {
+    const { node, parameters } = template;
+    const specializations = this.ctx.getNodesByQualifiedName(node.qualifiedName).filter((n) =>
+      n.id !== node.id && FUNCTION_KINDS.has(n.kind) && this.headsOf(n).some((head) => head.length === 0) && this.sees(call.place.filePath, n));
+    if (specializations.length === 0) return false;
+    const given = parameters.map((_, k) => call.written[k] ?? this.deduced(template, k, call));
+    return specializations.some((n) => cppSpecializationArguments(n, this.ctx)?.every((arg, k) =>
+      !given[k] || sameArgument(arg, cppTemplateArgumentKey(given[k]!.replace(/\bconst\b/g, ' ').trim()))) ?? call.written.length === 0);
   }
 
   /** The head of the template itself, whichever declaration of it or its specializations a reference is in. */
@@ -715,7 +749,7 @@ class TemplateInstantiations {
   /** The arguments each instantiation gives a parameter, once specializations have taken theirs; its default for one it doesn't write. Null past the cap. */
   private async argumentsOf({ template, index }: Slot): Promise<Argument[] | null> {
     if (template.kind === 'function') {
-      return this.callsOf(template)?.flatMap((call): Argument[] => {
+      return this.callsOf(template)?.filter((call) => !this.specialized(template, call)).flatMap((call): Argument[] => {
         if (template.parameters[index]!.pack) return call.written.slice(index).map((text) => ({ text, place: call.place }));
         const text = call.written[index] ?? this.deduced(template, index, call);
         return text ? [{ text, place: call.place }] : [];
