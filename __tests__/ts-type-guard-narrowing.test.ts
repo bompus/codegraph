@@ -149,7 +149,7 @@ describe('a type guard narrows the receiver where the checker does', () => {
   it('reads no predicate that names more than one type', async () => {
     const { graph } = await index({
       'src/result.ts':
-        'export interface Result<T, E> {\n  isSettled(): this is OkImpl<T> | ErrImpl<E>;\n  isMapped(): this is OkImpl<Map<T, () => E>>;\n  unwrap(): T;\n}\n' +
+        'export interface Result<T, E> {\n  isSettled(): this is OkImpl<T> | ErrImpl<E>;\n  isMapped(): this is OkImpl<Map<T, () => E>>;\n  isList(): this is OkImpl<T>[];\n  unwrap(): T;\n}\n' +
         'export interface OkImpl<T> extends Result<T, never> {\n  unwrap(): T;\n}\n' +
         'export interface ErrImpl<E> extends Result<never, E> {\n  unwrap(): never;\n}\n' +
         'export function settled(r: unknown): r is OkImpl<string> | ErrImpl<Error> {\n  return !!r;\n}\n',
@@ -157,12 +157,14 @@ describe('a type guard narrows the receiver where the checker does', () => {
         "import { Result, settled } from './result';\n" +
         'export function method(r: Result<string, Error>): void {\n  if (r.isSettled()) {\n    r.unwrap();\n  }\n}\n' +
         'export function called(r: Result<string, Error>): void {\n  if (settled(r)) {\n    r.unwrap();\n  }\n}\n' +
-        'export function nested(r: Result<string, Error>): void {\n  if (r.isMapped()) {\n    r.unwrap();\n  }\n}\n',
+        'export function nested(r: Result<string, Error>): void {\n  if (r.isMapped()) {\n    r.unwrap();\n  }\n}\n' +
+        'export function list(r: Result<string, Error>): void {\n  if (r.isList()) {\n    r.unwrap();\n  }\n}\n',
     });
     expect(methodCalls(graph, 'src/use.ts').filter((c) => c.includes('unwrap'))).toEqual([
       '4 r.unwrap -> Result::unwrap',
       '9 r.unwrap -> Result::unwrap',
       '14 r.unwrap -> OkImpl::unwrap',
+      '19 r.unwrap -> Result::unwrap',
     ]);
   }, 60_000);
 

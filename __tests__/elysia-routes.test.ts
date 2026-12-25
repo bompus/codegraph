@@ -313,6 +313,12 @@ export const users = new Elysia({ prefix: '/users' })
     expect(names("import { Elysia } from 'elysia'\nfunction one() { app.get('/x', h) }\nfunction two() {\n  const app = new Elysia()\n  return app.get('/y', h)\n}\n")).toEqual(['GET /y']);
   });
 
+  it("keeps a function's own instance to its block", () => {
+    const own = "function make() {\n  const app = new Elysia({ prefix: '/test' })\n  app.get('/own', h)\n  return app\n}\n";
+    expect(names(`import { Elysia } from 'elysia'\nconst app = new Elysia({ prefix: '/api' })\n${own}function register() { app.get('/x', h) }\napp.get('/y', h)\n`)).toEqual(['GET /test/own', 'GET /api/x', 'GET /api/y']);
+    expect(names(`import { Elysia } from 'elysia'\n${own}app.get('/no', h)\n`)).toEqual(['GET /test/own']);
+  });
+
   it('reads an app no manifest declares, unless a manifest leaves it out', async () => {
     const app = (from: string): string => `import { Elysia } from '${from}'\nnew Elysia().get('/x', () => 'x')\n`;
     const routes = async (files: Record<string, string>): Promise<string[]> => {
