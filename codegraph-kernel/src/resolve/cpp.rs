@@ -297,13 +297,9 @@ impl KernelResolver {
         // but a standard header is never the project's: `<math.h>` is not jemalloc's test/math.h.
         if target.is_none() && !self.is_external_import(spec, language, file) {
             if self.cpp_macros.by_basename.is_none() {
-                let files: Vec<String> = match self.sorted_files() {
-                    Some(files) => files.to_vec(),
-                    None => self.table()?.files.iter().cloned().collect(),
-                };
                 let mut index: HashMap<String, Vec<String>> = HashMap::new();
-                for f in files {
-                    index.entry(pos_basename(&f).to_string()).or_default().push(f);
+                for f in self.project_files()?.iter() {
+                    index.entry(pos_basename(f).to_string()).or_default().push(f.clone());
                 }
                 self.cpp_macros.by_basename = Some(index);
             }

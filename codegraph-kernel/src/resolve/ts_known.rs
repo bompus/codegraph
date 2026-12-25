@@ -1152,7 +1152,7 @@ impl KernelResolver {
     /// The declaration files the project holds, computed once per resolution.
     fn ts_dts_files(&mut self) -> Res<Vec<String>> {
         if self.ts_dts_files.is_none() {
-            let files = match self.sorted_files() { Some(files) => files, None => Arc::new(self.table()?.files.iter().cloned().collect()) };
+            let files = self.project_files()?;
             self.ts_dts_files = Some(files.iter().filter(|f| re!(r"\.d\.[cm]?ts$").is_match(f)).cloned().collect());
         }
         Ok(self.ts_dts_files.clone().unwrap_or_default())
@@ -1657,8 +1657,14 @@ impl KernelResolver {
             }
         }
         if written.contains('.') {
-            let files = match self.sorted_files() { Some(files) => files, None => Arc::new(self.table()?.files.iter().cloned().collect()) };
-            for file in files.iter().filter(|f| **f == r.file_path || re!(r"\.d\.[cm]?ts$").is_match(f)) {
+            // Several apps in one repository each declare their own `App.Locals`:
+            // the file's own, then the nearest to it, then the first by path.
+            let name = written.rsplit('.').next().unwrap_or(&written);
+            let mut files: Vec<String> = self.nodes_by_name(name)?.iter().map(|n| n.file_path.clone())
+                .filter(|f| *f == r.file_path || re!(r"\.d\.[cm]?ts$").is_match(f)).collect();
+            files.dedup();
+            files.sort_by_key(|f| (*f != r.file_path, std::cmp::Reverse(super::names::shared_dir_depth(f, &r.file_path))));
+            for file in &files {
                 if is_test_path(file) && !is_test_path(&r.file_path) { continue; }
                 if let Some(node) = self.ts_namespace_member(file, &written, r, false)? {
                     return Ok(Some(Some(KCand { node, confidence: 0.95, resolved_by: "qualified-name" })));

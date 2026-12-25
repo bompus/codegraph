@@ -629,9 +629,7 @@ impl KernelResolver {
                 match &*slot {
                     Some(hit) => hit.clone(),
                     None => {
-                        let mut files: Vec<String> = table.files.iter().cloned().collect();
-                        files.sort();
-                        let built = Arc::new(self.python_attr_index(Arc::new(files))?);
+                        let built = Arc::new(self.python_attr_index(table.sorted_files())?);
                         *slot = Some(built.clone());
                         built
                     }

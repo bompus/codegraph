@@ -173,6 +173,13 @@ export function uriOf(doc: vscode.TextDocument): string {
   return doc.uri;
 }
 `,
+  // Three SvelteKit apps in one repository, each with its own `App`.
+  ...Object.fromEntries(['admin', 'shop', 'web'].flatMap((app) => [
+    [`apps/${app}/src/app.d.ts`, 'declare global {\n  namespace App {\n    interface Platform { env: string }\n  }\n}\n\nexport {};\n'],
+    [`apps/${app}/src/routes/api/server.ts`, 'export function load(platform: App.Platform) {\n  return platform.env;\n}\n'],
+  ])),
+  // Beside a global `App`, a file with its own.
+  'apps/web/src/own.ts': 'namespace App {\n  export interface Platform { local: boolean }\n}\n\nexport function own(platform: App.Platform) {\n  return platform.local;\n}\n',
 };
 
 beforeAll(async () => {
@@ -250,6 +257,16 @@ describe('the last name of a qualified type', () => {
 
   it('is the member of a global namespace the project declares', () => {
     expect(targets(node('src/auth.ts', 'currentUser'), 'User')).toEqual(['interface:User@src/typings/express.d.ts']);
+  });
+
+  it('is the member of the nearest global namespace when several declare it', () => {
+    for (const app of ['admin', 'shop', 'web']) {
+      expect(targets(node(`apps/${app}/src/routes/api/server.ts`, 'load'), 'Platform')).toEqual([`interface:Platform@apps/${app}/src/app.d.ts`]);
+    }
+  });
+
+  it("is the member of the file's own namespace before a global one beside it", () => {
+    expect(targets(node('apps/web/src/own.ts', 'own'), 'Platform')).toEqual(['interface:Platform@apps/web/src/own.ts']);
   });
 
   it('is the member of a package module the project declares', () => {

@@ -72,10 +72,7 @@ impl KernelResolver {
     /// directly or through a type alias.
     fn kotlin_companion_lambda_receiver(&mut self) -> bool {
         if let Some(hit) = self.kotlin_companion_receiver_memo { return hit; }
-        let files = match self.sorted_files() {
-            Some(files) => files,
-            None => Arc::new(self.table().map(|t| t.files.iter().cloned().collect()).unwrap_or_default()),
-        };
+        let files = self.project_files().unwrap_or_default();
         let found = files.iter().filter(|f| f.ends_with(".kt") || f.ends_with(".kts")).any(|file| {
             self.read_file(file).is_some_and(|source| re!(r"Companion\s*(?:<[^<>]*(?:<[^<>]*>[^<>]*)*>)?\s*\.\s*\(").is_match(source.text()))
         });
@@ -177,13 +174,7 @@ impl KernelResolver {
         if let Some(hit) = &self.kotlin_receiver_types_memo { return Ok(hit.clone()); }
         let mut names = HashSet::new();
         let mut outside = HashSet::new();
-        let files = match self.sorted_files() {
-            Some(files) => files,
-            None => {
-                let mut files: Vec<_> = self.table()?.files.iter().cloned().collect();
-                files.sort(); Arc::new(files)
-            }
-        };
+        let files = self.project_files()?;
         {
             for file in files.iter().filter(|f| f.ends_with(".kt") || f.ends_with(".kts")) {
                 let Some(source) = self.read_file(file) else { continue };

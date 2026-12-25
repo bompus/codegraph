@@ -1779,18 +1779,10 @@ impl KernelResolver {
         if let Some(hit) = &self.pascal.project_files {
             return Ok(hit.clone());
         }
-        let files: Vec<String> = match self.sorted_files() {
-            Some(f) => f.as_ref().clone(),
-            None => {
-                let mut f: Vec<String> =
-                    self.table()?.files.iter().cloned().collect();
-                f.sort();
-                f
-            }
-        };
+        let files = self.project_files()?;
         let mut by_name: HashMap<String, Vec<String>> = HashMap::new();
         let mut pascal: Vec<String> = Vec::new();
-        for file in &files {
+        for file in files.iter() {
             let base = file.rsplit('/').next().unwrap_or(file).to_lowercase();
             by_name.entry(base).or_default().push(file.clone());
             if re!(PASCAL_SOURCE).is_match(file) {
