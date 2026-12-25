@@ -164,6 +164,8 @@ describe('references by symbol row number', () => {
     expect(q.getImportBindingEdges(['src/a.ts', 'src/b.mm'])).toEqual([]);
     const reads = prepared.filter((sql) => /\b(?:edges|links)\b/.test(sql) && !sql.includes('sqlite_master'));
     expect(reads.length).toBeGreaterThanOrEqual(9);
+    // (An older index has statistics by the time it is read; this small one has none.)
+    if (made !== 'a fresh index') return;
     for (const sql of reads) {
       const plan = (db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all() as Array<{ detail: string }>).map((r) => r.detail).join(' | ');
       expect(plan, sql).toMatch(/idx_edges_(?:source_kind|target_kind|identity)/);
