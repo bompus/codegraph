@@ -2570,11 +2570,7 @@ if inferred.is_none() && r.language == "dart" {
             return Ok(false);
         }
         if !line.contains("new") { return Ok(false); }
-        let escaped = regex::escape(name);
-        if let Some(m) = Self::cached_regex(&format!(
-            r"(?:^|[^\w$]){escaped}[^=;]*=\s*new\s+([A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)*)\s*(?:<[^;(){{}}]*>\s*)?\(",
-        ))?.captures(line) {
-            let cls = m[1].split('.').next().unwrap_or("");
+        if let Some(cls) = js_constructed_class(line, name) {
             return Ok(match self.receiver_binding(cls, r)? {
                 None => false,
                 Some(b) => match b.kind.as_str() {
@@ -2591,6 +2587,14 @@ if inferred.is_none() && r.language == "dart" {
         // model pins. Only a `new C()` whose `C` is no class says nothing.
         Ok(false)
     }
+}
+
+/// The first name of the class in the first `name … = new Class.Path(` of `line`.
+fn js_constructed_class<'a>(line: &'a str, name: &str) -> Option<&'a str> {
+    let value = re!(r"^[^=;]*=\s*new\s+([A-Za-z_$][\w$]*)(?:\s*\.\s*[A-Za-z_$][\w$]*)*\s*(?:<[^;(){}]*>\s*)?\(");
+    occurrences(line, name, 0)
+        .filter(|at| !line[..*at].ends_with(|c: char| c.is_alphanumeric() || matches!(c, '_' | '$')))
+        .find_map(|at| value.captures(&line[at + name.len()..])?.get(1).map(|class| class.as_str()))
 }
 
 /// parensEnd — UTF-16 unit index one past the ')' that closes the '('
@@ -2884,6 +2888,17 @@ fn is_lua_library_call(receiver: &str, method: &str, r: &ResolveRefIn, candidate
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_constructed_class_is_read_after_its_name() {
+        for (line, class) in [
+            ("const a = new Foo();", Some("Foo")), ("let a: X = new ns.Foo<T>(1)", Some("ns")), ("b = 1; a = new Foo()", Some("Foo")),
+            ("const ba = new No(), a = new Foo()", Some("Foo")), ("a; a = new Foo ()", Some("Foo")),
+            ("const ba = new Foo()", None), ("const $a = new Foo()", None), ("a = b; c = new Foo()", None), ("a = make(new Foo())", None), ("a = newFoo()", None),
+        ] {
+            assert_eq!(super::js_constructed_class(line, "a"), class, "{line}");
+        }
+    }
 
     fn own(body: &str) -> Vec<usize> {
         let mut v: Vec<usize> = own_return_lines(body).into_iter().collect();

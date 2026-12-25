@@ -499,7 +499,7 @@ impl KernelResolver {
         let at = (target.start_line - 1).max(0) as usize;
         let Some(line) = source.get(at) else { return Ok(false) };
         let column = target.start_column.max(0) as usize;
-        let above = source.lines[at.saturating_sub(20)..at].join("\n");
+        let above = source[at.saturating_sub(20)..at].join("\n");
         let before = awaited::blank_string_contents(&awaited::strip_ts_comments(&format!("{above}\n{}", names::js_prefix(line, column))));
         let own = names::js_slice(line, column);
         Ok(is_function_statement(&before, own) || is_declarator_value(&before))

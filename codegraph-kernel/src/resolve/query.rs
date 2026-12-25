@@ -448,10 +448,7 @@ impl KernelResolver {
             return v.clone();
         }
         let v = read_source(pos_resolve(&self.root_abs, rel))
-            .map(|s| {
-                let normalized = s.replace("\r\n", "\n");
-                Rc::new(SourceFile::new(normalized.split('\n').map(str::to_string).collect()))
-            });
+            .map(|text| Rc::new(SourceFile::new(text)));
         self.file_cache.put(rel.to_string(), v.clone());
         v
     }
@@ -463,7 +460,7 @@ impl KernelResolver {
         if let Some(v) = self.file_cache.get(rel) {
             return v.clone();
         }
-        read_source(pos_resolve(&self.root_abs, rel)).map(|s| Rc::new(SourceFile::new(s.replace("\r\n", "\n").split('\n').map(str::to_string).collect())))
+        read_source(pos_resolve(&self.root_abs, rel)).map(|text| Rc::new(SourceFile::new(text)))
     }
 
     // -----------------------------------------------------------------------
