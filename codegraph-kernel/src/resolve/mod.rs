@@ -460,6 +460,7 @@ pub(super) struct SourceFile {
     ts_has_import_alias: OnceCell<bool>,
     /// See `js_may_bind.rs`.
     js_may_bind: OnceCell<HashSet<Box<str>>>,
+    js_loop_names: OnceCell<Option<HashSet<Box<str>>>>,
     /// `import A = B.C;`, as `(A, B.C)`, in the order written.
     ts_import_equals: OnceCell<Vec<(String, String)>>,
     /// The `using`s of a C# scope.
@@ -503,6 +504,7 @@ impl SourceFile {
             js_destructured_call_names: OnceCell::new(),
             ts_has_import_alias: OnceCell::new(),
             js_may_bind: OnceCell::new(),
+            js_loop_names: OnceCell::new(),
             ts_import_equals: OnceCell::new(),
             csharp_directives: RefCell::default(),
             scala_closed_binders: RefCell::default(),

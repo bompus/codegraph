@@ -80,7 +80,61 @@ pub(super) fn names_that_may_bind(text: &str) -> HashSet<Box<str>> {
     names
 }
 
+/// Every name in the head of a `for … of` or `for … in`, up to that word. None
+/// when a head holds a string, a comment or a name the bytes don't settle.
+fn loop_head_names(text: &str) -> Option<HashSet<Box<str>>> {
+    let bytes = text.as_bytes();
+    let space = |mut at: usize| { while bytes.get(at).is_some_and(u8::is_ascii_whitespace) { at += 1; } at };
+    let mut names = HashSet::new();
+    for (start, _) in text.match_indices("for") {
+        let mut at = start + 3;
+        // A no-break space is a space to the grammar, and no part of the word.
+        if start > 0 && bytes[start - 1] >= 0x80 { return None; }
+        if bytes.get(at).is_some_and(|b| b.is_ascii() && is_name_byte(*b)) || (start > 0 && is_name_byte(bytes[start - 1])) { continue; }
+        at = space(at);
+        if text[at..].starts_with("await") { at = space(at + 5); }
+        match bytes.get(at) {
+            Some(b'(') => at += 1,
+            // A comment, or a space only the grammar knows.
+            Some(b'/' | b'<' | 0x0b | 0x80..) => return None,
+            _ => continue,
+        }
+        let (mut depth, mut head) = (0usize, Vec::new());
+        while let Some(&b) = bytes.get(at) {
+            if is_name_byte(b) {
+                let from = at;
+                while bytes.get(at).is_some_and(|b| is_name_byte(*b)) { at += 1; }
+                let word = &text[from..at];
+                if !word.is_ascii() { return None; }
+                head.push(word);
+                if depth == 0 && matches!(word, "of" | "in") {
+                    names.extend(head.into_iter().map(Box::from));
+                    break;
+                }
+                continue;
+            }
+            match b {
+                b'\'' | b'"' | b'`' | b'/' => return None,
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' if depth > 0 => depth -= 1,
+                // `for (let i = 0; …)`, or no loop at all: `cache.for(key)`.
+                b')' | b']' | b'}' | b';' if depth == 0 => break,
+                _ => {}
+            }
+            at += 1;
+        }
+    }
+    Some(names)
+}
+
 impl KernelResolver {
+    /// Whether a `for … of` or `for … in` of `file` may bind `name`. False is certain.
+    pub(super) fn js_loop_may_bind(&mut self, file: &str, name: &str) -> bool {
+        if !name.is_ascii() || !name.bytes().all(is_name_byte) { return true; }
+        self.read_file(file).is_none_or(|source| source.js_loop_names.get_or_init(|| loop_head_names(source.text())).as_ref()
+            .is_none_or(|names| names.contains(name)))
+    }
+
     /// Whether `file` may bind `name` other than by an import. False is certain.
     pub(super) fn js_may_bind(&mut self, file: &str, name: &str) -> bool {
         if name.is_empty() || !name.bytes().all(is_name_byte) { return true; }
@@ -90,7 +144,7 @@ impl KernelResolver {
 
 #[cfg(test)]
 mod tests {
-    use super::names_that_may_bind;
+    use super::{loop_head_names, names_that_may_bind};
 
     #[test]
     fn a_name_bound_in_any_way_is_in_the_set() {
@@ -115,5 +169,35 @@ mod tests {
         let text = "import x from 'a';\nimport { x } from 'a';\nimport {\n  a,\n  x,\n} from \"a\";\nimport type { x } from 'a'\nimport d, { a as b, x } from 'a'\nimport * as x from 'a'\n\
             x();\nx.y(1, x.z, x(2));\nconst b = x`t` + x[0];\nyield* x.gen(function* () {});\nnew x();\nconst c: x.T<x.U> = x<V>();\n";
         assert!(!names_that_may_bind(text).contains("x"));
+    }
+
+    #[test]
+    fn a_loop_variable_is_in_the_head_names() {
+        for text in [
+            "for (const x of y) {}", "for(let x of y);", "for (x of y);", "for (var x in y) {}", "for await (const x of y) {}", "for await(const x of y) {}",
+            "for (const { x } of y) {}", "for (const { a: x, b } of y) {}", "for (const { a = b in c, x } of y) {}", "for (const [a, [x]] of y) {}",
+            "for (const { a = f(1), x } of y) {}", "for (const\n  x\n  of y) {}", "for (var x = 1 in y) {}", "for (const a of b) for (const x of a) {}",
+            "for (let i = 0; i < 9; i++) { for (const x of y) {} }", "for (const a of (() => { for (const x of y) {} })()) {}", "a.for(b); for (const x of y) {}",
+        ] {
+            assert!(loop_head_names(text).is_some_and(|names| names.contains("x")), "{text}");
+        }
+        assert!(loop_head_names("for (const of of y) {}").is_some_and(|names| names.contains("of")));
+    }
+
+    #[test]
+    fn a_loop_head_the_bytes_do_not_settle_says_nothing() {
+        for text in [
+            "for (const { a = ')', x } of y) {}", "for (/* ) */ const x of y) {}", "for // c\n(const x of y) {}", "for /* c */ (const x of y) {}",
+            "for (const { a = `)`, x } of y) {}", "for\u{a0}(const x of y) {}", "for (const\u{a0}x of y) {}",
+            "for \u{a0}(const x of y) {}", "for await\u{a0}(const x of y) {}", "for \u{a0}await (const x of y) {}", "for\x0b(const x of y) {}", "for await \x0b(const x of y) {}",
+        ] {
+            assert!(loop_head_names(text).is_none(), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_name_in_no_loop_head_is_not() {
+        let text = "for (const a of x) { x(); }\nfor (let x = 0; x < 9; x++) {}\nfunction f(x) {}\nconst before = x, format = x;\ncache.for(x);\n";
+        assert!(!loop_head_names(text).unwrap().contains("x"));
     }
 }
