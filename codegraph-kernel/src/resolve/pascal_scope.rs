@@ -446,10 +446,9 @@ impl KernelResolver {
             }
         }
         if DATA_KINDS.contains(&target.kind.as_str()) {
-            return self.gate_pascal_data_call(&target, out, r);
-        }
-        if self.pascal_is_nested_routine(&target)? {
-            out = self.gate_pascal_nested_target(out, r)?;
+            out = self.gate_pascal_data_call(&target, out, r)?;
+        } else if self.pascal_is_nested_routine(&target)? {
+            out = self.gate_pascal_nested_target(&target, out, r)?;
         } else if pascal_is_routine(&target) {
             // `Canvas.FillRect(R)` on the VCL's canvas is no FireMonkey helper's.
             let hidden = |this: &mut Self| match this.pascal_helper_owned(&target)? {
@@ -462,24 +461,30 @@ impl KernelResolver {
                 }
             } else {
                 let class = self.pascal_class_of_call(r)?;
-                let Some(mut decl) = self.pascal_declaration_in_scope(&r.reference_name.to_lowercase(), class.as_deref(), r)? else {
+                let Some(decl) = self.pascal_declaration_in_scope(&r.reference_name.to_lowercase(), class.as_deref(), r)? else {
                     return if self.pascal_scope_known(&r.file_path)? || hidden(self)? { Ok(ResolveOutcome::unresolved()) } else { self.fit_pascal_overload(out, r) };
                 };
-                // What the scope declares first is what the name means, whatever namesake was chosen.
-                let Some(called) = self.pascal_called_in_scope(&decl, &target, r)? else { return Ok(ResolveOutcome::unresolved()) };
-                if called.id != target.id {
-                    decl.node = called;
-                    out = retarget(out, &decl);
-                }
+                out = self.retarget_in_scope(decl, &target, out, r)?;
             }
         }
         self.fit_pascal_overload(out, r)
     }
 
+    /// The outcome of a bare call whose scope declares the name: what is
+    /// declared first is what the name means, whatever namesake was chosen.
+    fn retarget_in_scope(&mut self, mut decl: PasFound, target: &Arc<KNode>, out: ResolveOutcome, r: &ResolveRefIn) -> Res<ResolveOutcome> {
+        let Some(called) = self.pascal_called_in_scope(&decl, target, r)? else { return Ok(ResolveOutcome::unresolved()) };
+        if called.id == target.id {
+            return Ok(out);
+        }
+        decl.node = called;
+        Ok(retarget(out, &decl))
+    }
+
     /// See gate_pascal_call: a call resolved to data.
     fn gate_pascal_data_call(
         &mut self,
-        target: &KNode,
+        target: &Arc<KNode>,
         out: ResolveOutcome,
         r: &ResolveRefIn,
     ) -> Res<ResolveOutcome> {
@@ -512,16 +517,7 @@ impl KernelResolver {
                 },
             );
         };
-        if !pascal_is_routine(&decl.node)
-            && !(DATA_KINDS.contains(&decl.node.kind.as_str())
-                && self.pascal_is_procedural_data(&decl.node)?)
-        {
-            return Ok(ResolveOutcome::unresolved());
-        }
-        if Some(decl.node.id.as_str()) == out.target_node_id.as_deref() {
-            return Ok(out);
-        }
-        Ok(retarget(out, &decl))
+        self.retarget_in_scope(decl, target, out, r)
     }
 
     /// A Pascal call another strategy resolved to a routine nested in some
@@ -531,6 +527,7 @@ impl KernelResolver {
     /// nothing.
     fn gate_pascal_nested_target(
         &mut self,
+        target: &Arc<KNode>,
         out: ResolveOutcome,
         r: &ResolveRefIn,
     ) -> Res<ResolveOutcome> {
@@ -543,16 +540,7 @@ impl KernelResolver {
         else {
             return Ok(ResolveOutcome::unresolved());
         };
-        if !pascal_is_routine(&decl.node)
-            && !(DATA_KINDS.contains(&decl.node.kind.as_str())
-                && self.pascal_is_procedural_data(&decl.node)?)
-        {
-            return Ok(ResolveOutcome::unresolved());
-        }
-        if Some(decl.node.id.as_str()) == out.target_node_id.as_deref() {
-            return Ok(out);
-        }
-        Ok(retarget(out, &decl))
+        self.retarget_in_scope(decl, target, out, r)
     }
 
     /// isBareCall — whether a Pascal call named by a bare name is written
