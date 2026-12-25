@@ -317,6 +317,10 @@ export const users = new Elysia({ prefix: '/users' })
     const own = "function make() {\n  const app = new Elysia({ prefix: '/test' })\n  app.get('/own', h)\n  return app\n}\n";
     expect(names(`import { Elysia } from 'elysia'\nconst app = new Elysia({ prefix: '/api' })\n${own}function register() { app.get('/x', h) }\napp.get('/y', h)\n`)).toEqual(['GET /test/own', 'GET /api/x', 'GET /api/y']);
     expect(names(`import { Elysia } from 'elysia'\n${own}app.get('/no', h)\n`)).toEqual(['GET /test/own']);
+    for (const re of ['/}/', '/[{]/']) {
+      const make = `function make() {\n  const app = new Elysia({ prefix: '/test' })\n  const re = ${re}\n  app.get('/own', h)\n}\n`;
+      expect(names(`import { Elysia } from 'elysia'\nconst app = new Elysia({ prefix: '/api' })\n${make}app.get('/x', h)\n`)).toEqual(['GET /test/own', 'GET /api/x']);
+    }
   });
 
   it('reads an app no manifest declares, unless a manifest leaves it out', async () => {

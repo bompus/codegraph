@@ -158,7 +158,7 @@ export function closesOnLine(s: string, i: number): boolean {
  * flags, then `.test(`, `,`, `;`, `)`, … — since treating a division as one
  * (`(a - b) / total * 100) / 100`, JSX `</li>…</ul>`) would hide a bracket.
  */
-function regexLiteralEndAt(safe: string, i: number): number {
+export function regexLiteralEndAt(safe: string, i: number): number {
   let p = i - 1;
   while (p >= 0 && (safe[p] === ' ' || safe[p] === '\t')) p--;
   if (p >= 0 && (safe[p] === ')' || safe[p] === ']' || safe[p] === '}')) return -1;
