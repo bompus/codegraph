@@ -17,8 +17,10 @@ VALUES (1, strftime('%s', 'now') * 1000, 'Initial schema');
 -- =============================================================================
 
 -- Nodes: Code symbols (functions, classes, variables, etc.)
+-- `seq` is the row number nodes_fts and refs point at. New columns go last: a
+-- statement prepared before a migration keeps reading the others by position.
 CREATE TABLE IF NOT EXISTS nodes (
-    id TEXT PRIMARY KEY,
+    id TEXT NOT NULL UNIQUE,
     kind TEXT NOT NULL,
     name TEXT NOT NULL,
     qualified_name TEXT NOT NULL,
@@ -39,7 +41,8 @@ CREATE TABLE IF NOT EXISTS nodes (
     decorators TEXT, -- JSON array
     type_parameters TEXT, -- JSON array
     return_type TEXT, -- normalized return/result type name (e.g. C++ method return, for receiver-type inference)
-    updated_at INTEGER NOT NULL
+    updated_at INTEGER NOT NULL,
+    seq INTEGER PRIMARY KEY
 );
 
 -- Edges: Relationships between nodes
@@ -86,21 +89,27 @@ CREATE TABLE IF NOT EXISTS files (
 -- row is marked failed, so the retry lookup matches new node names against
 -- dotted refs too. Rows follow their from_node via ON DELETE CASCADE, so
 -- re-extracting or deleting a file clears its stale rows in any status.
-CREATE TABLE IF NOT EXISTS unresolved_refs (
+-- Written through `refs`, which holds its symbol by row number, and read through
+-- the view `unresolved_refs`, which adds the symbol's id, file and language.
+CREATE TABLE IF NOT EXISTS refs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    from_node_id TEXT NOT NULL,
+    from_seq INTEGER NOT NULL,
     reference_name TEXT NOT NULL,
     reference_kind TEXT NOT NULL,
     line INTEGER NOT NULL,
     col INTEGER NOT NULL,
     candidates TEXT, -- JSON array
-    file_path TEXT NOT NULL DEFAULT '',
-    language TEXT NOT NULL DEFAULT 'unknown',
+    language TEXT, -- NULL when it is the symbol's own
     status TEXT NOT NULL DEFAULT 'pending',
     name_tail TEXT NOT NULL DEFAULT '',
     failure_reason TEXT,
-    FOREIGN KEY (from_node_id) REFERENCES nodes(id) ON DELETE CASCADE
+    FOREIGN KEY (from_seq) REFERENCES nodes(seq) ON DELETE CASCADE
 );
+
+CREATE VIEW IF NOT EXISTS unresolved_refs AS
+SELECT r.id, n.id AS from_node_id, r.reference_name, r.reference_kind, r.line, r.col, r.candidates,
+       n.file_path, IFNULL(r.language, n.language) AS language, r.status, r.name_tail, r.failure_reason
+  FROM refs r JOIN nodes n ON n.seq = r.from_seq;
 
 -- The members of a named object literal, by name: the two strings
 -- search/object-member-names.ts describes, about thirty bytes a member.
@@ -245,29 +254,29 @@ CREATE INDEX IF NOT EXISTS idx_files_modified_at ON files(modified_at);
 CREATE INDEX IF NOT EXISTS idx_files_generated ON files(path) WHERE generated = 1;
 
 -- Unresolved refs indexes
-CREATE INDEX IF NOT EXISTS idx_unresolved_name ON unresolved_refs(reference_name);
-CREATE INDEX IF NOT EXISTS idx_unresolved_file_path ON unresolved_refs(file_path);
--- Also every lookup by from_node_id alone, through its prefix.
-CREATE INDEX IF NOT EXISTS idx_unresolved_from_name ON unresolved_refs(from_node_id, reference_name);
+CREATE INDEX IF NOT EXISTS idx_unresolved_name ON refs(reference_name);
+-- Also every lookup by from_seq alone, through its prefix: a symbol's
+-- references, and a file's by its symbols.
+CREATE INDEX IF NOT EXISTS idx_unresolved_from_name ON refs(from_seq, reference_name);
 -- PARTIAL: once resolution ends nearly every row is 'failed', and those are
 -- looked up by the indexes below, never by status alone.
-CREATE INDEX IF NOT EXISTS idx_unresolved_pending ON unresolved_refs(status) WHERE status = 'pending';
-CREATE INDEX IF NOT EXISTS idx_unresolved_failed_tail ON unresolved_refs(name_tail) WHERE status = 'failed';
+CREATE INDEX IF NOT EXISTS idx_unresolved_pending ON refs(status) WHERE status = 'pending';
+CREATE INDEX IF NOT EXISTS idx_unresolved_failed_tail ON refs(name_tail) WHERE status = 'failed';
 -- Sync's failed-import retry looks failed imports up by tail and by whole
 -- name. The leading reference_kind is what makes the planner pick these over
 -- idx_unresolved_failed_tail / idx_unresolved_name, whose per-key averages
 -- hide how many failed calls a common tail (`index`, `types`) has.
-CREATE INDEX IF NOT EXISTS idx_unresolved_failed_import_tail ON unresolved_refs(reference_kind, name_tail) WHERE status = 'failed' AND reference_kind = 'imports';
-CREATE INDEX IF NOT EXISTS idx_unresolved_failed_import_name ON unresolved_refs(reference_kind, reference_name) WHERE status = 'failed' AND reference_kind = 'imports';
+CREATE INDEX IF NOT EXISTS idx_unresolved_failed_import_tail ON refs(reference_kind, name_tail) WHERE status = 'failed' AND reference_kind = 'imports';
+CREATE INDEX IF NOT EXISTS idx_unresolved_failed_import_name ON refs(reference_kind, reference_name) WHERE status = 'failed' AND reference_kind = 'imports';
 -- A failed ref through an import binding is parked under its module
 -- (`module:tag`) and looked up by its whole name as well. The leading status
 -- is the equality term that keeps the planner on this small index.
-CREATE INDEX IF NOT EXISTS idx_unresolved_failed_module_name ON unresolved_refs(status, reference_name) WHERE status = 'failed' AND name_tail GLOB 'module:*';
+CREATE INDEX IF NOT EXISTS idx_unresolved_failed_module_name ON refs(status, reference_name) WHERE status = 'failed' AND name_tail GLOB 'module:*';
 -- A member reference through an import binding (`store.get`) is parked under
 -- its module too, and still looked up by its member: the tail its name gives,
 -- what follows its last dot. Spell the expression exactly as MEMBER_TAIL_SQL
 -- (reference-tail.ts) does, or SQLite will not use this index.
-CREATE INDEX IF NOT EXISTS idx_unresolved_failed_module_member ON unresolved_refs(status, substr(reference_name, length(rtrim(reference_name, replace(reference_name, '.', ''))) + 1)) WHERE status = 'failed' AND name_tail GLOB 'module:*';
+CREATE INDEX IF NOT EXISTS idx_unresolved_failed_module_member ON refs(status, substr(reference_name, length(rtrim(reference_name, replace(reference_name, '.', ''))) + 1)) WHERE status = 'failed' AND name_tail GLOB 'module:*';
 CREATE INDEX IF NOT EXISTS idx_edges_provenance ON edges(provenance);
 
 -- Project metadata for version/provenance tracking

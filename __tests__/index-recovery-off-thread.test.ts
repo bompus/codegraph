@@ -32,7 +32,7 @@ beforeAll(() => {
 
 /** The indexes the resolution phase's ref and edge windows drop. */
 const WINDOW_INDEXES = [
-  'idx_unresolved_name', 'idx_unresolved_file_path', 'idx_unresolved_from_name',
+  'idx_unresolved_name', 'idx_unresolved_from_name',
   'idx_unresolved_failed_tail', 'idx_edges_kind', 'idx_edges_source_kind', 'idx_edges_target_kind',
   'idx_edges_provenance',
 ];
@@ -59,7 +59,7 @@ afterEach(async () => {
 
 /**
  * A project whose index a killed run left inside the resolution phase's bulk
- * window: rows in place, the window's ten indexes dropped. `failed` refs keep a
+ * window: rows in place, the window's nine indexes dropped. `failed` refs keep a
  * catch-up sync from resolving them again.
  */
 function interruptedProject(rows: { nodes: number; refs: number; edges: number }): { root: string; dbPath: string } {
@@ -74,9 +74,8 @@ function interruptedProject(rows: { nodes: number; refs: number; edges: number }
     INSERT INTO nodes (id, kind, name, qualified_name, file_path, language, start_line, end_line, start_column, end_column, updated_at)
     SELECT 'n' || i, 'function', 'fn_' || (i * 7919 % ${rows.nodes}), 'mod.fn_' || i, 'src/f' || (i % 500) || '.ts', 'typescript', i, i + 3, 0, 1, 0 FROM n`);
   db.exec(`WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < ${rows.refs - 1})
-    INSERT INTO unresolved_refs (from_node_id, reference_name, reference_kind, line, col, file_path, language, status, name_tail)
-    SELECT 'n' || (i % ${rows.nodes}), 'callee_' || (i * 104729 % 1000003), 'calls', i % 2000, i % 80,
-      'src/f' || (i * 31 % 500) || '.ts', 'typescript', 'failed', 'tail_' || (i * 13 % 50021) FROM n`);
+    INSERT INTO refs (from_seq, reference_name, reference_kind, line, col, status, name_tail)
+    SELECT (SELECT seq FROM nodes WHERE id = 'n' || (i % ${rows.nodes})), 'callee_' || (i * 104729 % 1000003), 'calls', i % 2000, i % 80, 'failed', 'tail_' || (i * 13 % 50021) FROM n`);
   db.exec(`WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < ${rows.edges - 1})
     INSERT OR IGNORE INTO edges (source, target, kind, line, col, provenance)
     SELECT 'n' || (i % ${rows.nodes}), 'n' || (i * 7907 % ${rows.nodes}), CASE i % 2 WHEN 0 THEN 'calls' ELSE 'references' END,

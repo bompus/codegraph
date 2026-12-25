@@ -240,7 +240,7 @@ The fork starts its resolver pool at 12,000 pending references on a full index (
 | supabase (React + Next.js + TS, 10,716 files) | 49.29 s, 4,512 MiB | 12.92 s, 4,034 MiB | **3.81× faster** | 126,755 / 332,768 | 136,141 / 312,190 |
 | n8n (Vue + TS, 24,434 files) | 66.35 s, 8,760 MiB | 40.41 s, 5,889 MiB | **1.64× faster** | 316,317 / 1,239,576 | 325,276 / 1,244,191 |
 
-The fork indexes faster on five of seven corpora and level on gin and Alamofire, where the gaps (3% and 2%) are inside the run-to-run spread. Peak-memory change, fork against upstream: gin +106%, Alamofire +125%, pretix +42%, CPython +4%, discourse −2%, supabase −11%, n8n −33%.
+The fork indexes faster on five of seven corpora and level on gin and Alamofire, where the gaps (3% and 2%) are inside the run-to-run spread. Peak-memory change, fork against upstream: gin +106%, Alamofire +125%, pretix +42%, CPython +4%, discourse −2%, supabase −11%, n8n −33%. A later build of the same day stores references more compactly: its database is 2% (CPython) to 21% (pretix) smaller than upstream's on all seven, although it also holds Markdown and binding rows ([sizes](docs/benchmarks/fork-vs-upstream-2026-12-25.md#graph)).
 
 **The 2026-10-31 regression is closed.** The first run that day showed supabase 36% and n8n level, but the fork's own index had slowed at matched graph sizes. A bisect named #591 (`05077514`): it moved the prerequisite (imports/extends/implements) batches to the main-thread kernel so the workers could open one post-prerequisite snapshot, serializing that phase on one core — supabase 17.27/17.46 s to 21.84/22.51 s, n8n 54.46/57.22 s to 70.34/70.70 s, index CPU ~630% to ~460%. #590 alone was inside the pre-#590 spread. `c63e3d7c` opens the pool on the pre-prerequisite snapshot again and recycles it onto a second snapshot after the supertypes persist; the interleaved A/B at fixed graph sizes was supabase 21.60/21.88 s → 17.11/17.27 s and n8n 70.72/73.17 s → 53.58/53.91 s. The cost is peak memory on n8n: 8.8–8.9 GiB against 8.2–8.5 GiB, still below upstream's 11.9 GiB. Evidence: [the fix's measurement doc](docs/benchmarks/fork-vs-upstream-2026-10-31b.md) and the [pre-fix run](docs/benchmarks/fork-vs-upstream-2026-10-31.md).
 
@@ -299,7 +299,6 @@ The [benchmark](#benchmark-results) and [speed](#built-for-speed--the-rust-kerne
 
 ### What it costs
 
-- **Larger database:** 2–11% bigger on six of the seven corpora above, and 1% smaller on discourse. It holds Markdown, binding rows and, on some projects, more nodes.
 - **Fewer edges on some projects:** 19% fewer on pretix, 10% fewer on discourse, 6% fewer on supabase and 3% fewer on CPython. Part of that is links the fork declines because it cannot confirm them, some of which were correct.
 - **More memory while indexing the smaller projects:** the fork's full index peaks higher on Alamofire (+125%), gin (+106%) and pretix (+42%), because of the in-process resolver-pool workers used on small and mid-size projects.
 - **MCP watcher sync:** the daemon's one-file re-index on n8n is 11% slower (754 ms against 676 ms on 2026-11-01, two runs per side) because it also runs the deferred synthesized-edge refresh; the CLI one-file sync is not slower on any of the seven corpora.

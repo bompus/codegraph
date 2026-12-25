@@ -306,7 +306,6 @@ export class DatabaseConnection {
     'idx_nodes_file_line',
     'idx_nodes_lower_name',
     'idx_unresolved_name',
-    'idx_unresolved_file_path',
     'idx_unresolved_from_name',
     'idx_unresolved_pending',
     'idx_unresolved_failed_tail',
@@ -376,7 +375,6 @@ export class DatabaseConnection {
    */
   private static readonly BULK_REF_INDEX_NAMES = [
     'idx_unresolved_name',
-    'idx_unresolved_file_path',
     'idx_unresolved_from_name',
     'idx_unresolved_failed_tail',
   ] as const;

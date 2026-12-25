@@ -17,6 +17,7 @@ import * as path from 'path';
 import { CodeGraph } from '../src';
 import { DatabaseConnection } from '../src/db';
 import { QueryBuilder } from '../src/db/queries';
+import { toSchema26 } from './helpers/schema-26';
 
 const BIN = path.resolve(__dirname, '../dist/bin/codegraph.js');
 
@@ -164,7 +165,7 @@ describe('codegraph status during an index rebuild (#2913)', () => {
       const db = conn.getDb();
       const from = (db.prepare("SELECT id FROM nodes WHERE kind = 'function' LIMIT 1").get() as { id: string }).id;
       db.prepare(
-        "INSERT INTO unresolved_refs (from_node_id, reference_name, reference_kind, line, col, file_path, language) VALUES (?, 'later', 'calls', 1, 0, 'a.ts', 'typescript')"
+        "INSERT INTO refs (from_seq, reference_name, reference_kind, line, col) VALUES ((SELECT seq FROM nodes WHERE id = ?), 'later', 'calls', 1, 0)"
       ).run(from);
       db.exec("DELETE FROM project_metadata WHERE key IN ('indexed_with_version', 'indexed_with_extraction_version')");
     } finally {
@@ -209,6 +210,7 @@ describe('codegraph status on an index an older release built (#2913)', () => {
     const conn = DatabaseConnection.open(dbPath);
     try {
       const db = conn.getDb();
+      toSchema26(db);
       const from = (db.prepare("SELECT id FROM nodes WHERE kind = 'function' LIMIT 1").get() as { id: string }).id;
       const onStatus = db.prepare(
         "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'unresolved_refs' AND (sql LIKE '%status%' OR sql LIKE '%name_tail%')"

@@ -12,6 +12,7 @@ import CodeGraph from '../src/index';
 import { execFileSync } from 'child_process';
 import { ToolHandler } from '../src/mcp/tools';
 import { forEachBandBucket, refreshNearDuplicates, shingles, signature, signatureFromSet, similarity } from '../src/graph/near-duplicates';
+import { toSchema26 } from './helpers/schema-26';
 
 const urlOf = (name: string, label: string) => [
   `export function ${name}(input: string | URL): string {`,
@@ -243,6 +244,7 @@ describe('near-duplicates in the index', () => {
 
   it('an index created before the pair-score table gets it on open and keeps refreshing', async () => {
     const db = (cg as any).db.db as import('node:sqlite').DatabaseSync;
+    toSchema26(db);
     db.exec("DROP TABLE near_dup_scores; DELETE FROM schema_versions WHERE version >= 14; INSERT OR IGNORE INTO schema_versions VALUES (13, 0, 'v13');");
     cg.close();
     cg = await CodeGraph.open(dir);

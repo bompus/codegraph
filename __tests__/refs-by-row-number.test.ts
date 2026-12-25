@@ -1,0 +1,120 @@
+/**
+ * Failed references hold their symbol by row number (`refs`), and are read
+ * through the view `unresolved_refs`, which adds the symbol's id, file and
+ * language. Schema 26 and older wrote those into every row.
+ */
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { DatabaseConnection } from '../src/db';
+import { createDatabase } from '../src/db/sqlite-adapter';
+import { QueryBuilder } from '../src/db/queries';
+import type { Node, UnresolvedReference } from '../src/types';
+import { toSchema26 } from './helpers/schema-26';
+
+const symbol = (id: string, filePath: string, language: Node['language'] = 'typescript'): Node => ({
+  id, name: id, qualifiedName: id, kind: 'function', language, filePath, startLine: 1, endLine: 2, startColumn: 0, endColumn: 0, updatedAt: 0,
+});
+const reference = (fromNodeId: string, referenceName: string, extra: Partial<UnresolvedReference> = {}): UnresolvedReference => ({
+  fromNodeId, referenceName, referenceKind: 'calls', line: 1, column: 0, ...extra,
+});
+
+describe('references by symbol row number', () => {
+  let dir: string;
+  let file: string;
+  let conn: DatabaseConnection;
+  let queries: QueryBuilder;
+
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-refs-seq-'));
+    file = path.join(dir, 'graph.db');
+    conn = DatabaseConnection.initialize(file);
+    queries = new QueryBuilder(conn.getDb());
+    queries.insertNodes([symbol('gone', 'src/gone.ts'), symbol('alpha', 'src/a.ts'), symbol('beta', 'src/b.mm', 'cpp')]);
+    queries.insertUnresolvedRefsBatch([
+      reference('gone', 'lost', { filePath: 'src/gone.ts', language: 'typescript' }),
+      reference('alpha', 'util.missing', { filePath: 'src/a.ts', language: 'typescript' }),
+      reference('beta', 'NSObject.alloc', { filePath: 'src/b.mm', language: 'objc', line: 7, column: 3, candidates: ['NSObject'] }),
+    ]);
+    queries.insertEdges([{ source: 'alpha', target: 'beta', kind: 'calls', line: 4, column: 1 }]);
+    queries.markReferencesFailed([reference('beta', 'NSObject.alloc', { failureReason: 'unknown-receiver' })]);
+  });
+
+  afterEach(() => {
+    conn.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  const byName = (q: QueryBuilder): UnresolvedReference[] =>
+    q.getUnresolvedReferences().sort((a, b) => a.referenceName.localeCompare(b.referenceName));
+
+  it('gives back the file and language of each reference, its own language when it differs', () => {
+    expect(byName(queries)).toMatchObject([
+      { fromNodeId: 'gone', referenceName: 'lost', filePath: 'src/gone.ts', language: 'typescript' },
+      { fromNodeId: 'beta', referenceName: 'NSObject.alloc', filePath: 'src/b.mm', language: 'objc', line: 7, column: 3, candidates: ['NSObject'], failureReason: 'unknown-receiver' },
+      { fromNodeId: 'alpha', referenceName: 'util.missing', filePath: 'src/a.ts', language: 'typescript' },
+    ]);
+    expect(queries.getUnresolvedReferencesInFile('src/b.mm').map((r) => r.referenceName)).toEqual(['NSObject.alloc']);
+  });
+
+  it('drops the references of a deleted symbol, and refuses one from a symbol it does not hold', () => {
+    queries.deleteNode('gone');
+    expect(byName(queries).map((r) => r.referenceName)).toEqual(['NSObject.alloc', 'util.missing']);
+    expect(() => queries.insertUnresolvedRefsBatch([reference('gone', 'again')])).toThrow(/no such symbol/);
+  });
+
+  it('converts an older index in place: same references, links and search, foreign keys back on', () => {
+    queries.deleteNode('gone'); // row numbers no longer start at 1
+    const before = byName(queries);
+    toSchema26(conn.getDb());
+    conn.close();
+    conn = DatabaseConnection.open(file);
+    queries = new QueryBuilder(conn.getDb());
+    expect(byName(queries)).toEqual(before);
+    expect(queries.getOutgoingEdges('alpha').map((e) => e.target)).toEqual(['beta']);
+    expect(queries.searchNodes('beta').map((r) => r.node.id)).toEqual(['beta']);
+    expect(conn.getDb().prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name LIKE 'idx_unresolved%' AND tbl_name = 'refs'").all()).toHaveLength(8);
+    queries.deleteNode('beta');
+    expect(byName(queries).map((r) => r.referenceName)).toEqual(['util.missing']);
+    expect(queries.getOutgoingEdges('alpha')).toEqual([]);
+    expect(conn.getDb().prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+    expect(conn.getDb().prepare("SELECT DISTINCT tbl FROM sqlite_stat1 WHERE tbl IN ('nodes', 'refs') ORDER BY tbl").all()).toEqual([{ tbl: 'nodes' }, { tbl: 'refs' }]);
+  });
+
+  // Up to schema 23 search_text did not exist, so an index from then has it last.
+  it.each(['schema 26', 'an older release'])('leaves a reader open on an index of %s reading the same symbols during its conversion', (made) => {
+    queries.insertNode({
+      ...symbol('alpha', 'src/a.ts'), docstring: 'Doc.', signature: '()', visibility: 'public', isExported: true, isAsync: false, isStatic: true,
+      decorators: ['d'], typeParameters: ['T'], returnType: 'void', updatedAt: 42, searchText: 'more words',
+    });
+    toSchema26(conn.getDb());
+    if (made === 'an older release') {
+      conn.getDb().exec(`DROP TRIGGER nodes_ai; DROP TRIGGER nodes_ad; DROP TRIGGER nodes_au;
+        ALTER TABLE nodes DROP COLUMN search_text; ALTER TABLE nodes ADD COLUMN search_text TEXT;
+        UPDATE nodes SET search_text = 'more words' WHERE id = 'alpha'`);
+    }
+    const reader = createDatabase(file, { readOnly: true });
+    try {
+      const q = new QueryBuilder(reader.db);
+      const before = q.getNodesByFile('src/a.ts');
+      conn.close();
+      conn = DatabaseConnection.open(file);
+      expect(q.getNodesByFile('src/a.ts')).toEqual(before);
+      expect(before[0]).toMatchObject({ id: 'alpha', visibility: 'public', isExported: true, decorators: ['d'], returnType: 'void', updatedAt: 42, searchText: 'more words' });
+    } finally {
+      reader.db.close();
+    }
+  });
+
+  it('still rebuilds search that an interrupted bulk load left stale', () => {
+    toSchema26(conn.getDb());
+    conn.beginBulkNodeLoad();
+    conn.getDb().exec("UPDATE nodes SET name = 'renamed' WHERE id = 'beta'");
+    conn.close();
+    conn = DatabaseConnection.open(file);
+    const found = conn.getDb().prepare("SELECT n.id FROM nodes_fts JOIN nodes n ON n.seq = nodes_fts.rowid WHERE nodes_fts MATCH 'renamed'").all();
+    expect(found).toEqual([{ id: 'beta' }]);
+    expect(conn.getDb().prepare("SELECT count(*) AS n FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'nodes'").get()).toEqual({ n: 3 });
+  });
+});

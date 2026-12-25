@@ -20,6 +20,7 @@ import { CURRENT_SCHEMA_VERSION, getCurrentVersion, runMigrations } from '../src
 import { QueryBuilder } from '../src/db/queries';
 import { importPathKeys } from '../src/db/reference-tail';
 import type { Node } from '../src/types';
+import { toSchema26 } from './helpers/schema-26';
 
 interface Case {
   name: string;
@@ -410,7 +411,7 @@ describe('schema v18', () => {
       ['lists::map/2', 'calls', 'map'],
     ] as const) {
       queries.insertUnresolvedRef({ fromNodeId: 'a', referenceName, referenceKind, line: 1, column: 0, filePath: 'lib/a.dart', language: 'dart' });
-      db.getDb().prepare("UPDATE unresolved_refs SET status = 'failed', name_tail = ? WHERE reference_name = ?").run(tail, referenceName);
+      db.getDb().prepare("UPDATE refs SET status = 'failed', name_tail = ? WHERE reference_name = ?").run(tail, referenceName);
     }
     return queries;
   }
@@ -419,6 +420,7 @@ describe('schema v18', () => {
 
   it('rewrites the tail of a path import parked by an older version, and replays cleanly', () => {
     fixture();
+    toSchema26(db!.getDb());
     db!.getDb().exec(`DROP INDEX idx_unresolved_failed_import_tail;
       DROP INDEX idx_unresolved_failed_import_name;
       DELETE FROM schema_versions WHERE version >= 18;
@@ -435,6 +437,7 @@ describe('schema v18', () => {
       { name: 'lists::map/2', tail: 'map' },
     ]);
 
+    toSchema26(db.getDb());
     db.getDb().exec('DELETE FROM schema_versions WHERE version >= 18');
     runMigrations(db.getDb(), 17);
     expect(tails()).toEqual(migrated);

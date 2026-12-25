@@ -58,6 +58,7 @@ describe('node rows', () => {
     expect(asObjects.getNodeById(bare.id)).toStrictEqual(asArrays.getNodeById(bare.id));
     expect(asObjects.getNodesByFile('src/job.ts')).toStrictEqual(asArrays.getNodesByFile('src/job.ts'));
     const stored = Object.keys(connection.prepare('SELECT * FROM nodes LIMIT 1').get() as object);
-    expect(stored.length).toBe(Object.keys(full).length);
+    // Every column but the row number, which is no part of a node.
+    expect(stored.filter((column) => column !== 'seq').length).toBe(Object.keys(full).length);
   });
 });
