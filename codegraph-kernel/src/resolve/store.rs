@@ -92,27 +92,17 @@ impl KernelResolver {
         let binding = re!(
             r"(?-u:\b)(?:const|let|var)\s*\{([^{}]*)\}\s*=\s*(?:await\s+)?([A-Za-z_$][\w$]*)\s*(?:<[^<>()]*>)?\s*\("
         );
-        if !self
-            .destructured_call_names_memo
-            .get(&r.file_path)
-            .is_some_and(|(source, _)| Rc::ptr_eq(source, &lines))
-        {
+        let names = lines.js_destructured_call_names.get_or_init(|| {
             let source = blank_string_contents(&strip_ts_comments(lines.text()));
-            let names = binding
+            binding
                 .captures_iter(&source)
                 .flat_map(|capture| {
                     destructured_bindings(capture.get(1).unwrap().as_str())
                         .map(|(_, local)| local.to_string())
                 })
-                .collect();
-            self.destructured_call_names_memo
-                .insert(r.file_path.clone(), (lines.clone(), names));
-        }
-        if !self
-            .destructured_call_names_memo
-            .get(&r.file_path)
-            .is_some_and(|(_, names)| names.contains(&r.reference_name))
-        {
+                .collect()
+        });
+        if !names.contains(&r.reference_name) {
             return Ok(None);
         }
         let code = blank_string_contents(&strip_ts_comments(&source_before(
@@ -240,7 +230,7 @@ impl KernelResolver {
 
     /// matchJsStoreBindingCall — a bare JS call bound to a store action.
     pub(super) fn match_js_store_binding_call(&mut self, r: &ResolveRefIn) -> Res<Option<KCand>> {
-        if !self.is_bare_js_call(r)? {
+        if !self.is_bare_js_call(r)? || !self.js_may_bind(&r.file_path, &r.reference_name) {
             return Ok(None);
         }
         if let Some(c) = self.match_destructured_store_call(r)? {

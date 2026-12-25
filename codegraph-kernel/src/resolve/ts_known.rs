@@ -644,8 +644,8 @@ fn ts_template_text(b: &[u8], i: &mut usize, line: &mut i64, line_start: &mut us
 
 /// Feed `source`'s tokens to `visit`: kind, text, 1-based line, 0-based byte
 /// column, byte offset and the brace depth outside the token — both braces of
-/// a block carry the depth the block sits at.
-fn ts_tokenize(source: &str, visit: &mut impl FnMut(TsTok, &str, i64, i64, usize, u32)) {
+/// a block carry the depth the block sits at. Setting `stop` ends the reading.
+fn ts_tokenize(source: &str, stop: &std::cell::Cell<bool>, visit: &mut impl FnMut(TsTok, &str, i64, i64, usize, u32)) {
     let b = source.as_bytes();
     let n = b.len();
     let mut i = 0usize;
@@ -657,7 +657,7 @@ fn ts_tokenize(source: &str, visit: &mut impl FnMut(TsTok, &str, i64, i64, usize
     // Whether a `/` here would start a regex: after an operator, a keyword or nothing.
     let mut regex_allowed = true;
 
-    while i < n {
+    while i < n && !stop.get() {
         let c = b[i];
         if c == b'\n' { line += 1; line_start = i + 1; i += 1; continue; }
         if c == b' ' || c == b'\t' || c == b'\r' { i += 1; continue; }
@@ -819,7 +819,11 @@ fn ts_scan_ambient(source: &str) -> (bool, Vec<TsAmbientBlock>) {
         clause.clear();
     };
 
-    ts_tokenize(source, &mut |kind, text, line, column, offset, depth| {
+    let may_declare = source.contains("declare") && source.contains("module");
+    let stop = std::cell::Cell::new(false);
+    ts_tokenize(source, &stop, &mut |kind, text, line, column, offset, depth| {
+        // A module file with no `declare module` in it: nothing more to learn.
+        if !script && !may_declare { stop.set(true); return; }
         if let Some(t) = &mut import_tokens {
             t.push((kind, text.to_string()));
             let settle = t.len() >= 3 || t[0].0 != TsTok::Word || (t.len() == 2 && t[1].1 != "=");
@@ -923,7 +927,8 @@ fn ts_scan_ambient(source: &str) -> (bool, Vec<TsAmbientBlock>) {
         }
         declare = 0;
     });
-    if let Some(t) = &import_tokens {
+    // Empty when the text, or the reading, ends at the word `import`.
+    if let Some(t) = import_tokens.filter(|t| !t.is_empty()) {
         let is_alias = t[0].0 == TsTok::Punct && (t[0].1 == "(" || t[0].1 == ".")
             || t[0].0 == TsTok::Word && t.get(1).map(|x| x.1.as_str()) == Some("=") && t.get(2).map(|x| x.0) == Some(TsTok::Word) && t[2].1 != "require";
         if !is_alias { script = false; }
@@ -949,7 +954,7 @@ fn ts_scan_namespaces(source: &str, top_level_global: bool, out: &mut Vec<TsScop
     let mut ambient_module = false; // just read `module 'x'`
     let mut after_dot = false;
 
-    ts_tokenize(source, &mut |kind, text, line, column, offset, _depth| {
+    ts_tokenize(source, &std::cell::Cell::new(false), &mut |kind, text, line, column, offset, _depth| {
         if kind == TsTok::Punct && text == "{" {
             let header = names.as_ref().filter(|n| !n.is_empty() && !expect_name).cloned();
             if declare == 2 {
@@ -1068,7 +1073,9 @@ impl KernelResolver {
                 default_name: b.default_name, export_aliases: b.export_aliases, export_clause: b.export_clause,
             });
         }
-        ts_scan_namespaces(text, top_level_global, &mut blocks);
+        if ["namespace", "module", "global"].iter().any(|word| text.contains(word)) {
+            ts_scan_namespaces(text, top_level_global, &mut blocks);
+        }
         blocks.sort_by_key(|b| b.start);
         // A `.js` script of top-level `declare` statements is a Flow library;
         // a call `declare(…)` is no statement.
@@ -1131,6 +1138,12 @@ impl KernelResolver {
 
     fn ts_forwarded_ambient_alias(&mut self, file: &str, name: &str, r: &ResolveRefIn) -> Res<Option<Arc<KNode>>> {
         let Some(source) = self.read_file(file) else { return Ok(None) };
+        // Few files hold an alias: no need to parse the others.
+        if !source.ts_has_import_alias.get_or_init(|| {
+            re!(r"(?-u:\b)import(?:\s|[\w$\\{}\u{200c}\u{200d}]|/\*[\s\S]*?\*/|//[^\n]*)*=").is_match(source.text())
+        }) {
+            return Ok(None);
+        }
         let mut site = r.clone();
         site.file_path = file.to_string();
         let Some(tree) = self.js_binding_tree(&source, &site) else { return Ok(None) };
@@ -1556,7 +1569,9 @@ impl KernelResolver {
                 if let Some(tree) = self.js_binding_tree(&source, r) {
                     let mut node = super::iteration::descendant_for_position(tree.root_node(), source.text(), ((r.line - 1).max(0) as usize, r.column.max(0) as usize));
                     loop {
-                        if let Some(parameters) = node.child_by_field_name("type_parameters") {
+                        if let Some(parameters) = node.child_by_field_name("type_parameters")
+                            .filter(|parameters| source.text()[parameters.byte_range()].contains(r.reference_name.as_str()))
+                        {
                             let pattern = Self::cached_regex(&format!(r"(?:<|,)\s*{}\s*(?:[,>=]|extends\b)", regex::escape(&r.reference_name)))?;
                             if pattern.is_match(&source.text()[parameters.byte_range()]) { return Ok(Some(None)); }
                         }
@@ -1574,12 +1589,15 @@ impl KernelResolver {
         // TypeScript's import-equals aliases can name a namespace member.
         if type_ref && !written.contains('.') {
             if let Some(source) = self.read_file(&r.file_path) {
-                let alias = Self::cached_regex(&format!(r"\bimport\s+{}\s*=\s*([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+)\s*;", regex::escape(&written)))?;
-                if let Some(hit) = alias.captures(source.text()) { written = hit[1].to_string(); }
+                let aliases = source.ts_import_equals.get_or_init(|| {
+                    re!(r"\bimport\s+([\w$]+)\s*=\s*([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+)\s*;")
+                        .captures_iter(source.text()).map(|m| (m[1].to_string(), m[2].to_string())).collect()
+                });
+                if let Some((_, target)) = aliases.iter().find(|(alias, _)| *alias == written) { written = target.clone(); }
             }
         }
-        if r.reference_kind == "calls" && !written.contains('.') && self.js_root_binding_scope(r, &written).is_some()
-            && mappings.iter().any(|m| m.local_name == written) { return Ok(None); }
+        if r.reference_kind == "calls" && !written.contains('.') && mappings.iter().any(|m| m.local_name == written)
+            && self.js_root_binding_scope(r, &written).is_some() { return Ok(None); }
         if type_ref && !written.contains('.') {
             if let Some(local) = self.ts_lexical_type(&written, r)? { return Ok(Some(local)); }
         }
@@ -1683,5 +1701,17 @@ impl KernelResolver {
         }
         candidates.sort_by_key(|n| (n.file_path != r.file_path, is_test_path(&n.file_path), n.start_line));
         Ok(Some(candidates.into_iter().next().map(|node| KCand { node, confidence: 0.95, resolved_by: "qualified-name" })))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ts_scan_ambient;
+
+    #[test]
+    fn a_scan_that_ends_at_the_word_import_settles() {
+        for (text, script) in [("import", true), ("import A\nimport B\nimport C\n", false), ("import 'a'\nimport", false), ("export {}\nimport", false)] {
+            assert_eq!(ts_scan_ambient(text).0, script, "{text}");
+        }
     }
 }
