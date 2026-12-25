@@ -85,7 +85,7 @@ function handlerCalls(body: TreeNode): Array<{ name: string; start: number }> {
  * not the business flow); for the endpoint's contract they are the point.
  */
 const REPLY_CALL = /\b(res|response|reply|rep|ctx)\s*\.\s*(?:[A-Za-z_$][\w$]*\s*\([^()]*\)\s*\.\s*)*([A-Za-z_$][\w$]*)\s*\(/g;
-function replyRefs(safe: string, lineOf: (at: number) => number, bodyStart: number, bodyEnd: number, fromNodeId: string, filePath: string, language: 'typescript' | 'javascript'): UnresolvedRef[] {
+export function replyRefs(safe: string, lineOf: (at: number) => number, bodyStart: number, bodyEnd: number, fromNodeId: string, filePath: string, language: 'typescript' | 'javascript' | 'tsx' | 'jsx'): UnresolvedRef[] {
   const out: UnresolvedRef[] = [];
   const body = safe.slice(bodyStart, bodyEnd);
   REPLY_CALL.lastIndex = 0;
@@ -105,7 +105,7 @@ function replyRefs(safe: string, lineOf: (at: number) => number, bodyStart: numb
   return out;
 }
 
-/** A file that imports Elysia or makes an instance. */
+/** A file that imports Elysia or makes an instance. Its routes are the Elysia reader's (elysia.ts), which sees the prefix of the group around each. */
 const ELYSIA_APP_FILE = /\bfrom\s*['"]elysia['"]|\brequire\s*\(\s*['"]elysia['"]\s*\)|\bnew\s+Elysia\b/;
 
 /** The receivers every file registers routes on by name alone, as Express's own guide writes them. */
@@ -436,6 +436,7 @@ export const expressResolver: FrameworkResolver = {
     const now = Date.now();
     const lang = detectLanguage(filePath);
     const safe = stripCommentsForRegex(content, lang);
+    if (ELYSIA_APP_FILE.test(safe)) return { nodes, references };
     let callEnds: Map<number, number> | undefined;
     const endOfCall = (open: number): number => (callEnds ??= argumentEnds(safe)).get(open) ?? -1;
     const foreignCalls = extractHttpRoutes(filePath, content).callStarts;
@@ -446,8 +447,7 @@ export const expressResolver: FrameworkResolver = {
     // the dot: a name the file registers routes on (routeReceivers). `app` and
     // `router` also count behind a `$` (`$app`), as they always have.
     const lineOf = makeLineAt(safe, 1);
-    // A file that builds an Elysia app is the Elysia reader's but for `app` and `router`.
-    const receivers = ELYSIA_APP_FILE.test(safe) ? NAMED_RECEIVERS : routeReceivers(safe, content);
+    const receivers = routeReceivers(safe, content);
     const registers = (name: string): boolean =>
       receivers.has(name) || NAMED_RECEIVERS.has(name.slice(name.lastIndexOf('$') + 1));
     const head = /\.\s*(get|post|put|patch|delete|all|use)\s*\(\s*['"]([^'"]+)['"]\s*,/g;
@@ -743,7 +743,7 @@ function inlineHandlerBody(args: string, language: 'javascript' | 'typescript' |
 }
 
 /** `/api` + `/users` → `/api/users`; `/api/` + `/` → `/api`. */
-function joinPaths(prefix: string, path: string): string {
+export function joinPaths(prefix: string, path: string): string {
   const a = prefix.replace(/\/+$/, '');
   const b = path.replace(/^\/+/, '');
   const joined = b ? `${a}/${b}` : a;

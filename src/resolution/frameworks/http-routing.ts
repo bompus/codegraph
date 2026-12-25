@@ -15,7 +15,7 @@ import { recordSkip, skipped } from '../synth-skips';
 const DETECT_PASS = 'detect:http-routing';
 const AUTOLOAD_PASS = 'post:fastify-autoload';
 
-type Framework = 'hono' | 'elysia' | 'fastify' | 'hyper-express' | 'koa' | 'h3' | 'vixeny';
+type Framework = 'hono' | 'fastify' | 'hyper-express' | 'koa' | 'h3' | 'vixeny';
 type Binding =
   | Router
   | { kind: 'module'; source: string }
@@ -42,7 +42,6 @@ interface PendingRoute {
 
 const PACKAGES = [
   'hono',
-  'elysia',
   'fastify',
   'hyper-express',
   '@koa/router',
@@ -71,7 +70,7 @@ const FUNCTIONS = new Set([
   'method_definition',
 ]);
 const SOURCE_HINT =
-  /\bBun\s*\.\s*serve\b|['"](?:hono|elysia|fastify|hyper-express|@koa\/router|koa-router|h3|vixeny|bun|effect\/unstable\/http(?:\/HttpRouter)?)['"]/;
+  /\bBun\s*\.\s*serve\b|['"](?:hono|fastify|hyper-express|@koa\/router|koa-router|h3|vixeny|bun|effect\/unstable\/http(?:\/HttpRouter)?)['"]/;
 /** A Fastify plugin file names its instance `fastify`, or imports a Fastify package or type. */
 const FASTIFY_PLUGIN_HINT = /\bfastify\b|\bFastify(?:Instance|Plugin)/;
 const FASTIFY_TYPED = /['"](?:fastify|@fastify\/[\w-]+)['"]|\bFastify(?:Instance|Plugin)/;
@@ -163,7 +162,6 @@ function library(source: string, name: string): Binding | null {
   const framework: Framework | undefined = (
     {
       hono: 'hono',
-      elysia: 'elysia',
       fastify: 'fastify',
       'hyper-express': 'hyper-express',
       '@koa/router': 'koa',
@@ -175,7 +173,6 @@ function library(source: string, name: string): Binding | null {
   if (!framework) return null;
   const constructors: Record<Framework, string[]> = {
     hono: ['Hono'],
-    elysia: ['Elysia', 'default'],
     fastify: ['fastify', 'default'],
     'hyper-express': ['Server', 'Router'],
     koa: ['default', 'Router'],
@@ -313,7 +310,7 @@ export function extractHttpRoutes(
     if (
       binding?.kind === 'factory' ||
       (binding?.kind === 'module' &&
-        ['fastify', '@koa/router', 'koa-router', 'elysia'].includes(binding.source))
+        ['fastify', '@koa/router', 'koa-router'].includes(binding.source))
     ) {
       const f =
         binding.kind === 'factory'
@@ -324,7 +321,7 @@ export function extractHttpRoutes(
         // compose). Only the option-free builder has an unambiguous path here.
         return { kind: 'wrap', prefix: args.length ? null : '' };
       }
-      return router(f, ['elysia', 'koa'].includes(f) ? optionPrefix(args[0] ?? null) : '');
+      return router(f, f === 'koa' ? optionPrefix(args[0] ?? null) : '');
     }
     if (binding?.kind === 'wrap') return router('vixeny', binding.prefix);
     if (binding?.kind === 'serve') {
@@ -366,11 +363,10 @@ export function extractHttpRoutes(
         r.prefix = literal(args[0] ?? null);
         return r;
       }
-      if ((method === 'group' && f === 'elysia') || (method === 'register' && f === 'fastify')) {
-        const callback = f === 'elysia' ? args[args.length - 1] : args[0];
+      if (method === 'register' && f === 'fastify') {
+        const callback = args[0];
         const child = router(f);
-        const prefix = f === 'elysia' ? literal(args[0] ?? null) : optionPrefix(args[1] ?? null);
-        child.mounts.push({ parent: r, path: prefix });
+        child.mounts.push({ parent: r, path: optionPrefix(args[1] ?? null) });
         if (callback && FUNCTIONS.has(callback.type)) visitFunction(callback, child);
         return r;
       }
@@ -414,10 +410,7 @@ export function extractHttpRoutes(
           node,
           opts.get('handler') ?? null,
         );
-      } else if (
-        (method === 'on' && ['hono', 'h3'].includes(f)) ||
-        (method === 'route' && f === 'elysia')
-      ) {
+      } else if (method === 'on' && ['hono', 'h3'].includes(f)) {
         add(
           r,
           strings(args[0] ?? null),
@@ -441,7 +434,7 @@ export function extractHttpRoutes(
               ? []
               : [r.routePath]
             : strings(args[pathIndex] ?? null);
-        let handler = ['elysia', 'h3'].includes(f) ? args[pathIndex + 1] : args[args.length - 1];
+        let handler = f === 'h3' ? args[pathIndex + 1] : args[args.length - 1];
         if (f === 'fastify' && handler?.type === 'object')
           handler = properties(handler).get('handler');
         add(r, [method === 'del' ? 'DELETE' : method], paths, node, handler ?? null);

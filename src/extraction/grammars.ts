@@ -178,6 +178,12 @@ export const EXTENSION_MAP: Record<string, Language> = {
   '.tofu': 'terraform',
 };
 
+/** Whether a file is C or C++ by its name: what the map says is, and the headers it leaves to a project's own settings. */
+export function isCppFileName(filePath: string): boolean {
+  const ext = filePath.substring(filePath.lastIndexOf('.')).toLowerCase();
+  return EXTENSION_MAP[ext] === 'cpp' || EXTENSION_MAP[ext] === 'c' || /^\.(?:hh|cppm|ipp|inl|tcc)$/.test(ext);
+}
+
 /** MPEG transport stream: fixed 188-byte packets, each opening with 0x47. */
 const MPEG_TS_PACKET_SIZE = 188;
 const MPEG_TS_SYNC_BYTE = 0x47;

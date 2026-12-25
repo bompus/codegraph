@@ -65,7 +65,16 @@ impl KernelResolver {
                 scopes.splice(0..0, own);
             }
         }
-        Ok(match self.cpp_lookup_from(written, &parts, scopes, declared, &r, &visible)? {
+        let mut found = self.cpp_lookup_from(written, &parts, scopes, declared, &r, &visible)?;
+        // Through a namespace alias a file it includes declares: `namespace al = one;`, `al::Item`.
+        if parts.len() > 1 && !written.starts_with("::") && matches!(found, Lookup::Unknown) {
+            if let Some(target) = self.cpp_namespace_alias(&place.file_path, &parts[0], place.line)? {
+                let mut spelled: Vec<String> = target.split("::").filter(|part| !part.is_empty()).map(str::to_string).collect();
+                spelled.extend_from_slice(&parts[1..]);
+                found = self.cpp_lookup_from(&format!("::{}", spelled.join("::")), &spelled, Vec::new(), declared, &r, &visible)?;
+            }
+        }
+        Ok(match found {
             Lookup::Found(node, exact) => Some(CppWrittenClass { node_id: node.id.clone(), exact }),
             Lookup::NoClass | Lookup::Unknown => None,
         })

@@ -103,7 +103,16 @@ export function addNamesBeforeAngle(text: string, names: Set<string>): void {
   }
 }
 
-/** The qualifiers `A<T>::B::` written right before `end`, outermost first, each with the arguments it writes. */
+/** Words that stand before a name and are no part of it: `new ::Box<T>`, `return ::Box<T>()`. */
+const NO_QUALIFIER = new Set(['new', 'return', 'const', 'volatile', 'typename', 'class', 'struct', 'union', 'enum', 'public', 'private', 'protected', 'virtual', 'static', 'inline', 'constexpr', 'extern', 'mutable', 'case', 'throw', 'else', 'do', 'using', 'friend', 'explicit', 'thread_local', 'constinit', 'co_return', 'co_await', 'co_yield']);
+
+/** Is a written name looked up from the global scope: `::Item`, `const ::ns::Item&`? */
+export const isGlobalCppName = (written: string): boolean => /^(?:\s*(?:const|volatile|typename|class|struct|union|enum)\b)*\s*::/.test(written);
+
+/**
+ * The qualifiers `A<T>::B::` written right before `end`, outermost first, each
+ * with the arguments it writes. A leading `::` is one with an empty name.
+ */
 export function qualifiersBefore(text: string, end: number): Array<{ name: string; args: string[] | null }> {
   const out: Array<{ name: string; args: string[] | null }> = [];
   let at = end;
@@ -133,8 +142,13 @@ export function qualifiersBefore(text: string, end: number): Array<{ name: strin
     }
     const stop = at;
     back(isWord);
-    if (at === stop) return out;
-    out.unshift({ name: text.slice(at, stop), args });
+    const name = text.slice(at, stop);
+    if (args === null && (NO_QUALIFIER.has(name) || (!name && !/\bdecltype\s*\([^()]*\)$/.test(text.slice(Math.max(0, at - 200), at))))) {
+      out.unshift({ name: '', args: null });
+      return out;
+    }
+    if (!name) return out;
+    out.unshift({ name, args });
   }
 }
 
