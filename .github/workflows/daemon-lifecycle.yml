@@ -14,6 +14,7 @@ on:
       - '__tests__/daemon-*.test.ts'
       - '__tests__/mcp-*.test.ts'
       - '__tests__/writer-lock.test.ts'
+      - '__tests__/kernel-worker-exit.test.ts'
       - '__tests__/runtime-control.test.ts'
       - '__tests__/fixtures/runtime-control-daemon.cjs'
       - '__tests__/writer-handover-ordering.test.ts'
