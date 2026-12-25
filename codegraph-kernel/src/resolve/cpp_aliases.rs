@@ -237,15 +237,29 @@ mod tests {
     }
 }
 
+/// How a receiver is declared where a call reads it.
+pub(super) enum CppReceiverDeclared {
+    /// With a type, by the caller or the class of it whose id this is.
+    As(String, String),
+    /// By the caller, with no type to read: a range-for's variable, a structured binding.
+    Untyped,
+    /// Not by the caller or its class, as far as their lines tell.
+    Elsewhere,
+}
+
 impl KernelResolver {
     pub(super) fn cpp_owned_receiver_declaration(&mut self, receiver: &str, r: &ResolveRefIn) -> Res<Option<String>> {
-        Ok(self.cpp_owned_receiver_declared(receiver, r)?.map(|(raw, _)| raw))
+        Ok(match self.cpp_owned_receiver_declared(receiver, r)? {
+            CppReceiverDeclared::As(raw, _) => Some(raw),
+            CppReceiverDeclared::Untyped | CppReceiverDeclared::Elsewhere => None,
+        })
     }
 
     /// The type a receiver is declared with, and the caller or the class of it that declares it:
     /// only the caller's function or class proves which declaration owns a receiver.
-    pub(super) fn cpp_owned_receiver_declared(&mut self, receiver: &str, r: &ResolveRefIn) -> Res<Option<(String, String)>> {
-        let Some(caller) = self.node_by_id(&r.from_node_id)? else { return Ok(None); };
+    pub(super) fn cpp_owned_receiver_declared(&mut self, receiver: &str, r: &ResolveRefIn) -> Res<CppReceiverDeclared> {
+        use CppReceiverDeclared::{As, Elsewhere, Untyped};
+        let Some(caller) = self.node_by_id(&r.from_node_id)? else { return Ok(Elsewhere); };
         let mut files = vec![r.file_path.clone()];
         for ext in [".h", ".hpp", ".hxx"] {
             let header = re!(r"(?i)\.(?:c|cc|cpp|cxx)$").replace(&r.file_path, ext).to_string();
@@ -260,23 +274,25 @@ impl KernelResolver {
             for i in indexes {
                 let line = lines[i].as_str();
                 if !has_word(line, receiver) { continue; }
+                let own_function = file == r.file_path && i as i64 + 1 >= caller.start_line;
                 let Some(raw) = self.cpp_declarator_match(line, &escaped_receiver)? else {
                     let range = shared_regex(&format!(r"\bfor\s*\(.*\b{}\s*:", escaped_receiver))?;
                     let structured = shared_regex(&format!(r"\bauto\s*&{{0,2}}\s*\[[^\]]*\b{}\b[^\]]*\]", escaped_receiver))?;
-                    if range.find(line).is_some_and(|m| !line[m.end()..].starts_with(':')) || structured.is_match(line) { return Ok(None); }
+                    if range.find(line).is_some_and(|m| !line[m.end()..].starts_with(':')) || structured.is_match(line) {
+                        return Ok(if own_function { Untyped } else { Elsewhere });
+                    }
                     continue;
                 };
-                let own_function = file == r.file_path && i as i64 + 1 >= caller.start_line;
                 let own_class = caller.qualified_name.rsplit_once("::").and_then(|(scope, _)| {
                     classes.iter().filter(|n| matches!(n.kind.as_str(), "class" | "struct" | "union")
                         && i as i64 + 1 >= n.start_line && (i as i64) < n.end_line)
                         .max_by_key(|n| (n.start_line, n.start_column))
                         .filter(|n| n.qualified_name == scope)
                 }).map(|n| n.id.clone());
-                return Ok(if own_function { Some((raw, caller.id.clone())) } else { own_class.map(|class| (raw, class)) });
+                return Ok(if own_function { As(raw, caller.id.clone()) } else { own_class.map_or(Elsewhere, |class| As(raw, class)) });
             }
         }
-        Ok(None)
+        Ok(Elsewhere)
     }
 
     pub(super) fn cpp_receiver_alias(&mut self, receiver: &str, r: &ResolveRefIn) -> Res<Option<CppAlias>> {
