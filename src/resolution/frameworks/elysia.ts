@@ -41,7 +41,8 @@ import { blankStringContents, stripCommentsForRegex } from '../strip-comments';
 import { resolveImportPath } from '../import-resolver';
 import { makeLineAt } from '../synth-utils';
 import { isTestPath } from '../../search/query-utils';
-import { dependsOn } from './package-deps';
+import { recordSkip, skipped } from '../synth-skips';
+import { declaredDependencies, dependsOn } from './package-deps';
 import { joinPaths } from './express';
 import { callRefs, closesOnLine, handlerRefs, scanCall, topLevelArgs, type ScriptLanguage } from './script-calls';
 
@@ -49,6 +50,9 @@ const SCRIPT_FILE = /\.(?:[cm]?[jt]sx?)$/;
 
 /** A file that can build an Elysia app names it: an import, a `new Elysia`, an `app: Elysia` parameter. */
 const ELYSIA_WORD = /\bElysia\b/;
+/** An import of Elysia itself, Deno's `npm:elysia@1` too. */
+const ELYSIA_IMPORT = /['"](?:npm:)?elysia(?:@[^'"/]*)?['"]/;
+const DETECT_PASS = 'detect:elysia';
 
 /** Elysia's route methods, besides `.route(method, …)` and `.ws()`. */
 const VERBS: ReadonlySet<string> = new Set(['get', 'post', 'put', 'patch', 'delete', 'options', 'head', 'all', 'connect']);
@@ -67,6 +71,9 @@ const LINK = /\s*!?\s*\??\.\s*([A-Za-z_$][\w$]*)\s*(?:<[^()]*?>\s*)?\(/y;
 /** A declaration at the top of a module, which is what another file imports and mounts. */
 const TOP_LEVEL_DECL =
   /^(?:export[ \t]+)?(?:default[ \t]+)?(?:declare[ \t]+)?(?:async[ \t]+)?(?:const|let|var|function[ \t]*\*?|class)[ \t]+([A-Za-z_$][\w$]*)|^export[ \t]+default\b/gm;
+
+/** What stands before the `new Elysia(` a module's own variable holds; a nested one is indented or in a body. */
+const TOP_LEVEL_BINDING = /(?:^|\n)(?:export[ \t]+)?(?:const|let|var)[ \t]+([A-Za-z_$][\w$]*)\s*(?::[^=;\n]*)?=\s*(?:await\s+)?$/;
 
 /** A function argument: an arrow (with or without parentheses) or a `function`. */
 const FUNCTION_ARG = /^\s*(?:async\s*)?(?:\([^()]*\)|[A-Za-z_$][\w$]*)\s*(?::[^=]*?)?=>|^\s*(?:async\s+)?function\b/;
@@ -206,7 +213,7 @@ function constructorPrefix(safe: string, open: number, structure: string): strin
   const objectAt = inner.search(/\S/);
   if (objectAt < 0) return '';
   if (inner[objectAt] !== '{') return null;
-  const key = /(?<![\w$.])prefix\s*(?::\s*|(?=[,}]))|(?<=[{,]\s*)(['"])\s*\1\s*:\s*|\.\.\.|(?<=[{,]\s*)\[/g;
+  const key = /(?<=[{,]\s*)prefix\s*(?::\s*|(?=[,}]))|(?<=[{,]\s*)(['"])\s*\1\s*:\s*|\.\.\.|(?<=[{,]\s*)\[/g;
   let prefix: string | null = '';
   let m: RegExpExecArray | null;
   // The entry written last decides: a spread can hold another prefix, one after it replaces that.
@@ -231,7 +238,7 @@ function constructorPrefix(safe: string, open: number, structure: string): strin
 
 /** The binding a `new Elysia(…)` at `at` initializes: `const app = new Elysia()`. */
 function boundName(safe: string, at: number): string | null {
-  const m = /(?:^|[^\w$.])(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=;]*)?=\s*(?:await\s+)?$/.exec(safe.slice(Math.max(0, at - 240), at));
+  const m = /(?:^|[^\w$.])(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=;\n]*)?=\s*(?:await\s+)?$/.exec(safe.slice(Math.max(0, at - 240), at));
   return m ? m[1]! : null;
 }
 
@@ -329,10 +336,24 @@ function walkElysia(safe: string): ElysiaFile {
   walkRange(0, safe.length, new Map());
   return file;
 
+  /** What a `new Elysia(` at `at`, `length` long, gives its routes; no prefix is known where its call never closes. */
+  function instanceScope(at: number, length: number): Scope {
+    const open = at + length - 1;
+    const ctor = scanCall(safe, open);
+    return { prefix: ctor ? constructorPrefix(safe, open, ctor.structure) : null, owner: ownerAt(at) };
+  }
+
   /** Chains that start in `[from, to)`, with the names bound to an instance there. */
   function walkRange(from: number, to: number, names: ReadonlyMap<string, Scope>): void {
     const local = new Map(names);
     const re = new RegExp(CHAIN_START.source, 'g');
+    if (from === 0) {
+      // A function above `const app = new Elysia()` runs after it, and can register routes on it.
+      for (const m of search.matchAll(re)) {
+        const bound = m[1] === undefined ? undefined : TOP_LEVEL_BINDING.exec(`${m.index > 240 ? ' ' : ''}${safe.slice(Math.max(0, m.index - 240), m.index)}`)?.[1];
+        if (bound) local.set(bound, instanceScope(m.index, m[0].length));
+      }
+    }
     re.lastIndex = from;
     let m: RegExpExecArray | null;
     while ((m = re.exec(search)) !== null && m.index < to) {
@@ -341,7 +362,7 @@ function walkElysia(safe: string): ElysiaFile {
         const open = m.index + m[0].length - 1;
         const ctor = scanCall(safe, open);
         if (!ctor) continue;
-        const scope: Scope = { prefix: constructorPrefix(safe, open, ctor.structure), owner: ownerAt(m.index) };
+        const scope = instanceScope(m.index, m[0].length);
         const bound = boundName(safe, m.index);
         if (bound) local.set(bound, scope);
         end = walkChain(ctor.close + 1, scope, local);
@@ -730,7 +751,15 @@ export const elysiaResolver: FrameworkResolver = {
   appDependencies: ['elysia'],
 
   detect(context: ResolutionContext): boolean {
-    return dependsOn(context, 'elysia');
+    if (dependsOn(context, 'elysia')) return true;
+    // A Deno or Bun script needs no manifest. Where there is one, it decides.
+    return declaredDependencies(context).size === 0 && context.getAllFiles().some((file) => {
+      if (!SCRIPT_FILE.test(file) || isTestPath(file) || skipped(context, DETECT_PASS, file)) return false;
+      const source = context.readFile(file);
+      if (source !== null && ELYSIA_IMPORT.test(source)) return true;
+      recordSkip(context, DETECT_PASS, file, source);
+      return false;
+    });
   },
 
   // Handlers resolve as any reference does: through the file's imports, then by name.
