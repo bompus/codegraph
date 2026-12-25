@@ -71,31 +71,44 @@ impl KernelResolver {
         Ok(self.pascal_supertypes_of(helper)?.len() == named)
     }
 
-    /// The class a name means in a file, when the file's unit declares it, or an
-    /// alias of it, or a unit it uses does: not a project namesake of an outside type.
+    /// The class a name means in a file: one the file's unit declares or a unit it
+    /// uses, itself or through aliases, each seen from the unit that writes it.
+    /// Not a project namesake of an outside type.
     pub(super) fn pascal_visible_class_named(&mut self, name: &str, from_file: &str) -> Res<Option<Arc<KNode>>> {
+        self.pascal_visible_class(name, from_file, &mut HashSet::new())
+    }
+
+    fn pascal_visible_class(&mut self, name: &str, from_file: &str, seen: &mut HashSet<String>) -> Res<Option<Arc<KNode>>> {
+        if seen.len() >= MAX_ALIAS_WALK || !seen.insert(format!("{from_file}|{}", name.to_lowercase())) {
+            return Ok(None);
+        }
         // (`System.JSON.TJSONObject` is no other unit's.)
-        if name.contains('.') {
+        let (class, aliases) = if name.contains('.') {
             let types = self.pascal_types_written(name, &["class", "struct", "interface", "type_alias"], from_file)?;
             let (aliases, classes): (Vec<_>, Vec<_>) = types.into_iter().partition(|ty| ty.kind == "type_alias");
-            return match (pascal_declaration_of(classes), aliases.first()) {
-                (None, Some(alias)) => self.pascal_class_named(&alias.name, &alias.file_path),
-                (class, _) => Ok(class),
+            (pascal_declaration_of(classes), aliases)
+        } else {
+            let named = self.pascal_named(&name.to_lowercase())?;
+            let class = pascal_declaration_of(self.pascal_visible_named(&named, CLASS_KINDS, from_file)?);
+            let class = match class {
+                Some(class) if self.pascal_unit_rank(&class.file_path, from_file)?.is_some() => Some(class),
+                _ => None,
             };
-        }
-        let Some(cls) = self.pascal_class_named(name, from_file)? else { return Ok(None) };
-        if self.pascal_unit_rank(&cls.file_path, from_file)?.is_some() {
-            return Ok(Some(cls));
-        }
-        // (`TBase = TBaseImpl;` in a unit it uses, whatever unit has `TBaseImpl`.)
-        let named = self.pascal_named(&name.to_lowercase())?;
-        for alias in self.pascal_visible_named(&named, &["type_alias"], from_file)? {
-            if self.pascal_unit_rank(&alias.file_path, from_file)?.is_none() {
-                continue;
+            let mut aliases = Vec::new();
+            for alias in self.pascal_visible_named(&named, &["type_alias"], from_file)? {
+                if self.pascal_unit_rank(&alias.file_path, from_file)?.is_some() {
+                    aliases.push(alias);
+                }
             }
-            let Some(target) = self.pascal_alias_target(&alias) else { continue };
-            if let Some(cls) = self.pascal_class_named(&target, &alias.file_path)? {
-                return Ok(Some(cls));
+            (class, aliases)
+        };
+        if class.is_some() {
+            return Ok(class);
+        }
+        for alias in aliases {
+            let Some(target) = self.pascal_alias_written(&alias) else { continue };
+            if let Some(class) = self.pascal_visible_class(&target, &alias.file_path, seen)? {
+                return Ok(Some(class));
             }
         }
         Ok(None)

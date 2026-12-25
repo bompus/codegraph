@@ -67,16 +67,17 @@ pub(super) fn list_parts(text: &str, open: usize, separator: u8) -> Option<Vec<S
 
 /// The parameters of a signature whose list opens at `open`, a group at a time:
 /// how it is passed and named (`const A, B`), and its type with any default.
-/// Attributes (`[FromQuery('q', '')]`) are left out.
+/// Attributes (`[FromQuery('q', '')]`, `const [Ref] A`) are left out.
 pub(super) fn parameter_groups(signature: &str, open: usize) -> Option<Vec<(String, String)>> {
     let groups = list_parts(signature, open, b';')?;
     Some(groups.iter().map(|group| {
-        let mut group = group.trim_start();
+        let passed = re!(r"(?i)^(\s*(?:const|constref|var|out)\b\s*)\[").captures(group).map_or("", |m| m.get(1).unwrap().as_str());
+        let mut group = group[passed.len()..].trim_start();
         while let Some(end) = group.starts_with('[').then(|| super::pascal_scope::closing(group, 0)).flatten() {
             group = group[end + 1..].trim_start();
         }
         let (names, ty) = group.split_once(':').unwrap_or((group, ""));
-        (names.to_string(), ty.to_string())
+        (format!("{passed}{names}"), ty.to_string())
     }).collect())
 }
 

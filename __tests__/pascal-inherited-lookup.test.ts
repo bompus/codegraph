@@ -21,6 +21,8 @@ type
     procedure Only(const S: string); overload; virtual;
     procedure Ask([Param('q', '')] const Q: string); overload; virtual;
     procedure Ask(const Q: string; N: Integer); overload; virtual;
+    procedure Mark(const [Param('q', '')] Q: string); overload; virtual;
+    procedure Mark(const Q: string; N: Integer); overload; virtual;
   end;
 implementation
 procedure TBaseImpl.Run(N: Integer);
@@ -41,14 +43,22 @@ end;
 procedure TBaseImpl.Ask(const Q: string; N: Integer);
 begin
 end;
+procedure TBaseImpl.Mark(const Q: string);
+begin
+end;
+procedure TBaseImpl.Mark(const Q: string; N: Integer);
+begin
+end;
 end.
 `,
   // The base class goes by an alias, in a unit that alone uses the class's own.
   'Compat.pas': `unit Compat;
 interface
-uses Core;
+uses Core, Classes;
 type
   TBase = TBaseImpl;
+  TMyComponent = TComponent;
+  TQualComponent = Classes.TComponent;
   TMid = class(TBaseImpl)
     procedure Put(const S: string); overload; override;
   end;
@@ -58,13 +68,33 @@ begin
 end;
 end.
 `,
+  // The project's own TComponent, in a unit neither Compat nor Child uses.
+  'Other.pas': `unit Other;
+interface
+type
+  TComponent = class
+    constructor Create(AOwner: TObject);
+  end;
+implementation
+constructor TComponent.Create(AOwner: TObject);
+begin
+end;
+end.
+`,
   'Child.pas': `unit Child;
 interface
 uses Compat;
 type
+  TOutside = class(TMyComponent)
+    constructor Create(AOwner: TObject);
+  end;
+  TQualified = class(TQualComponent)
+    constructor Create(AOwner: TObject);
+  end;
   TAliased = class(TBase)
     procedure Run(N: Integer); override;
     procedure Ask([Param('q')] const Q: string); override;
+    procedure Mark(const Q: string); override;
   end;
   TChild = class(TMid)
     procedure Run(N: Integer); override;
@@ -72,6 +102,18 @@ type
     procedure Only(N: Integer); overload;
   end;
 implementation
+constructor TOutside.Create(AOwner: TObject);
+begin
+  inherited Create(AOwner);
+end;
+constructor TQualified.Create(AOwner: TObject);
+begin
+  inherited Create(AOwner);
+end;
+procedure TAliased.Mark(const Q: string);
+begin
+  inherited;
+end;
 procedure TAliased.Run(N: Integer);
 begin
   inherited;
@@ -139,6 +181,10 @@ describe('the ancestor a Pascal inherited call reaches', () => {
     ['TChild::Only', ['TBaseImpl::Only(const S: string)']],
     ['TAliased::Run', ['TBaseImpl::Run(N: Integer)']],
     ['TAliased::Ask', ["TBaseImpl::Ask([Param('q', '')] const Q: string)"]],
+    ['TAliased::Mark', ["TBaseImpl::Mark(const [Param('q', '')] Q: string)"]],
+    // (An alias of the VCL's class is no project namesake's.)
+    ['TOutside::Create', []],
+    ['TQualified::Create', []],
   ])('%s reaches %j', (caller, expected) => {
     const from = cg!.getNodesByKind('method').find((n) => n.qualifiedName === caller)!;
     const calls = cg!.getOutgoingEdges(from.id).filter((e) => e.kind === 'calls').map((e) => cg!.getNode(e.target)!);

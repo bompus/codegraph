@@ -1963,9 +1963,14 @@ impl KernelResolver {
 
     /// The type a type alias names, lowercased and without its unit.
     fn pascal_alias_target(&mut self, alias: &KNode) -> Option<String> {
+        self.pascal_alias_written(alias).map(|written| written.rsplit('.').next().unwrap_or(&written).to_lowercase())
+    }
+
+    /// The type a type alias names, as written: `Classes.TComponent`.
+    fn pascal_alias_written(&mut self, alias: &KNode) -> Option<String> {
         let line = self.read_file(&alias.file_path)?.get((alias.start_line - 1).max(0) as usize).cloned()?;
         let stripped = re!(r"//.*$|\{[^}]*\}").replace_all(&line, "").into_owned();
-        re!(r"(?i)=\s*(?:\^|class\s+of\b)?\s*([A-Za-z_][\w.]*)\s*;").captures(&stripped).map(|m| m[1].rsplit('.').next().unwrap_or(&m[1]).to_lowercase())
+        re!(r"(?i)=\s*(?:\^|class\s+of\b)?\s*([A-Za-z_][\w.]*)\s*;").captures(&stripped).map(|m| m[1].to_string())
     }
 
     /// The candidates of `kinds` Delphi sees from `from_file`: in the
