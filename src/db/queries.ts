@@ -6200,7 +6200,7 @@ export class QueryBuilder {
     // synthesizedBy, so the owned predicate still decides.
     const owned = "e.provenance = 'heuristic' AND CASE WHEN json_valid(e.metadata) THEN json_extract(e.metadata, '$.synthesizedBy') END IS NOT NULL";
     for (const endpoint of ['source', 'target']) {
-      if (this.db.prepare(`SELECT 1 FROM nodes n JOIN links e ON e.${endpoint} = n.id
+      if (this.db.prepare(`SELECT 1 FROM nodes n JOIN links e ON e.${endpoint}_seq = n.rowid
         WHERE n.file_path = ? AND ${owned} LIMIT 1`).get(filePath)) return true;
     }
     // Wiring often lives in a third file, with neither endpoint in it.

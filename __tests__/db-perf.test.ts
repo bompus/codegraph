@@ -408,11 +408,10 @@ describe('migration v6: dedup edges + add identity index on upgrade (#1034)', ()
     toSchema26(raw);
     raw.exec('DROP INDEX IF EXISTS idx_edges_identity');
     raw.prepare('DELETE FROM schema_versions WHERE version >= 6').run();
-    q.insertEdges([
-      { source: 'A', target: 'B', kind: 'references', line: 153, column: 12, metadata: { resolvedBy: 'exact-match' } },
-      { source: 'A', target: 'B', kind: 'references', line: 153, column: 12, metadata: { resolvedBy: 'exact-match' } },
-      { source: 'A', target: 'B', kind: 'calls', line: 200, column: 4 },
-    ]);
+    raw.exec(`INSERT INTO edges (source, target, kind, line, col, metadata) VALUES
+      ('A', 'B', 'references', 153, 12, '{"resolvedBy":"exact-match"}'),
+      ('A', 'B', 'references', 153, 12, '{"resolvedBy":"exact-match"}'),
+      ('A', 'B', 'calls', 200, 4, NULL)`);
     const count = () => (raw.prepare('SELECT count(*) AS c FROM edges').get() as { c: number }).c;
     expect(count()).toBe(3); // duplicate admitted while the index was absent
 
