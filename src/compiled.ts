@@ -7,6 +7,7 @@
  * the program's own location. And `process.execPath` is the program itself,
  * which takes no script and no runtime flags.
  */
+import * as fs from 'fs';
 import * as path from 'path';
 
 /** Set by the build: a hash of the compiled modules. Absent in a normal build. */
@@ -20,9 +21,18 @@ export const isCompiled = compiledFingerprint !== null;
 /** Where the build writes the program, relative to the checkout or deployment. */
 export const COMPILED_PROGRAM = `dist/compiled/codegraph${process.platform === 'win32' ? '.exe' : ''}`;
 
+/** The program itself, not a link to it on PATH: Linux resolves the link, Windows does not. */
+function programFile(): string {
+  try {
+    return fs.realpathSync(process.execPath);
+  } catch {
+    return process.execPath; // replaced or removed while running
+  }
+}
+
 /** The checkout, package or bundle folder this process runs from: it holds `package.json` and `dist/`. */
 export const installRoot = isCompiled
-  ? path.resolve(path.dirname(process.execPath), '..', '..')
+  ? path.resolve(path.dirname(programFile()), '..', '..')
   : path.resolve(__dirname, '..');
 
 /** The arguments before the command when `process.execPath` starts this CLI again. */

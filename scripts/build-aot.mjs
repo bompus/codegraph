@@ -26,15 +26,8 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const outDir = path.join(root, 'dist', 'compiled');
 const program = path.join(outDir, `codegraph${process.platform === 'win32' ? '.exe' : ''}`);
 
-const ENTRY_POINTS = [
-  'dist/bin/compiled.js',
-  'dist/extraction/parse-worker.js',
-  'dist/extraction/store-worker.js',
-  'dist/resolution/resolver-worker.js',
-  'dist/mcp/query-worker.js',
-  'dist/mcp/index-freshness-worker.js',
-  'dist/ui/shimmer-worker.js',
-];
+const CLI_ENTRY = 'dist/bin/compiled.js';
+const REQUIRED_ASSETS = ['package.json', 'dist/db/schema.sql'];
 
 function fail(message) {
   process.stderr.write(`build-aot: ${message}\n`);
@@ -45,9 +38,15 @@ const [major, minor] = (process.versions.bun ?? '0.0').split('.').map(Number);
 if (major < 1 || (major === 1 && minor < 5)) {
   fail(`needs Bun 1.5.0 or newer to run it, not ${process.versions.bun ? `Bun ${process.versions.bun}` : `Node ${process.versions.node}`}. Run: bun scripts/build-aot.mjs`);
 }
-for (const entry of ENTRY_POINTS) {
-  if (!existsSync(path.join(root, entry))) fail(`${entry} is missing. Run npm run build first.`);
+for (const file of [CLI_ENTRY, ...REQUIRED_ASSETS]) {
+  if (!existsSync(path.join(root, file))) fail(`${file} is missing. Run npm run build first.`);
 }
+
+// The program can start a worker only from a file that was compiled as an entry point.
+const workers = readdirSync(path.join(root, 'dist'), { recursive: true })
+  .map((file) => `dist/${String(file).replaceAll('\\', '/')}`)
+  .filter((file) => file.endsWith('-worker.js') && !file.startsWith('dist/ui-server/'))
+  .sort();
 
 /** Every compiled module's name and bytes: another build's synthesis skips must not be reused. */
 function fingerprint(dir) {
@@ -64,7 +63,9 @@ try {
   cpSync(path.join(root, 'dist'), path.join(stage, 'dist'), { recursive: true });
   cpSync(path.join(root, 'package.json'), path.join(stage, 'package.json'));
   symlinkSync(path.join(root, 'node_modules'), path.join(stage, 'node_modules'), 'junction');
-  const assets = ['package.json', 'dist/db/schema.sql', 'dist/build-revision.json'].filter((file) => existsSync(path.join(stage, file)));
+  const revision = path.join(stage, 'dist', 'build-revision.json');
+  const stamped = existsSync(revision);
+  const assets = [...REQUIRED_ASSETS, ...(stamped ? ['dist/build-revision.json'] : [])];
   const built = spawnSync(process.execPath, [
     'build', '--compile', '--aot', '--root=.',
     // jsonc-parser's CommonJS build hides its requires from the bundler.
@@ -72,18 +73,20 @@ try {
     `--define=CODEGRAPH_COMPILED_FINGERPRINT=${JSON.stringify(hash)}`,
     ...assets.map((file) => `--asset=${file}`),
     `--outfile=${path.join(stage, path.basename(program))}`,
-    ...ENTRY_POINTS,
+    CLI_ENTRY,
+    ...workers,
   ], { cwd: stage, encoding: 'utf8', maxBuffer: 1 << 28 });
   if (built.status !== 0) throw new Error(`bun build failed\n${built.stderr ?? built.error}`);
   mkdirSync(outDir, { recursive: true });
   renameSync(path.join(stage, path.basename(program)), program);
+  const run = spawnSync(program, ['--version'], { encoding: 'utf8' });
+  if (run.status !== 0) throw new Error(`the program does not start\n${run.stderr || run.error}`);
   // The reloading launcher runs the program only when this names the deployed revision.
-  const revision = path.join(stage, 'dist', 'build-revision.json');
-  if (existsSync(revision)) renameSync(revision, path.join(outDir, 'build-revision.json'));
+  if (stamped) renameSync(revision, path.join(outDir, 'build-revision.json'));
+  console.log(`${path.relative(root, program)}: ${run.stdout.trim()}, ${Math.round(statSync(program).size / 1e6)} MB`);
+} catch (error) {
+  rmSync(outDir, { recursive: true, force: true });
+  throw error;
 } finally {
   rmSync(stage, { recursive: true, force: true });
 }
-
-const run = spawnSync(program, ['--version'], { encoding: 'utf8' });
-if (run.status !== 0) fail(`the program does not start\n${run.stderr}`);
-console.log(`${path.relative(root, program)}: ${run.stdout.trim()}, ${Math.round(statSync(program).size / 1e6)} MB`);

@@ -46,7 +46,7 @@ describe.runIf(hasAot)('compiled program', () => {
   const run = (command: string, args: string[]) => spawnSync(command, args, { cwd: project, encoding: 'utf8', env });
 
   beforeAll(() => {
-    deployment = fs.mkdtempSync(path.join(os.tmpdir(), 'codegraph-compiled-'));
+    deployment = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'codegraph-compiled-')));
     fs.cpSync(path.join(ROOT, 'dist'), path.join(deployment, 'dist'), { recursive: true });
     fs.writeFileSync(path.join(deployment, 'dist', 'build-revision.json'), JSON.stringify({ revision: REVISION }));
     fs.copyFileSync(path.join(ROOT, 'package.json'), path.join(deployment, 'package.json'));
@@ -75,9 +75,39 @@ describe.runIf(hasAot)('compiled program', () => {
     expect(run(program, ['--version']).stdout.trim()).toMatch(new RegExp(`\\+${REVISION}$`));
   });
 
+  it('finds its install when started through a link', () => {
+    const link = path.join(deployment, 'linked-codegraph');
+    try {
+      fs.symlinkSync(program, link);
+    } catch {
+      return; // Windows without the right to make links
+    }
+    expect(run(link, ['callers', 'nothing']).stderr).not.toContain('native engine');
+  });
+
+  it('removes a program that does not start', () => {
+    const broken = path.join(deployment, 'broken');
+    fs.mkdirSync(path.join(broken, 'scripts'), { recursive: true });
+    fs.copyFileSync(path.join(ROOT, 'scripts', 'build-aot.mjs'), path.join(broken, 'scripts', 'build-aot.mjs'));
+    fs.mkdirSync(path.join(broken, 'dist', 'bin'), { recursive: true });
+    fs.mkdirSync(path.join(broken, 'dist', 'db'));
+    fs.mkdirSync(path.join(broken, 'node_modules'));
+    fs.writeFileSync(path.join(broken, 'package.json'), '{}');
+    fs.writeFileSync(path.join(broken, 'dist', 'db', 'schema.sql'), '');
+    fs.writeFileSync(path.join(broken, 'dist', 'build-revision.json'), JSON.stringify({ revision: REVISION }));
+    fs.writeFileSync(path.join(broken, 'dist', 'bin', 'compiled.js'), 'process.exit(3);');
+    const built = spawnSync('bun', [path.join(broken, 'scripts', 'build-aot.mjs')], { encoding: 'utf8' });
+    expect(built.status).not.toBe(0);
+    expect(built.stderr).toContain('the program does not start');
+    expect(fs.existsSync(path.join(broken, 'dist', 'compiled'))).toBe(false);
+  }, 60_000);
+
   it('indexes and answers like the JavaScript build', () => {
-    const init = run(program, ['init', '--yes', project]);
+    const init = run(program, ['init', '--yes', '--verbose', project]);
     expect(init.status, init.stderr).toBe(0);
+    // Without its worker files the program would index on one thread, with the same answers.
+    expect(init.stdout + init.stderr).toMatch(/Parse worker pool: up to/);
+    expect(init.stdout + init.stderr).toContain('Store writer thread active');
     const script = path.join(deployment, 'dist', 'bin', 'codegraph.js');
     const answer = run(program, ['callers', 'helper']);
     expect(answer.stdout).toContain('compiledProof');
