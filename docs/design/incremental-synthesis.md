@@ -453,7 +453,8 @@ On a TypeScript project of 34,000 files, more than a third of a refresh went to
 listing the files that feed synthesis (`synthesis_inputs`), read from disk
 again each time. A sync now lists the changed files as it stores them, and the
 JSX pass notes the modules it read tags through; the whole project is read only
-when no list exists (a new build drops the other build's). The list can keep a
+for the first sync of a new build and after `indexFiles` (`synthesis_pending`
+is then `relist`). The list can keep a
 module no tag is read through any more, which costs one refresh when that file
 changes.
 

@@ -6,7 +6,7 @@
  * wrong: a skipped file gaining a registry, reverting to its skipped bytes,
  * being deleted, and a build-version change.
  */
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -126,12 +126,13 @@ describe('the list of files that feed synthesis', () => {
   let cg: CodeGraph;
   const inputs = (g: CodeGraph): string[] =>
     (dbOf(g).prepare('SELECT file_path AS path FROM synthesis_inputs ORDER BY file_path').all() as Array<{ path: string }>).map((r) => r.path);
+  /** The list a sync makes by reading every file. */
   const relisted = async (): Promise<string[]> => {
-    dbOf(cg).exec('DELETE FROM synthesis_inputs');
-    write('src/registry.ts', fs.readFileSync(path.join(dir, 'src/registry.ts'), 'utf8') + '\n');
+    dbOf(cg).exec("DELETE FROM synthesis_inputs; UPDATE project_metadata SET value = 'relist' WHERE key = 'synthesis_pending'");
     await cg.sync();
     return inputs(cg);
   };
+  const refreshes = () => vi.spyOn((cg as unknown as { resolver: { resynthesize(): Promise<number> } }).resolver, 'resynthesize');
 
   beforeEach(async () => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'synthesis-inputs-'));
@@ -165,22 +166,42 @@ describe('the list of files that feed synthesis', () => {
     expect(kept).toEqual(await relisted());
   });
 
-  it('lists every file again after a build change, and until then takes any edit for an input', async () => {
+  it('is made again by the first sync of another build, and after storing files outside a sync', async () => {
     dbOf(cg).prepare("UPDATE project_metadata SET value = 'older-build' WHERE key = 'synth_skips_version'").run();
     dbOf(cg).prepare("DELETE FROM synthesis_inputs WHERE file_path = 'src/registry.ts'").run();
     write('src/plain.ts', PLAIN + '\n');
     await cg.sync();
-    expect(inputs(cg)).toEqual([]);
+    expect(inputs(cg)).toContain('src/registry.ts');
+    expect(inputs(cg)).not.toContain('src/plain.ts');
+
+    write('src/registry.ts', REGISTRY + '\n');
+    await cg.indexFiles(['src/registry.ts']);
     write('src/plain.ts', PLAIN);
     await cg.sync();
     expect(inputs(cg)).toContain('src/registry.ts');
-    expect(inputs(cg)).not.toContain('src/plain.ts');
-    // So does storing files outside a sync.
-    write('src/registry.ts', REGISTRY + '\n');
-    await cg.indexFiles(['src/registry.ts']);
+  });
+
+  it('may be empty: an edit that feeds nothing still rebuilds nothing', async () => {
+    for (const file of ['src/registry.ts', 'src/card.ts', 'src/index.ts', 'src/page.tsx']) fs.rmSync(path.join(dir, file));
+    await cg.sync();
+    expect(inputs(cg)).toEqual([]);
+    const spy = refreshes();
     write('src/plain.ts', PLAIN + '\n');
     await cg.sync();
-    expect(inputs(cg)).toContain('src/registry.ts');
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it('keeps a route file that a sync stores again without an edit to it', async () => {
+    write('package.json', JSON.stringify({ name: 'app', dependencies: { '@solidjs/start': '^1', 'solid-js': '^1' } }));
+    write('src/routes/about.tsx', 'export default function About() {\n  return <main />;\n}\n');
+    await cg.sync();
+    expect(inputs(cg)).toContain('src/routes/about.tsx');
+    write('src/plain.ts', PLAIN + '\n');
+    const result = await cg.sync();
+    expect(result.changedFilePaths).toContain('src/routes/about.tsx');
+    expect(inputs(cg)).toContain('src/routes/about.tsx');
+    const kept = inputs(cg);
+    expect(kept).toEqual(await relisted());
   });
 });
 

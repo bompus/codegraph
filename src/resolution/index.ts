@@ -114,6 +114,7 @@ function cppConstructorForType(type: Node, queries: QueryBuilder): Node | null {
 export * from './types';
 export { hasSynthesisPattern, isJsxChildCandidate, mayFeedSynthesis } from './callback-synthesizer';
 export { aliasMayName } from './const-alias-synthesizer';
+export { SYNTH_SKIPS_VERSION } from './synth-skips';
 
 /**
  * The module-config files at the project root a resolver reads, present or not
@@ -605,10 +606,10 @@ export class ReferenceResolver {
     const edges = await synthesizeCallbackEdges(this.queries, this.context, onProgress, undefined, undefined, emitted);
     this.synthesisRuns++;
     this.lastSynthesizedEdges = emitted.edges ?? [];
-    // Each sync lists the changed files that feed a pass, so only the files
+    // Each sync lists the files it stores that feed a pass, so only the files
     // tags are read through can be new here.
-    if (this.queries.hasSynthesisInputs()) this.queries.addSynthesisInputs([...tagReads]);
-    else this.queries.replaceSynthesisInputs(collectSynthesisInputs(this.context));
+    if (this.queries.synthesisInputsStale()) this.queries.replaceSynthesisInputs(collectSynthesisInputs(this.context));
+    else this.queries.addSynthesisInputs([...tagReads]);
     this.queries.setSynthesisPending(false);
     return edges;
   }

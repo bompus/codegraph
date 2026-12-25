@@ -51,7 +51,7 @@ function isLowValueFile(filePath: string, generated?: ReadonlySet<string>): bool
 
 const SQLITE_PARAM_CHUNK_SIZE = 500;
 /** project_metadata key naming the build that wrote the synth_skips rows. */
-const SYNTH_SKIPS_VERSION_KEY = 'synth_skips_version';
+export const SYNTH_SKIPS_VERSION_KEY = 'synth_skips_version';
 
 /** The outgoing edges past which a walk reads only those to the kinds it keeps (getOutgoingEdgesToKinds). */
 const WIDE_NODE_EDGES = 256;
@@ -6199,11 +6199,24 @@ export class QueryBuilder {
    * or was killed and the graph is missing those edges; sync retries it.
    */
   setSynthesisPending(pending: boolean): void {
+    if (pending && this.synthesisInputsStale()) return;
     this.setMetadata('synthesis_pending', pending ? '1' : '0');
   }
 
   isSynthesisPending(): boolean {
-    return this.getMetadata('synthesis_pending') === '1';
+    return this.getMetadata('synthesis_pending') === '1' || this.synthesisInputsStale();
+  }
+
+  /**
+   * As pending, and the rebuild must list the synthesis inputs from every file:
+   * another build made the list, or files were stored without being listed.
+   */
+  markSynthesisInputsStale(): void {
+    this.setMetadata('synthesis_pending', 'relist');
+  }
+
+  synthesisInputsStale(): boolean {
+    return this.getMetadata('synthesis_pending') === 'relist';
   }
 
   deleteAllSynthesizedEdges(): number {
@@ -6248,17 +6261,11 @@ export class QueryBuilder {
   }
 
   /**
-   * Whether this file's content fed the last completed synthesis run, or no
-   * list says. Asked BEFORE the file row deletes: the input row cascades away
-   * with it.
+   * Whether this file's content fed the last completed synthesis run. Asked
+   * BEFORE the file row deletes: the input row cascades away with it.
    */
   wasSynthesisInput(filePath: string): boolean {
-    return !!this.db.prepare('SELECT 1 FROM synthesis_inputs WHERE file_path = ?').get(filePath) || !this.hasSynthesisInputs();
-  }
-
-  /** Whether this build has listed the synthesis inputs: `saveSynthSkips` drops another build's list. */
-  hasSynthesisInputs(): boolean {
-    return !!this.db.prepare('SELECT 1 FROM synthesis_inputs LIMIT 1').get();
+    return !!this.db.prepare('SELECT 1 FROM synthesis_inputs WHERE file_path = ?').get(filePath);
   }
 
   /** Replace the synthesis-input set with the files a completed run read. */
@@ -6486,7 +6493,7 @@ export class QueryBuilder {
       if (this.getMetadata(SYNTH_SKIPS_VERSION_KEY) !== version) {
         this.db.exec('DELETE FROM synth_skips');
         // What feeds a pass is this build's to say, too.
-        this.db.exec('DELETE FROM synthesis_inputs');
+        this.markSynthesisInputsStale();
         this.setMetadata(SYNTH_SKIPS_VERSION_KEY, version);
       }
       const byFile = new Map<string, { hash: string; passes: Set<string> }>();

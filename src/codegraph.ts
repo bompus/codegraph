@@ -39,7 +39,7 @@ import { isObjectDataMember, withoutObjectDataMembers } from './resolution/objec
 import { isQualifiedSymbol, lastQualifierPart, matchesSymbol } from './graph/symbol-lookup';
 import { listedMemberOwner } from './search/object-member-names';
 import { isTestFile } from './search/query-utils';
-import { QueryBuilder, type NodeSpan } from './db/queries';
+import { QueryBuilder, type NodeSpan, SYNTH_SKIPS_VERSION_KEY } from './db/queries';
 import { importPathKeys, moduleReferenceKeys } from './db/reference-tail';
 import {
   isInitialized,
@@ -1107,9 +1107,8 @@ export class CodeGraph {
         // indexAll and sync hold it: returned unawaited, the promise left the
         // `try` at once and the `finally` let the lock go as soon as indexing
         // started, so another process could write meanwhile (#2845).
-        // Storing a file drops its row, and nothing here lists it again: with
-        // no list, the next sync takes its files for inputs and makes one.
-        this.queries.replaceSynthesisInputs([]);
+        // Storing a file drops its row in the list of synthesis inputs, and nothing here adds it again.
+        this.queries.markSynthesisInputsStale();
         return await this.orchestrator.indexFiles(filePaths);
       } finally {
         this.fileLock.release();
@@ -1361,7 +1360,8 @@ export class CodeGraph {
             ? this.queries.hasSynthesizedEdgesTouchingFile(p)
             : (touchedBySynthesis ??= this.queries.filesTouchingSynthesizedEdges()).has(p);
         const flowChange = this.resolver.trackParameterFlows();
-        const synthesisInputs: string[] = [];
+        if (this.queries.getMetadata(SYNTH_SKIPS_VERSION_KEY) !== resolution().SYNTH_SKIPS_VERSION) this.queries.markSynthesisInputsStale();
+        const inputs = new Map<string, boolean>();
         const result = await this.orchestrator.sync(options.onProgress, options.paths, backpressure, (filePath, content) => {
           flowChange.before(filePath);
           if (watchRoutes && routesBefore === null) routesBefore = this.queries.getNodesByKind('route');
@@ -1372,14 +1372,20 @@ export class CodeGraph {
           // or its new content still feeds a pass — the unconditional mark cost
           // a full resynthesis on every save. Removed files get the same check.
           const feeds = content !== undefined && resolution().mayFeedSynthesis(filePath, content);
-          if (feeds) synthesisInputs.push(filePath);
+          inputs.set(filePath, feeds);
           if (process.env.CODEGRAPH_SYNC_RESYNTHESIS !== '0' &&
             (feeds || touchesSynthesis(filePath) || this.queries.wasSynthesisInput(filePath))) {
             this.synthesisDirty.add(filePath);
           }
         });
-        // Replacing a file dropped its input row.
-        if (this.queries.hasSynthesisInputs()) this.queries.addSynthesisInputs(synthesisInputs);
+        // Storing a file dropped its input row. A route file stored again for
+        // its framework's sake never came through the callback above.
+        this.queries.addSynthesisInputs((result.changedFilePaths ?? []).filter((file) => {
+          const known = inputs.get(file);
+          if (known !== undefined) return known;
+          const content = this.resolver.getResolutionContext().readFile(file);
+          return content !== null && resolution().mayFeedSynthesis(file, content);
+        }));
 
         // Frameworks detected again because what detection read changed: the
         // passes below use the new set (#2516).
