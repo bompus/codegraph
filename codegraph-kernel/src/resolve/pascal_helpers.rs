@@ -187,6 +187,33 @@ impl KernelResolver {
         Ok(visible)
     }
 
+    /// Whether a call guessed by name can't be to a method of this helper: it
+    /// is not in scope, or it helps a type the project doesn't have and the
+    /// receiver is of a class with nothing outside the project above it (every
+    /// class is a `TObject`).
+    pub(super) fn pascal_helper_hidden(&mut self, helper: &KNode, r: &ResolveRefIn) -> Res<bool> {
+        if !self.pascal_helper_visible(helper, &r.file_path)? {
+            return Ok(true);
+        }
+        let (Some((_, helped)), Some((receiver, _))) = (helper_head(helper), r.reference_name.rsplit_once('.')) else { return Ok(false) };
+        if helped.rsplit('.').next().is_some_and(|name| name.eq_ignore_ascii_case("tobject")) || self.pascal_visible_class_named(&helped, &helper.file_path)?.is_some() {
+            return Ok(false);
+        }
+        match self.pascal_receiver_type(receiver, r)? {
+            Some(ty) => self.pascal_hierarchy_in_project(&ty),
+            None => Ok(false),
+        }
+    }
+
+    /// The type of a call's receiver; none for a lone name that gives a type
+    /// the file doesn't see, a project namesake of an outside one.
+    fn pascal_receiver_type(&mut self, receiver: &str, r: &ResolveRefIn) -> Res<Option<Arc<KNode>>> {
+        let cls = self.pascal_class_of_call(r)?;
+        let ty = self.pascal_type_of_expression(receiver, cls.as_deref(), r, |this, head| this.pascal_subjects_member(head, r))?;
+        let Some(ty) = ty else { return Ok(None) };
+        Ok((receiver.contains('.') || self.pascal_unit_rank(&ty.file_path, &r.file_path)?.is_some()).then_some(ty))
+    }
+
     /// A call through a receiver (`R.Total(3)`) to a method of a name some
     /// helper declares: a guess by name can't tell the helper's from its
     /// namesakes, so the receiver's type decides. None for any other name, a
@@ -200,13 +227,7 @@ impl KernelResolver {
         if !self.pascal_helpers()?.names.contains(&method) {
             return Ok(None);
         }
-        let cls = self.pascal_class_of_call(r)?;
-        let ty = self.pascal_type_of_expression(receiver, cls.as_deref(), r, |this, head| this.pascal_subjects_member(head, r))?;
-        let Some(ty) = ty else { return Ok(None) };
-        // (A type a lone name gives is one the file sees, not a project namesake of an outside type.)
-        if !receiver.contains('.') && self.pascal_unit_rank(&ty.file_path, &r.file_path)?.is_none() {
-            return Ok(None);
-        }
+        let Some(ty) = self.pascal_receiver_type(receiver, r)? else { return Ok(None) };
         let Some(reached) = self.pascal_member_of_value(&ty, &method, &r.file_path)?.filter(|m| pascal_is_routine(m)) else { return Ok(None) };
         let member = self.pascal_overload_by_arity(reached, r)?;
         let out = ResolveOutcome::resolved(&member, 0.9, "instance-method", false, None);

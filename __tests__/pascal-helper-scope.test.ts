@@ -17,6 +17,10 @@ const FILES: Record<string, string> = {
   'JsonLib.pas': 'unit JsonLib;\ninterface\ntype\n  TJsonObject = class\n    procedure Clear;\n  end;\nimplementation\nprocedure TJsonObject.Clear;\nbegin\nend;\nend.\n',
   'JsonHelpers.pas': 'unit JsonHelpers;\ninterface\nuses System.JSON, JsonLib;\ntype\n  TJsonHelper = class helper for System.JSON.TJsonObject\n    procedure Reset;\n  end;\n  TOwnHelper = class helper for JsonLib.TJsonObject\n    procedure Wipe;\n  end;\nimplementation\nprocedure TJsonHelper.Reset;\nbegin\n  Clear();\nend;\nprocedure TOwnHelper.Wipe;\nbegin\n  Clear();\nend;\nend.\n',
   'JsonUser.pas': 'unit JsonUser;\ninterface\nuses JsonLib, JsonHelpers;\ntype\n  TJsonUser = class\n    procedure Run(R: TJsonObject);\n  end;\nimplementation\nprocedure TJsonUser.Run(R: TJsonObject);\nbegin\n  R.Reset();\nend;\nend.\n',
+  'Derived.pas': 'unit Derived;\ninterface\nuses System.JSON;\ntype\n  TDerived = class(TJSONValue)\n  end;\nimplementation\nend.\n',
+  'DerivedUser.pas': 'unit DerivedUser;\ninterface\nuses Derived, JsonHelpers;\ntype\n  TDerivedUser = class\n    procedure Run(R: TDerived);\n  end;\nimplementation\nprocedure TDerivedUser.Run(R: TDerived);\nbegin\n  R.Reset();\nend;\nend.\n',
+  'AnyHelpers.pas': 'unit AnyHelpers;\ninterface\ntype\n  TAnyHelper = class helper for TObject\n    procedure Describe;\n  end;\nimplementation\nprocedure TAnyHelper.Describe;\nbegin\nend;\nend.\n',
+  'AnyUser.pas': 'unit AnyUser;\ninterface\nuses Records, AnyHelpers;\ntype\n  TAnyUser = class\n    procedure Run(R: TRecord);\n  end;\nimplementation\nprocedure TAnyUser.Run(R: TRecord);\nbegin\n  R.Describe();\nend;\nend.\n',
   'Split.pas': 'unit Split;\ninterface\nuses Records;\n{$I SplitHelper.inc}\nimplementation\nfunction TSplitHelper.Total: Integer;\nbegin\n  Result := 1;\nend;\nend.\n',
   'SplitHelper.inc': 'type\n  TSplitHelper = class helper for TRecord\n    function Total: Integer;\n  end;\n',
   'SplitUser.pas': 'unit SplitUser;\ninterface\nuses Records, Split;\ntype\n  TSplitUser = class\n    procedure Run(R: TRecord);\n  end;\nimplementation\nprocedure TSplitUser.Run(R: TRecord);\nbegin\n  R.Total();\nend;\nend.\n',
@@ -45,6 +49,9 @@ describe('the helper in scope for a type', () => {
     ['TJsonHelper::Reset', []],
     ['TJsonUser::Run', []],
     ['TOwnHelper::Wipe', ['TJsonObject::Clear']],
+    // (A class with an outside ancestor may be of the helped type, and every class is a TObject.)
+    ['TDerivedUser::Run', ['TJsonHelper::Reset']],
+    ['TAnyUser::Run', ['TAnyHelper::Describe']],
     ['TSplitUser::Run', ['TSplitHelper::Total']],
   ])('%s reaches %j', (caller, expected) => {
     const from = cg!.getNodesByKind('method').find((n) => n.qualifiedName === caller)!;
