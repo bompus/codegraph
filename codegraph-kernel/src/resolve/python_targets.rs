@@ -1,0 +1,314 @@
+//! What a Python loop or comprehension target holds: an element of what is
+//! iterated (#3445, #3446).
+//! Anything not written out in the source is unknown, never a guess.
+
+use super::*;
+
+/// Containers whose one type argument is what iterating them gives.
+const ELEMENT_CONTAINERS: &[&str] = &[
+    "list", "List", "set", "Set", "frozenset", "FrozenSet", "deque", "Deque", "Sequence", "MutableSequence", "Iterable", "Iterator",
+    "Collection", "AbstractSet", "MutableSet", "AsyncIterable", "AsyncIterator", "Reversible", "KeysView", "ValuesView",
+];
+
+/// The elements a list, tuple or set display writes; None with a starred one, or none at all.
+fn display_elements(node: PyNode<'_>) -> Option<Vec<PyNode<'_>>> {
+    let elements: Vec<_> = children(node).into_iter().filter(|c| c.kind() != "comment").collect();
+    let plain = !elements.is_empty() && elements.len() <= 32 && !elements.iter().any(|e| e.kind() == "list_splat");
+    (matches!(node.kind(), "list" | "tuple" | "set" | "expression_list") && plain).then_some(elements)
+}
+
+/// A value without the parentheses around it.
+fn unwrapped(mut node: PyNode<'_>) -> PyNode<'_> {
+    while node.kind() == "parenthesized_expression" {
+        let Some(inner) = node.named_child(0) else { break };
+        node = inner;
+    }
+    node
+}
+
+/// The nodes of `kinds` in `root` that start on `row` (0-based).
+fn starting_on<'t>(root: PyNode<'t>, row: usize, kinds: &[&str]) -> Vec<PyNode<'t>> {
+    let mut found = Vec::new();
+    let mut pending = vec![root];
+    while let Some(node) = pending.pop() {
+        if node.start_position().row == row && kinds.contains(&node.kind()) {
+            found.push(node);
+        }
+        pending.extend(children(node).into_iter().filter(|c| c.start_position().row <= row && c.end_position().row >= row));
+    }
+    found
+}
+
+/// The reference site at a node: names are read as they are bound there.
+fn site_at(node: PyNode, r: &ResolveRefIn) -> ResolveRefIn {
+    let mut site = r.clone();
+    site.line = node.start_position().row as i64 + 1;
+    site.column = node.start_position().column as i64;
+    site
+}
+
+impl KernelResolver {
+    /// The innermost def around `r` that binds `name`: its line, and what it
+    /// binds the name to. None for a `global` one, or when no def binds it.
+    pub(super) fn python_binding_scope(&mut self, name: &str, r: &ResolveRefIn) -> Res<Option<(usize, Rc<ScopeState>)>> {
+        let Some(src) = self.read_file(&r.file_path) else { return Ok(None) };
+        let file = src.python_file();
+        let at = (r.line - 1).max(0) as usize;
+        let start = match file.stmt(at) {
+            Some((s, code)) if re!(r"^\s*(?:async\s+)?def\b").is_match(code) => Some(*s),
+            _ => file.scope.get(at).copied().flatten(),
+        };
+        for def in file.functions_around(start) {
+            let state = self.python_scope_state(&r.file_path, def, name)?;
+            if state.0.is_none() && state.1.iter().any(|b| matches!(b, PyBinding::Global)) {
+                return Ok(None);
+            }
+            if state.0.is_some() || !state.1.is_empty() {
+                return Ok(Some((def, state)));
+            }
+        }
+        Ok(None)
+    }
+
+    /// What `name` holds when a comprehension around `r` binds it; None when none does.
+    pub(super) fn python_comprehension_answer(&mut self, name: &str, r: &ResolveRefIn, read: &mut HashSet<String>) -> Res<Option<Answer>> {
+        let Some(file) = self.read_file(&r.file_path) else { return Ok(None) };
+        let Some(tree) = self.parsed_tree(&file, r) else { return Ok(None) };
+        let source = file.text();
+        let leaf = super::super::super::iteration::descendant_for_position(
+            tree.root_node(),
+            source,
+            ((r.line - 1).max(0) as usize, r.column.max(0) as usize),
+        );
+        let inside = |n: PyNode| n.start_byte() <= leaf.start_byte() && leaf.start_byte() < n.end_byte();
+        let mut current = Some(leaf);
+        while let Some(node) = current {
+            current = node.parent();
+            if matches!(node.kind(), "function_definition" | "class_definition") {
+                break;
+            }
+            if !matches!(node.kind(), "list_comprehension" | "set_comprehension" | "dictionary_comprehension" | "generator_expression") {
+                continue;
+            }
+            let clauses: Vec<_> = children(node).into_iter().filter(|c| c.kind() == "for_in_clause").collect();
+            // The first iterable is evaluated outside the comprehension, and
+            // another one where the clauses before it alone have bound a name.
+            let iterable = clauses.iter().position(|c| c.child_by_field_name("right").is_some_and(inside));
+            if iterable == Some(0) {
+                continue;
+            }
+            let (before, after) = clauses.split_at(iterable.unwrap_or(clauses.len()));
+            if after.iter().filter_map(|c| c.child_by_field_name("left")).any(|left| super::super::bare_word(text(left, source), name)) {
+                return Ok(Some(Answer::Unknown));
+            }
+            for clause in before.iter().rev() {
+                let (Some(left), Some(right)) = (clause.child_by_field_name("left"), clause.child_by_field_name("right")) else { continue };
+                if left.kind() == "identifier" && text(left, source) == name {
+                    return self.python_element_answer(right, source, r, read).map(Some);
+                }
+                if left.kind() != "identifier" && super::super::bare_word(text(left, source), name) {
+                    return Ok(Some(Answer::Unknown));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// What the `for` statement on line `row` (0-based) gives its one target.
+    pub(super) fn python_loop_answer(&mut self, row: usize, r: &ResolveRefIn, read: &mut HashSet<String>) -> Res<Answer> {
+        let Some(file) = self.read_file(&r.file_path) else { return Ok(Answer::Unknown) };
+        let Some(tree) = self.parsed_tree(&file, r) else { return Ok(Answer::Unknown) };
+        let loops = starting_on(tree.root_node(), row, &["for_statement"]);
+        let iterable = match loops.as_slice() {
+            [only] => only.child_by_field_name("right"),
+            _ => None,
+        };
+        let Some(iterable) = iterable else { return Ok(Answer::Unknown) };
+        self.python_element_answer(iterable, file.text(), r, read)
+    }
+
+    /// The class of each element of `iterable`: of a display or comprehension,
+    /// written in place or as the one value of a local, whose elements all make
+    /// one class; or what an annotation says iterating gives, a parameter's
+    /// `items: list[T]` or the `-> list[T]` of the def a call runs.
+    fn python_element_answer(&mut self, iterable: PyNode, source: &str, r: &ResolveRefIn, read: &mut HashSet<String>) -> Res<Answer> {
+        let iterable = unwrapped(iterable);
+        let site = site_at(iterable, r);
+        if iterable.kind() == "call" {
+            return self.python_returned_element(iterable, source, &site, read);
+        }
+        if iterable.kind() != "identifier" {
+            return self.python_written_elements(iterable, source, r, read);
+        }
+        let name = text(iterable, source);
+        if self.python_expression_binds(name, &site) {
+            return Ok(Answer::Unknown);
+        }
+        let Some(lines) = self.read_file(&r.file_path) else { return Ok(Answer::Unknown) };
+        let file = lines.python_file();
+        let Some((def, state)) = self.python_binding_scope(name, &site)? else { return Ok(Answer::Unknown) };
+        let (annotation, row) = match (&state.0, state.1.as_slice()) {
+            (Some(Some(annotation)), []) => (Some(annotation.clone()), 0),
+            (None, [PyBinding::Assign { ty, line, .. }]) => (ty.clone(), *line),
+            _ => return Ok(Answer::Unknown),
+        };
+        if let Some(annotation) = annotation {
+            return match self.python_element_annotation(&annotation, &site)? {
+                Some(element) => self.python_ann_answer(&element, &site, read),
+                None => Ok(Answer::Unknown),
+            };
+        }
+        let Some(tree) = self.parsed_tree(&lines, r) else { return Ok(Answer::Unknown) };
+        let assigned = starting_on(tree.root_node(), row, &["assignment"]);
+        let [assignment] = assigned.as_slice() else { return Ok(Answer::Unknown) };
+        let Some(value) = assignment.child_by_field_name("right").map(unwrapped) else { return Ok(Answer::Unknown) };
+        if value.kind() == "call" {
+            return self.python_returned_element(value, source, &site_at(value, r), read);
+        }
+        // Elements added later can be anything.
+        let changed = Self::cached_regex(&format!(
+            r"(?:^|[^\w.]){}\s*(?:\.\s*(?:append|extend|insert|add|update|appendleft|extendleft)\b|\[[^\]]*\]\s*=[^=])",
+            regex::escape(name)
+        ))?;
+        let end = self.python_scope_end(&r.file_path, file, def).min(file.code.len().saturating_sub(1));
+        if (def..=end).any(|i| file.code[i].1.contains(name) && changed.is_match(&file.code[i].1)) {
+            return Ok(Answer::Unknown);
+        }
+        self.python_written_elements(value, source, r, read)
+    }
+
+    /// The one class every element of a display or comprehension makes.
+    fn python_written_elements(&mut self, value: PyNode, source: &str, r: &ResolveRefIn, read: &mut HashSet<String>) -> Res<Answer> {
+        let elements = if matches!(value.kind(), "list_comprehension" | "set_comprehension" | "generator_expression") {
+            value.child_by_field_name("body").map(|body| vec![body])
+        } else {
+            display_elements(value)
+        };
+        let Some(elements) = elements else { return Ok(Answer::Unknown) };
+        let mut answers = Vec::new();
+        for element in elements {
+            answers.push(self.python_made_answer(element, source, &site_at(element, r), read)?);
+        }
+        Ok(agree(answers))
+    }
+
+    /// What an expression makes, unless a name it calls is bound around it (`[cls() for cls in kinds]`).
+    fn python_made_answer(&mut self, value: PyNode, source: &str, site: &ResolveRefIn, read: &mut HashSet<String>) -> Res<Answer> {
+        for callee in python_value_callees(text(value, source)) {
+            let root = callee.split('.').next().unwrap_or(&callee);
+            if self.python_expression_binds(root, site) || self.python_binds_locally(root, &site.file_path, site.line, false)? {
+                return Ok(Answer::Unknown);
+            }
+        }
+        self.python_value_text_answer(text(value, source), site, read, 0)
+    }
+
+    /// The type an annotation says iterating gives: `T` of `list[T]`,
+    /// `Iterator[T]`, `tuple[T, ...]` or `Generator[T, None, None]`. None for a
+    /// dict, a union, and a project class that takes type arguments.
+    fn python_element_annotation(&mut self, written: &str, site: &ResolveRefIn) -> Res<Option<String>> {
+        let written = written.trim().trim_matches(['\'', '"']).trim();
+        // (`list[A] | list[B]` ends in a bracket that is not the first one's.)
+        if !python_expr_shape(written).is_some_and(|shape| re!(r"^[A-Za-z_][\w.]* ?\[\]$").is_match(&shape)) {
+            return Ok(None);
+        }
+        let Some((container, arguments)) = written.strip_suffix(']').and_then(|w| w.split_once('[')) else { return Ok(None) };
+        let arguments = super::super::super::overloads_upstream::split_top_level(arguments.trim_end().trim_end_matches(','));
+        let arguments: Vec<&str> = arguments.iter().map(|a| a.trim()).collect();
+        let head = container.trim().rsplit('.').next().unwrap_or("");
+        let element = match arguments.as_slice() {
+            [only] if ELEMENT_CONTAINERS.contains(&head) => *only,
+            [each, "..."] if matches!(head, "tuple" | "Tuple") => *each,
+            [yielded, ..] if matches!(head, "Generator" | "AsyncGenerator") => *yielded,
+            _ => return Ok(None),
+        };
+        Ok(self.python_ref_class(container.trim(), site)?.is_none().then(|| element.to_string()))
+    }
+
+    /// An element of what a call returns, by the `-> list[T]` of the def it
+    /// runs. None of an `async def`, which returns a coroutine, nor under a
+    /// decorator that can return something else.
+    fn python_returned_element(&mut self, call: PyNode, source: &str, site: &ResolveRefIn, read: &mut HashSet<String>) -> Res<Answer> {
+        let Some(called) = self.python_called_def(call, source, site, read)? else { return Ok(Answer::Unknown) };
+        let at = site.clone().at(&called);
+        let returns = self.python_with_def(&called, &at, |def, source| {
+            let same = python_decorators(def, source).iter().all(|d| {
+                re!(r"(?s)^(?:staticmethod|classmethod|(?:abc\.)?abstractmethod|(?:typing\.|typing_extensions\.|t\.)?(?:override|final)|(?:functools\.)?(?:cache|lru_cache)(?:\(.*\))?)$").is_match(d)
+            });
+            (same && !text(def, source).starts_with("async")).then(|| def.child_by_field_name("return_type").map(|t| text(t, source).to_string())).flatten()
+        });
+        let Some(returns) = returns else { return Ok(Answer::Unknown) };
+        match self.python_element_annotation(&returns, &at)? {
+            Some(element) => self.python_ann_answer(&element, &at, read),
+            None => Ok(Answer::Unknown),
+        }
+    }
+
+    /// The project def a call runs: a function by its
+    /// name, `mod.f()`, a method on `self`, on a class or on a local of one.
+    fn python_called_def(&mut self, call: PyNode, source: &str, site: &ResolveRefIn, read: &mut HashSet<String>) -> Res<Option<Arc<KNode>>> {
+        let Some(function) = call.child_by_field_name("function") else { return Ok(None) };
+        let callee = text(function, source);
+        if !simple_name(callee) {
+            return Ok(None);
+        }
+        let head = callee.split('.').next().unwrap_or(callee);
+        let (path, last) = callee.rsplit_once('.').unwrap_or(("", callee));
+        let owner = if matches!(head, "self" | "cls") {
+            if path != head {
+                return Ok(None);
+            }
+            self.python_enclosing_class(site)?
+        } else if self.python_expression_binds(head, site) {
+            if path != head || self.python_lambda_parameter_named(head, site)? {
+                return Ok(None);
+            }
+            match self.python_comprehension_answer(head, site, read)? {
+                Some(Answer::Class(class) | Answer::Declared(class)) => Some(class),
+                _ => return Ok(None),
+            }
+        } else if self.python_binds_locally(head, &site.file_path, site.line, false)? {
+            if path != head || self.python_via_local {
+                return Ok(None);
+            }
+            let mut site = site.clone();
+            site.reference_name = callee.to_string();
+            self.python_via_local = true;
+            let answer = self.python_local_class(head, &site, read);
+            self.python_via_local = false;
+            match answer? {
+                Some(Answer::Class(class) | Answer::Declared(class)) => Some(class),
+                _ => return Ok(None),
+            }
+        } else if path.rsplit('.').next().is_some_and(|leaf| leaf.starts_with(|c: char| c.is_ascii_uppercase())) {
+            match self.python_named_answer(path, site, read)? {
+                Answer::Class(class) => Some(class),
+                _ => return Ok(None),
+            }
+        } else {
+            let function = self.python_factory_function(callee, site)?;
+            read.extend(function.iter().map(|f| f.file_path.clone()));
+            return Ok(function);
+        };
+        let Some(owner) = owner else { return Ok(None) };
+        let mut walked = std::collections::HashMap::new();
+        let members = self.python_strict_members(&owner, last, site, &mut walked)?;
+        read.extend(walked.into_values());
+        let [only] = members.as_slice() else { return Ok(None) };
+        Ok((only.kind == "method").then(|| only.clone()))
+    }
+
+    /// `f` of the syntax tree node of a def, and its file's text.
+    fn python_with_def<T>(&mut self, def: &KNode, at: &ResolveRefIn, f: impl FnOnce(PyNode, &str) -> Option<T>) -> Option<T> {
+        let file = self.read_file(&def.file_path)?;
+        let tree = self.parsed_tree(&file, at)?;
+        f(named_definition(tree.root_node(), "function_definition", &def.name, def.start_line, file.text())?, file.text())
+    }
+
+}
+
+/// The decorators written above a def, without their `@`.
+fn python_decorators(def: PyNode, source: &str) -> Vec<String> {
+    let Some(parent) = def.parent().filter(|p| p.kind() == "decorated_definition") else { return Vec::new() };
+    children(parent).into_iter().filter(|c| c.kind() == "decorator").map(|d| text(d, source).trim_start_matches('@').trim().to_string()).collect()
+}

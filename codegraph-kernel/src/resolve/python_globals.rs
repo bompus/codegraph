@@ -93,6 +93,8 @@ pub(super) enum PyBinding {
     Assign { ty: Option<String>, value: String, line: usize },
     /// `with Client() as name` (or `async with`): the item's code, and the statement's line.
     With { value: String, is_async: bool, line: usize },
+    /// `for name in xs:`, and the statement's line.
+    Loop { line: usize },
     /// An import that binds the name.
     Import,
     /// A `def` or `class` of the name.
@@ -1036,9 +1038,10 @@ fn python_stmt_bindings(code: &str, raw: &str, name: &str, line: usize) -> Res<V
     if as_targets(code).iter().any(|t| t.starts_with(['(', '[']) && bare_word(t, name)) {
         out.push(PyBinding::Other);
     }
-    for c in re!(r"\bfor\s+([^:]+?)\s+in\b").captures_iter(code) {
+    let statement = re!(r"^\s*(?:async\s+)?for\b").is_match(code);
+    for (k, c) in re!(r"\bfor\s+([^:]+?)\s+in\b").captures_iter(code).enumerate() {
         if bare_word(&c[1], name) {
-            out.push(PyBinding::Other);
+            out.push(if statement && k == 0 && c[1].trim() == name { PyBinding::Loop { line } } else { PyBinding::Other });
         }
     }
     for c in re!(r"\blambda\b([^:]*):").captures_iter(code) {

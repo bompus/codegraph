@@ -5,6 +5,8 @@
 use super::super::bound::{python_def_params, python_param_names, PyFile};
 use super::*;
 use tree_sitter::Node as PyNode;
+#[path = "python_targets.rs"]
+mod python_targets;
 
 #[cfg_attr(feature = "addon", napi(object))]
 pub struct PythonAttributeResult {
@@ -720,7 +722,8 @@ impl KernelResolver {
             strict_local = PYTHON_BUILT_IN_METHODS.contains(method);
             bound_local = !strict_local;
             // Most receivers are no local whose bindings give a type.
-            if bound_local && self.python_facts_at(receiver, r)?.is_none_or(|(_, facts)| matches!(facts.settled, Some(Answer::Unknown | Answer::Absent))) {
+            let settled = |facts: Option<(usize, Rc<LocalFacts>)>| facts.is_none_or(|(_, facts)| matches!(facts.settled, Some(Answer::Unknown | Answer::Absent)));
+            if bound_local && settled(self.python_facts_at(receiver, r)?) && !self.python_in_comprehension(r) {
                 return Ok(result);
             }
             // A receiver that names a class declared here is a static-style
@@ -919,8 +922,8 @@ impl KernelResolver {
     /// pythonLocalClass (#2583): the project class the local or parameter
     /// `name` holds at `r`, agreed by every binding of it in the binding
     /// def's own body — a parameter annotation, `name: T`, `name = Ctor()`,
-    /// `name = factory()`, `name = None` (no evidence). Any other binding —
-    /// a `for`/`with`/`except`/comprehension target, a tuple or augmented
+    /// `name = factory()`, a loop target (python_targets.rs), `name =
+    /// None` (no evidence). Any other binding — an `except` target, a tuple or augmented
     /// assignment, a walrus, an import, `del`, a nested `def` or `class` of
     /// the name, a `nonlocal` write — leaves it unknown, and a contested
     /// one is no class at all. `None` is no local at all — a `global`
@@ -930,6 +933,9 @@ impl KernelResolver {
         let Some(src) = self.read_file(&r.file_path) else {
             return Ok(None);
         };
+        if let Some(answer) = self.python_comprehension_answer(name, r, read)? {
+            return Ok(Some(answer));
+        }
         let file = src.python_file();
         let Some((d, facts)) = self.python_facts_at(name, r)? else {
             return Ok(None);
@@ -992,36 +998,20 @@ impl KernelResolver {
         Ok(Some(agree(evidence.clone())))
     }
 
+    /// Whether the statement at `r` is written with a comprehension.
+    fn python_in_comprehension(&mut self, r: &ResolveRefIn) -> bool {
+        let Some(src) = self.read_file(&r.file_path) else { return false };
+        let found = src.python_file().stmt((r.line - 1).max(0) as usize).is_some_and(|(_, code)| re!(r"\bfor\b").is_match(code));
+        found
+    }
+
     /// The line of the def around `r` that binds `name`, and what its bindings
     /// say. None for a `global`, or when no def binds it.
     fn python_facts_at(&mut self, name: &str, r: &ResolveRefIn) -> Res<Option<(usize, Rc<LocalFacts>)>> {
-        let Some(src) = self.read_file(&r.file_path) else {
+        let Some((d, _)) = self.python_binding_scope(name, r)? else {
             return Ok(None);
         };
-        let file = src.python_file();
-        let at = (r.line - 1).max(0) as usize;
-        // pythonBindingScope: the innermost def around the ref that binds the
-        // name — a parameter, or any binding in its own body. A `global`
-        // binding or no such def is no local.
-        let start = match file.stmt(at) {
-            Some((s, code)) if re!(r"^\s*(?:async\s+)?def\b").is_match(code) => Some(*s),
-            _ => file.scope.get(at).copied().flatten(),
-        };
-        let mut scope = None;
-        for d in file.functions_around(start) {
-            let state = self.python_scope_state(&r.file_path, d, name)?;
-            if state.0.is_none() && state.1.iter().any(|b| matches!(b, PyBinding::Global)) {
-                return Ok(None);
-            }
-            if state.0.is_some() || !state.1.is_empty() {
-                scope = Some(d);
-                break;
-            }
-        }
-        let Some(d) = scope else {
-            return Ok(None);
-        };
-        // (Read for another local's method call, a method call says nothing: kept apart.)
+        // (Read for another local's method call, a call through a third says nothing: kept apart.)
         let key = ((r.file_path.clone(), d, name.to_string()), self.python_via_local);
         let facts = match self.py_globals.types.locals.get(&key) {
             Some(hit) => hit.clone(),
@@ -1069,13 +1059,17 @@ impl KernelResolver {
             evidence.push(ev);
         }
         for b in bindings {
-            if let PyBinding::With { value, is_async, line } = b {
-                let entered = self.python_entered_answer(value, *is_async, r, read)?;
-                if matches!(entered, Answer::Unknown) {
+            let held = match b {
+                PyBinding::With { value, is_async, line } => Some((self.python_entered_answer(value, *is_async, r, read)?, *line)),
+                PyBinding::Loop { line } => Some((self.python_loop_answer(*line, r, read)?, *line)),
+                _ => None,
+            };
+            if let Some((held, line)) = held {
+                if matches!(held, Answer::Unknown | Answer::Absent) {
                     return Ok(Some(Answer::Unknown));
                 }
-                lines.push((evidence.len(), *line, true));
-                evidence.push(entered);
+                lines.push((evidence.len(), line, true));
+                evidence.push(held);
                 continue;
             }
             let PyBinding::Assign { ty, value, line } = b else {
