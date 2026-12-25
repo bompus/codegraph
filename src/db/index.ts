@@ -302,15 +302,13 @@ export class DatabaseConnection {
     'idx_nodes_kind',
     'idx_nodes_name',
     'idx_nodes_qualified_name',
-    'idx_nodes_file_path',
     'idx_nodes_language',
     'idx_nodes_file_line',
     'idx_nodes_lower_name',
-    'idx_unresolved_from_node',
     'idx_unresolved_name',
     'idx_unresolved_file_path',
     'idx_unresolved_from_name',
-    'idx_unresolved_status',
+    'idx_unresolved_pending',
     'idx_unresolved_failed_tail',
     'idx_files_language',
     'idx_files_modified_at',
@@ -377,7 +375,6 @@ export class DatabaseConnection {
    * the recreate near-free.
    */
   private static readonly BULK_REF_INDEX_NAMES = [
-    'idx_unresolved_from_node',
     'idx_unresolved_name',
     'idx_unresolved_file_path',
     'idx_unresolved_from_name',
