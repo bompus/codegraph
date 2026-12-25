@@ -73,6 +73,15 @@ describe('a value of a template parameter', () => {
       '};',
       'Cache<Fast> cache;',
     ], ['Chain: Key::Make', 'Pointer: Fast::Clear']],
+    ['is no member that a loop variable or a structured binding hides', [
+      'template <typename T> struct Cache {',
+      '  T current_;',
+      '  template <typename U> void Loop(U& all) { for (const U& current_ : all) current_.Clear(); }',
+      '  template <typename U> void Bind(U& pair) { auto& [rest, current_] = pair; current_.Clear(); }',
+      '  template <typename U> void Member(U& all) { current_.Reset(); }',
+      '};',
+      'void Use() { Cache<Fast> cache; Slow slow; cache.Loop(slow); cache.Bind(slow); cache.Member(slow); }',
+    ], ['Member: Fast::Reset']],
     ['is none for a template given a reference by an alias', [
       'template <typename T> struct Cache { void Run(T& v) { v.Clear(); } };',
       'void Use() { using Local = Fast&; Cache<Local> cache; }',
