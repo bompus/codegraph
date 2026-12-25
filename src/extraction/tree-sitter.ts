@@ -947,6 +947,8 @@ export class TreeSitterExtractor {
     locals: Map<string, string | null>;
     classQn: string | null;
     routine: string | null;
+    /** How many parameters the routine is declared with; null where that isn't known. */
+    params: number | null;
     /** The line of the routine's header (0: none), for a broken tree's regions. */
     startLine: number;
   }> = [];
@@ -9399,7 +9401,7 @@ export class TreeSitterExtractor {
     if (nodeType === 'block' || nodeType === 'blockTr' || nodeType === 'initialization' || nodeType === 'finalization') {
       const outside = this.pascalScopes.length === 0;
       if (outside) {
-        this.pascalScopes.push({ locals: new Map([['result', null]]), classQn: null, routine: null, startLine: 0 });
+        this.pascalScopes.push({ locals: new Map([['result', null]]), classQn: null, routine: null, params: null, startLine: 0 });
       }
       // A `blockTr` may also hold declarations, which are walked as they always were.
       this.visitPascalBlock(node, nodeType === 'blockTr');
@@ -9872,7 +9874,9 @@ export class TreeSitterExtractor {
     // What a routine nested in this one is qualified under: the routine's
     // node, or its name as written when the implementation matched none.
     const qualifiedName = (): string => routine?.qualifiedName ?? fullName.replace(/<[^>]*>/g, '').split('.').join('::');
-    this.walkPascalRoutine(node, routineId, owner, shortNameKey, qualifiedName);
+    // (An implementation may leave out the parameters its declaration has.)
+    const params = getChildByField(declProc, 'args') ? this.pascalRoutineParams(declProc).length : candidate?.params.length ?? (candidates.length > 0 ? null : 0);
+    this.walkPascalRoutine(node, routineId, owner, shortNameKey, params, qualifiedName);
   }
 
   /**
@@ -9882,9 +9886,9 @@ export class TreeSitterExtractor {
    * (`TFoo::Bar::Inner`), whose calls are its own; it sees the names the
    * routine declares above it, as the routine's body sees them all.
    */
-  private walkPascalRoutine(node: SyntaxNode, routineId: string, classQn: string | null, routine: string, qualifiedName: () => string): void {
+  private walkPascalRoutine(node: SyntaxNode, routineId: string, classQn: string | null, routine: string, params: number | null, qualifiedName: () => string): void {
     const locals = this.pascalRoutineLocals(node, true);
-    this.pascalScopes.push({ locals, classQn, routine, startLine: node.startPosition.row + 1 });
+    this.pascalScopes.push({ locals, classQn, routine, params, startLine: node.startPosition.row + 1 });
     this.nodeStack.push(routineId);
     let block: SyntaxNode | null = null;
     const misplaced: SyntaxNode[] = [];
@@ -9921,7 +9925,7 @@ export class TreeSitterExtractor {
       signature: this.extractor?.getSignature?.(declProc, this.signatureSource),
     });
     if (!fn) return;
-    this.walkPascalRoutine(node, fn.id, classQn, name.toLowerCase(), () => qualifiedName);
+    this.walkPascalRoutine(node, fn.id, classQn, name.toLowerCase(), this.pascalRoutineParams(declProc).length, () => qualifiedName);
   }
 
   /**
@@ -10343,7 +10347,7 @@ export class TreeSitterExtractor {
       }
       const written = name?.type === 'identifier' ? getNodeText(name, this.source) : '';
       if (written.toLowerCase() !== routine) break;
-      return { name: written, arity: this.pascalRoutineParams(header!).length };
+      return { name: written, arity: this.pascalScopes[this.pascalScopes.length - 1]?.params ?? null };
     }
     return { name: routine, arity: null };
   }
@@ -10406,6 +10410,7 @@ export class TreeSitterExtractor {
           locals: this.pascalRoutineLocals(child),
           classQn: outer?.classQn ?? null,
           routine: null,
+          params: null,
           startLine: outer?.startLine ?? 0,
         });
         this.visitPascalBlock(child, declarations);

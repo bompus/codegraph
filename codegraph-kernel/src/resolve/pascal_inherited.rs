@@ -3,7 +3,7 @@
 //! Run(N)`, and `{inherited/1@TChild}.Run` for a bare `inherited;` in a method
 //! of one parameter, which passes its own.
 
-use super::super::pascal_overloads::{list_parts, parameter_range};
+use super::super::pascal_overloads::{parameter_groups, parameter_range};
 use super::*;
 
 const INHERITED: &str = r"^\{inherited(?:/(\d+))?@([^}]+)\}\.([A-Za-z_]\w*)$";
@@ -13,9 +13,8 @@ const INHERITED: &str = r"^\{inherited(?:/(\d+))?@([^}]+)\}\.([A-Za-z_]\w*)$";
 fn parameter_types(signature: &str) -> Option<Vec<String>> {
     let Some(open) = signature.find('(') else { return Some(Vec::new()) };
     let mut types = Vec::new();
-    for group in list_parts(signature, open, b';')? {
-        let (names, ty) = group.split_once(':').unwrap_or((&group, ""));
-        let passed = re!(r"(?i)^\s*(?:\[[^\]]*\]\s*)*(const|constref|var|out)\b").captures(names).map_or(String::new(), |m| m[1].to_lowercase());
+    for (names, ty) in parameter_groups(signature, open)? {
+        let passed = re!(r"(?i)^\s*(const|constref|var|out)\b").captures(&names).map_or(String::new(), |m| m[1].to_lowercase());
         let ty = ty.split('=').next().unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
         types.extend(names.split(',').filter(|n| !n.trim().is_empty()).map(|_| format!("{passed} {ty}")));
     }
@@ -29,9 +28,10 @@ impl KernelResolver {
 
     /// The method an `inherited` call runs: of the name it is written with, or
     /// a bare one's own routine's, the one the nearest ancestor of the calling
-    /// class declares. Of that ancestor's overloads, one the arguments fit, for
-    /// a bare call one of the routine's own parameter types first; when none
-    /// does, one further up. Unresolved when the nearest declaration of the
+    /// class declares. Of that ancestor's overloads, one the arguments fit; when
+    /// none does, one further up. A bare call goes to the nearest of the
+    /// routine's own parameter types, else to the nearest its arguments fit.
+    /// Unresolved when the nearest declaration of the
     /// name is data, or no ancestor in the project declares it. None for any
     /// other reference.
     pub(in crate::resolve) fn match_pascal_inherited_call(&mut self, r: &ResolveRefIn) -> Res<Option<ResolveOutcome>> {
@@ -53,6 +53,7 @@ impl KernelResolver {
         let signature = |n: &KNode| n.signature.clone().unwrap_or_default();
         let own = caller.filter(|c| own_count.is_some() && c.name.eq_ignore_ascii_case(&name)).and_then(|c| parameter_types(&signature(&c)));
         let named = self.pascal_named(&name)?;
+        let mut fallback = None;
         for ancestor in self.pascal_inherited_ancestry(&cls)?.iter() {
             let owner = ancestor.qualified_name.to_lowercase();
             let members: Vec<_> = named.iter().filter(|n| MEMBER_KINDS.contains(&n.kind.as_str()) && n.file_path == ancestor.file_path && pascal_owner_of(n) == owner).collect();
@@ -60,7 +61,7 @@ impl KernelResolver {
                 continue;
             }
             if !members.iter().any(|n| pascal_is_routine(n)) {
-                return nothing;
+                break;
             }
             let mut fitting = Vec::new();
             for n in members.into_iter().filter(|n| pascal_is_routine(n)) {
@@ -74,11 +75,16 @@ impl KernelResolver {
                 Some(count) => parameter_range(&signature(n)).is_some_and(|(_, most)| most == count),
                 None => !pascal_needs_arguments(n),
             });
-            if let Some(chosen) = same_types().or_else(same_count).or(fitting.first()) {
-                return Ok(Some(ResolveOutcome::resolved(chosen, 0.9, "instance-method", false, None)));
+            let same = same_types();
+            if let Some(chosen) = same.or_else(same_count).or(fitting.first()) {
+                let chosen = ResolveOutcome::resolved(chosen, 0.9, "instance-method", false, None);
+                if own.is_none() || same.is_some() {
+                    return Ok(Some(chosen));
+                }
+                fallback.get_or_insert(chosen);
             }
         }
-        nothing
+        if fallback.is_some() { Ok(fallback) } else { nothing }
     }
 
     /// Whether a routine is a class constructor or destructor, which only the
@@ -97,10 +103,10 @@ impl KernelResolver {
         }
         let mut order: Vec<Arc<KNode>> = Vec::new();
         let mut at = Some(cls.clone());
-        if let Some(helped) = self.pascal_helped_type(cls)? {
+        if super::pascal_helpers::is_helper(cls) {
             order.extend(self.pascal_helper_chain(Some(cls.clone()))?.into_iter().skip(1));
-            order.push(helped.clone());
-            at = Some(helped);
+            at = self.pascal_helped_type(cls)?;
+            order.extend(at.clone());
         }
         while let Some(class) = at {
             // (The first supertype is the class it descends from, the others are interfaces.)

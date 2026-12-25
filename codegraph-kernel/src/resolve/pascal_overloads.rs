@@ -65,13 +65,27 @@ pub(super) fn list_parts(text: &str, open: usize, separator: u8) -> Option<Vec<S
     None
 }
 
+/// The parameters of a signature whose list opens at `open`, a group at a time:
+/// how it is passed and named (`const A, B`), and its type with any default.
+/// Attributes (`[FromQuery('q', '')]`) are left out.
+pub(super) fn parameter_groups(signature: &str, open: usize) -> Option<Vec<(String, String)>> {
+    let groups = list_parts(signature, open, b';')?;
+    Some(groups.iter().map(|group| {
+        let mut group = group.trim_start();
+        while let Some(end) = group.starts_with('[').then(|| super::pascal_scope::closing(group, 0)).flatten() {
+            group = group[end + 1..].trim_start();
+        }
+        let (names, ty) = group.split_once(':').unwrap_or((group, ""));
+        (names.to_string(), ty.to_string())
+    }).collect())
+}
+
 /// The fewest and most arguments a routine takes, by its signature: a
 /// parameter with a default may be left out.
 pub(super) fn parameter_range(signature: &str) -> Option<(usize, usize)> {
     let Some(open) = signature.find('(') else { return Some((0, 0)) };
     let (mut least, mut most) = (0, 0);
-    for group in list_parts(signature, open, b';')? {
-        let (names, ty) = group.split_once(':').unwrap_or((&group, ""));
+    for (names, ty) in parameter_groups(signature, open)? {
         let count = names.split(',').filter(|n| !n.trim().is_empty()).count();
         most += count;
         least += if ty.contains('=') { 0 } else { count };

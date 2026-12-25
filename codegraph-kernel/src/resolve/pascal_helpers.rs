@@ -71,15 +71,26 @@ impl KernelResolver {
         Ok(self.pascal_supertypes_of(helper)?.len() == named)
     }
 
-    /// The class a name means in a file, when the file's unit declares it or a
-    /// unit it uses does: not a project namesake of an outside type.
+    /// The class a name means in a file, when the file's unit declares it, or an
+    /// alias of it, or a unit it uses does: not a project namesake of an outside type.
     pub(super) fn pascal_visible_class_named(&mut self, name: &str, from_file: &str) -> Res<Option<Arc<KNode>>> {
-        let cls = self.pascal_class_named(name, from_file)?;
-        let rank = |this: &mut Self, file: &str| this.pascal_unit_rank(file, from_file);
-        Ok(match cls {
-            Some(cls) if rank(self, &cls.file_path)?.is_some() => Some(cls),
-            _ => None,
-        })
+        let Some(cls) = self.pascal_class_named(name, from_file)? else { return Ok(None) };
+        if self.pascal_unit_rank(&cls.file_path, from_file)?.is_some() {
+            return Ok(Some(cls));
+        }
+        // (`TBase = TBaseImpl;` in a unit it uses, whatever unit has `TBaseImpl`.)
+        let simple = name.rsplit('.').next().unwrap_or(name).to_lowercase();
+        let named = self.pascal_named(&simple)?;
+        for alias in self.pascal_visible_named(&named, &["type_alias"], from_file)? {
+            if self.pascal_unit_rank(&alias.file_path, from_file)?.is_none() {
+                continue;
+            }
+            let Some(target) = self.pascal_alias_target(&alias) else { continue };
+            if let Some(cls) = self.pascal_class_named(&target, &alias.file_path)? {
+                return Ok(Some(cls));
+            }
+        }
+        Ok(None)
     }
 
     /// How near a file's declarations are to code in `from_file`: greatest for

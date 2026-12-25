@@ -1940,17 +1940,7 @@ impl KernelResolver {
             return Ok(cls);
         }
         for alias in self.pascal_visible_named(&named, &["type_alias"], from_file)? {
-            let line = self
-                .read_file(&alias.file_path)
-                .and_then(|s| s.get((alias.start_line - 1).max(0) as usize).cloned())
-                .unwrap_or_default();
-            let stripped = re!(r"//.*$|\{[^}]*\}").replace_all(&line, "").into_owned();
-            let Some(target) = re!(r"(?i)=\s*(?:\^|class\s+of\b)?\s*([A-Za-z_][\w.]*)\s*;")
-                .captures(&stripped)
-                .map(|m| m[1].rsplit('.').next().unwrap_or(&m[1]).to_lowercase())
-            else {
-                continue;
-            };
+            let Some(target) = self.pascal_alias_target(&alias) else { continue };
             let key = format!("{}|{target}", alias.file_path);
             if seen.contains(&key) {
                 continue;
@@ -1964,6 +1954,13 @@ impl KernelResolver {
             }
         }
         Ok(None)
+    }
+
+    /// The type a type alias names, lowercased and without its unit.
+    fn pascal_alias_target(&mut self, alias: &KNode) -> Option<String> {
+        let line = self.read_file(&alias.file_path)?.get((alias.start_line - 1).max(0) as usize).cloned()?;
+        let stripped = re!(r"//.*$|\{[^}]*\}").replace_all(&line, "").into_owned();
+        re!(r"(?i)=\s*(?:\^|class\s+of\b)?\s*([A-Za-z_][\w.]*)\s*;").captures(&stripped).map(|m| m[1].rsplit('.').next().unwrap_or(&m[1]).to_lowercase())
     }
 
     /// The candidates of `kinds` Delphi sees from `from_file`: in the
