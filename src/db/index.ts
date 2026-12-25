@@ -67,7 +67,7 @@ function readOldEdgesAsLinks(db: SqliteDatabase): void {
   db.exec(`
     CREATE TEMP VIEW edges AS SELECT e.id, e.source, e.target, e.kind, e.metadata, e.line, e.col, e.provenance,
         s.rowid AS source_seq, t.rowid AS target_seq
-      FROM main.edges e LEFT JOIN main.nodes s ON s.id = e.source LEFT JOIN main.nodes t ON t.id = e.target;
+      FROM main.edges e JOIN main.nodes s ON s.id = e.source JOIN main.nodes t ON t.id = e.target;
     CREATE TEMP VIEW links AS SELECT * FROM temp.edges;
   `);
 }
