@@ -724,6 +724,17 @@ class TemplateInstantiations {
     return calls;
   }
 
+  /** The parameters a function writes, each on one line. */
+  private ownParameters(node: Node): string[] | null {
+    const text = cppCodeText(this.lines(node.filePath).slice(node.startLine - 1, node.startLine + 19).join('\n').slice(node.startColumn));
+    const open = new RegExp(String.raw`\b${escapeRegExp(node.name)}\s*\(`).exec(text);
+    if (!open) return null;
+    let depth = 0;
+    let end = open.index + open[0].length - 1;
+    for (; end < text.length; end++) if (text[end] === '(') depth++; else if (text[end] === ')' && --depth === 0) break;
+    return splitTopLevel(text.slice(open.index + open[0].length, end)).map((p) => p.trim().replace(/\s+/g, ' '));
+  }
+
   /**
    * What a call deduces for a parameter one of the function's own has as its
    * whole type (`T`, `const T&`, `T&&`, `T*`), from the written type of the
@@ -731,13 +742,8 @@ class TemplateInstantiations {
    */
   private deduced({ node, parameters }: Template, index: number, call: Call): string | null {
     const name = parameters[index]!.name;
-    const text = cppCodeText(this.lines(node.filePath).slice(node.startLine - 1, node.startLine + 19).join('\n').slice(node.startColumn));
-    const open = new RegExp(String.raw`\b${escapeRegExp(node.name)}\s*\(`).exec(text);
-    if (!name || !open) return null;
-    let depth = 0;
-    let end = open.index + open[0].length - 1;
-    for (; end < text.length; end++) if (text[end] === '(') depth++; else if (text[end] === ')' && --depth === 0) break;
-    const own = splitTopLevel(text.slice(open.index + open[0].length, end)).map((p) => p.trim().replace(/\s+/g, ' '));
+    const own = name ? this.ownParameters(node) : null;
+    if (!name || !own) return null;
     const whole = new RegExp(String.raw`^(?:const )?${escapeRegExp(name)}\b ?(?:const ?)?(\*|&&?)? ?(?:const )?(?:[A-Za-z_]\w*)? ?(?:=.*)?$`);
     for (const [at, parameter] of own.entries()) {
       const match = whole.exec(parameter);
@@ -752,16 +758,22 @@ class TemplateInstantiations {
   /**
    * Does an explicit specialization of a function template take a call, for
    * all that is written? One that leaves its own arguments to be deduced may
-   * take any call that does too.
+   * take any call that does too, and one that writes a type of its parameters.
    */
   private specialized(template: Template, call: Call): boolean {
     const { node, parameters } = template;
     const specializations = this.ctx.getNodesByQualifiedName(node.qualifiedName).filter((n) =>
-      n.id !== node.id && FUNCTION_KINDS.has(n.kind) && this.headsOf(n).some((head) => head.length === 0) && this.sees(call.place.filePath, n));
+      n.id !== node.id && FUNCTION_KINDS.has(n.kind) && this.sees(call.place.filePath, n) &&
+      // (One a macro defines has its head in its signature.)
+      (cppSpecializationArguments(n, this.ctx) !== null || /\btemplate\s*<\s*>/.test(n.signature ?? '') || this.headsOf(n).some((head) => head.length === 0)));
     if (specializations.length === 0) return false;
     const given = parameters.map((_, k) => call.written[k] ?? this.deduced(template, k, call));
     return specializations.some((n) => cppSpecializationArguments(n, this.ctx)?.every((arg, k) =>
-      !given[k] || sameArgument(arg, cppTemplateArgumentKey(given[k]!.replace(/\bconst\b/g, ' ').trim()))) ?? call.written.length === 0);
+      !given[k] || sameArgument(arg, cppTemplateArgumentKey(given[k]!.replace(/\bconst\b/g, ' ').trim()))) ??
+      (call.written.length === 0 || call.written.some((arg) => {
+        const type = /(\w+)[\s*&]*$/.exec(arg)?.[1];
+        return type && this.ownParameters(n)?.some((p) => new RegExp(String.raw`\b${type}\b`).test(p));
+      })));
   }
 
   /** The head of the template itself, whichever declaration of it or its specializations a reference is in. */

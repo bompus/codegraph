@@ -51,6 +51,23 @@ describe('what a call gives a function template', () => {
       'template <> void Build(Plain x) { }',
       'void Use() { Plain p; Build(p); }',
     ], []],
+    ['is nothing when a specialization a macro defines takes it', [
+      'struct Wire { template <typename T> static bool Read(T* x) { T::Make(); return true; } };',
+      '#define READ(TYPE) template <> bool Wire::Read<TYPE>(TYPE* x) { return true; }',
+      'READ(Plain)',
+      'void Use() { Plain p; Fancy f; Wire::Read(&p); Plain* q = &p; Wire::Read(q); Fancy* g = &f; Wire::Read(g); }',
+    ], ['Read: Fancy::Make']],
+    ['is the argument it writes, beside a specialization that writes none', [
+      'template <typename T> void Build(T x);',
+      'template <> void Build(Plain x) { }',
+      'template <typename T> void Build(T x) { T::Make(); }',
+      'void Use(bool c) { Plain p; Fancy f; Build<Plain>(c ? p : p); Build<Fancy>(c ? f : f); }',
+    ], ['Build: Fancy::Make']],
+    ['is the argument it writes, in a list of many lines', [
+      'struct Derived : Plain { static void Make() {} };',
+      'template <typename T, typename A, typename B, typename C, typename D> void Build(const T& x) { T::Make(); }',
+      'void Use() { Derived d; Build<', 'Plain,', 'int,', 'int,', 'int,', 'int', '>(d); }',
+    ], ['Build: Plain::Make']],
     ['is not read from a type its parameter only starts the name of', [
       'template <typename T> void Build(Transaction, T x) { T::Make(); }',
       'void Use() { Transaction t; Plain p; Build(t, p); }',
