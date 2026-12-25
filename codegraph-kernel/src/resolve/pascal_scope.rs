@@ -449,7 +449,7 @@ impl KernelResolver {
         } else if pascal_is_routine(&target) {
             // `Canvas.FillRect(R)` on the VCL's canvas is no FireMonkey helper's.
             if let Some(helper) = self.pascal_helper_owned(&target)? {
-                if !self.pascal_helper_visible(&helper, &r.file_path)? {
+                if self.pascal_helper_hidden(&helper, r)? {
                     return Ok(ResolveOutcome::unresolved());
                 }
             }
