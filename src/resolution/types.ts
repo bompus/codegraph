@@ -234,6 +234,12 @@ export interface ResolutionContext {
    * supplied by the coordinator's kernel for the const-alias synthesizer.
    */
   resolveNodeMember?(nodeId: string, member: string, ref: UnresolvedRef): ResolvedRef | null;
+  /**
+   * An indexed file's text for a walk over all of them, which keeps none: it
+   * stays out of the content cache, and each byte is a character, so anything
+   * outside ASCII reads wrongly. Null when the file can't be read.
+   */
+  scanFile?(filePath: string): string | null;
   /** The kernel's C++ lookups, for the template pass (cpp-template-instantiations.ts). */
   cppTemplates?: {
     /** The class `written` names at a place; with `declared`, an alias of that name itself. `exact`: C++ lookup placed it. */

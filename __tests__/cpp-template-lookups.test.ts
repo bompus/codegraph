@@ -16,6 +16,7 @@ using Alias = Txn;
 namespace inner { class Txn { public: void Put(int k) {} }; }
 }
 class Txn {};
+namespace al = a::inner;
 `,
   'use.cc': `#include "txn.h"
 DB_OPEN
@@ -82,6 +83,7 @@ describe('C++ lookups for the template pass', () => {
     ['Txn::Part', 'a', 'struct a::Base::Part'],
     ['a::Alias', '', 'class a::Txn'],
     ['Part', '', 'struct a::Base::Part (by name)'],
+    ['al::Txn', '', 'class a::inner::Txn'],
     ['std::string', 'a', null],
     ['int', 'a', null],
     ['const ::Txn&', 'a', 'class Txn'],

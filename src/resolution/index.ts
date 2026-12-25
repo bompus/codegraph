@@ -852,6 +852,10 @@ export class ReferenceResolver {
           language: ref.language,
         }));
       },
+      scanFile: (filePath) => {
+        if (this.fileCache.has(filePath)) return this.fileCache.get(filePath) ?? null;
+        try { return readSourceText(path.join(this.projectRoot, filePath), 'latin1'); } catch { return null; }
+      },
       cppTemplates: {
         classWritten: (written, place, declared = false) => {
           const hit = (this.kernelResolver ?? this.liveKernel(1)).cppClassWritten(written, place, declared);
