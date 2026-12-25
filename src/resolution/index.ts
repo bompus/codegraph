@@ -816,6 +816,10 @@ export class ReferenceResolver {
       fromNodeId: ref.fromNodeId, referenceName: ref.referenceName, referenceKind: ref.referenceKind,
       line: ref.line, column: ref.column, filePath: ref.filePath, language: ref.language,
     });
+    const written = (hit: { text: string; nodeId: string } | null): { text: string; node: Node } | null => {
+      const by = node(hit?.nodeId);
+      return hit && by ? { text: hit.text, node: by } : null;
+    };
     return {
       classWritten: (written, place, declared = false) => {
         const hit = kernel().cppClassWritten(written, place, declared);
@@ -825,12 +829,8 @@ export class ReferenceResolver {
       classMethod: (cls, name, ref) => node(kernel().cppClassMethod(cls.id, name, at(ref))),
       writtenArguments: (ref) => kernel().cppWrittenArguments(at(ref)),
       argumentTypes: (name, ref) => kernel().cppArgumentTypes(name, at(ref)),
-      valueType: (name, ref) => kernel().cppValueType(name, at(ref)) ?? null,
-      aliasWritten: (name, ref) => {
-        const hit = kernel().cppAliasWritten(name, at(ref));
-        const alias = node(hit?.nodeId);
-        return hit && alias ? { text: hit.text, node: alias } : null;
-      },
+      valueType: (name, ref) => written(kernel().cppValueType(name, at(ref))),
+      aliasWritten: (name, ref) => written(kernel().cppAliasWritten(name, at(ref))),
       memberType: (cls, path, asClass, ref) => node(kernel().cppMemberType(cls.id, [...path], asClass, at(ref))),
       constructorOf: (cls, arity, ref) => node(kernel().cppConstructor(cls.id, arity, at(ref))),
       namespaceFrames: (filePath) => kernel().cppNamespaceFrames(filePath),

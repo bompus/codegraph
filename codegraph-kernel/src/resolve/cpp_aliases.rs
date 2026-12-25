@@ -238,8 +238,13 @@ mod tests {
 }
 
 impl KernelResolver {
-    /// Only the caller's function or class proves which declaration owns a receiver.
     pub(super) fn cpp_owned_receiver_declaration(&mut self, receiver: &str, r: &ResolveRefIn) -> Res<Option<String>> {
+        Ok(self.cpp_owned_receiver_declared(receiver, r)?.map(|(raw, _)| raw))
+    }
+
+    /// The type a receiver is declared with, and the caller or the class of it that declares it:
+    /// only the caller's function or class proves which declaration owns a receiver.
+    pub(super) fn cpp_owned_receiver_declared(&mut self, receiver: &str, r: &ResolveRefIn) -> Res<Option<(String, String)>> {
         let Some(caller) = self.node_by_id(&r.from_node_id)? else { return Ok(None); };
         let mut files = vec![r.file_path.clone()];
         for ext in [".h", ".hpp", ".hxx"] {
@@ -262,14 +267,13 @@ impl KernelResolver {
                     continue;
                 };
                 let own_function = file == r.file_path && i as i64 + 1 >= caller.start_line;
-                let own_class = caller.qualified_name.rsplit_once("::").is_some_and(|(scope, _)| {
+                let own_class = caller.qualified_name.rsplit_once("::").and_then(|(scope, _)| {
                     classes.iter().filter(|n| matches!(n.kind.as_str(), "class" | "struct" | "union")
                         && i as i64 + 1 >= n.start_line && (i as i64) < n.end_line)
                         .max_by_key(|n| (n.start_line, n.start_column))
-                        .is_some_and(|n| n.qualified_name == scope)
-                });
-                if !own_function && !own_class { return Ok(None); }
-                return Ok(Some(raw));
+                        .filter(|n| n.qualified_name == scope)
+                }).map(|n| n.id.clone());
+                return Ok(if own_function { Some((raw, caller.id.clone())) } else { own_class.map(|class| (raw, class)) });
             }
         }
         Ok(None)
