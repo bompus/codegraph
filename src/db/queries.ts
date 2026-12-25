@@ -539,7 +539,7 @@ export class QueryBuilder {
     getFileByPath?: SqliteStatement;
     getAllFiles?: SqliteStatement;
     hasFilesUnder?: SqliteStatement;
-    insertUnresolved?: SqliteStatement;
+    refSymbolById?: SqliteStatement;
     deleteUnresolvedByNode?: SqliteStatement;
     getUnresolvedByName?: SqliteStatement;
     getNodesByName?: NodeStatement;
@@ -688,7 +688,7 @@ export class QueryBuilder {
     if (this.presentSchema.has(key)) return true;
     const found = column
       ? this.db.prepare('SELECT 1 FROM pragma_table_info(?) WHERE name = ?').get(table, column) !== undefined
-      : this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table) !== undefined;
+      : this.db.prepare("SELECT 1 FROM sqlite_master WHERE type IN ('table', 'view') AND name = ?").get(table) !== undefined;
     if (found) this.presentSchema.add(key);
     return found;
   }
@@ -3748,8 +3748,8 @@ export class QueryBuilder {
    * The per-symbol form above answers "what does this body reach that the
    * index does not hold". A whole-file reader asks the same question of every
    * line at once, and asking it one symbol at a time is a query per symbol —
-   * 153 of them on this repo's largest file. `unresolved_refs.file_path` is
-   * indexed, so this is one lookup whatever the file holds.
+   * 153 of them on this repo's largest file. This is one query, through the
+   * file's symbols.
    *
    * `limit` bounds the answer rather than the work: the caller draws a marker
    * per row, and a generated file with fifty thousand of them would ship
@@ -4595,52 +4595,46 @@ export class QueryBuilder {
    * Insert an unresolved reference
    */
   insertUnresolvedRef(ref: UnresolvedReference): void {
-    if (!this.stmts.insertUnresolved) {
-      this.stmts.insertUnresolved = this.db.prepare(`
-        INSERT INTO unresolved_refs (from_node_id, reference_name, reference_kind, line, col, candidates, file_path, language)
-        VALUES (@fromNodeId, @referenceName, @referenceKind, @line, @col, @candidates, @filePath, @language)
-      `);
-    }
-
-    this.stmts.insertUnresolved.run({
-      fromNodeId: ref.fromNodeId,
-      referenceName: ref.referenceName,
-      referenceKind: ref.referenceKind,
-      line: ref.line,
-      col: ref.column,
-      candidates: ref.candidates ? JSON.stringify(ref.candidates) : null,
-      filePath: ref.filePath ?? '',
-      language: ref.language ?? 'unknown',
-    });
+    this.insertUnresolvedRefsBatch([ref]);
   }
 
   /**
-   * Insert multiple unresolved references in a transaction
+   * Insert multiple unresolved references in a transaction, as pending or, for
+   * ones already known to have no answer, as failed.
    */
-  insertUnresolvedRefsBatch(refs: UnresolvedReference[]): void {
+  insertUnresolvedRefsBatch(refs: UnresolvedReference[], status: 'pending' | 'failed' = 'pending'): void {
     if (refs.length === 0) return;
-    const insert = this.db.transaction(() => {
+    this.db.transaction(() => {
+      const symbolById = (this.stmts.refSymbolById ??= this.db.prepare('SELECT seq, language FROM nodes WHERE id = ?'));
+      const symbols = new Map<string, { seq: number; language: string }>();
       const rows: unknown[][] = [];
       for (const ref of refs) {
+        let symbol = symbols.get(ref.fromNodeId);
+        if (!symbol) {
+          symbol = symbolById.get(ref.fromNodeId) as { seq: number; language: string } | undefined;
+          if (!symbol) throw new Error(`Cannot store a reference from ${ref.fromNodeId}: the index holds no such symbol`);
+          symbols.set(ref.fromNodeId, symbol);
+        }
+        const language = ref.language ?? 'unknown';
         rows.push([
-          ref.fromNodeId,
+          symbol.seq,
           ref.referenceName,
           ref.referenceKind,
           ref.line,
           ref.column,
           ref.candidates ? JSON.stringify(ref.candidates) : null,
-          ref.filePath ?? '',
-          ref.language ?? 'unknown',
+          language === symbol.language ? null : language,
+          status,
+          status === 'failed' ? referenceNameTail(ref.referenceName, ref.referenceKind) : '',
         ]);
       }
       this.runBatched(
         'insertUnresolvedRefs',
-        'INSERT INTO unresolved_refs (from_node_id, reference_name, reference_kind, line, col, candidates, file_path, language) VALUES ',
-        '(?,?,?,?,?,?,?,?)',
+        'INSERT INTO refs (from_seq, reference_name, reference_kind, line, col, candidates, language, status, name_tail) VALUES ',
+        '(?,?,?,?,?,?,?,?,?)',
         rows
       );
-    });
-    insert();
+    })();
   }
 
   /**
@@ -4649,7 +4643,7 @@ export class QueryBuilder {
   deleteUnresolvedByNode(nodeId: string): void {
     if (!this.stmts.deleteUnresolvedByNode) {
       this.stmts.deleteUnresolvedByNode = this.db.prepare(
-        'DELETE FROM unresolved_refs WHERE from_node_id = ?'
+        'DELETE FROM refs WHERE from_seq = (SELECT seq FROM nodes WHERE id = ?)'
       );
     }
     this.stmts.deleteUnresolvedByNode.run(nodeId);
@@ -4744,13 +4738,13 @@ export class QueryBuilder {
    */
   getUnresolvedReferencesBatch(offset: number, limit: number): UnresolvedReference[] {
     if (!this.stmts.getUnresolvedBatch) {
-      // ORDER BY rowid is load-bearing for the pipelined resolution loop: it
+      // ORDER BY id is load-bearing for the pipelined resolution loop: it
       // prefetches batch k+1 at OFFSET batch_k.length while batch k's rows are
       // still pending, which is only exact under a stable enumeration. (A plain
-      // scan and the status index both return rowid order anyway — this pins
+      // scan and the status index both return id order anyway — this pins
       // it.)
       this.stmts.getUnresolvedBatch = this.db.prepare(
-        "SELECT * FROM unresolved_refs WHERE status = 'pending' ORDER BY rowid LIMIT ? OFFSET ?"
+        "SELECT * FROM unresolved_refs WHERE status = 'pending' ORDER BY id LIMIT ? OFFSET ?"
       );
     }
     const rows = this.stmts.getUnresolvedBatch.all(limit, offset) as UnresolvedRefRow[];
@@ -5021,7 +5015,7 @@ export class QueryBuilder {
    * Delete all unresolved references (after resolution)
    */
   clearUnresolvedReferences(): void {
-    this.db.exec('DELETE FROM unresolved_refs');
+    this.db.exec('DELETE FROM refs');
   }
 
   /**
@@ -5037,7 +5031,7 @@ export class QueryBuilder {
     for (let i = 0; i < fromNodeIds.length; i += SQLITE_PARAM_CHUNK_SIZE) {
       const chunk = fromNodeIds.slice(i, i + SQLITE_PARAM_CHUNK_SIZE);
       const placeholders = chunk.map(() => '?').join(',');
-      this.db.prepare(`DELETE FROM unresolved_refs WHERE from_node_id IN (${placeholders})`).run(...chunk);
+      this.db.prepare(`DELETE FROM refs WHERE from_seq IN (SELECT seq FROM nodes WHERE id IN (${placeholders}))`).run(...chunk);
     }
   }
 
@@ -5048,7 +5042,7 @@ export class QueryBuilder {
   deleteSpecificResolvedReferences(refs: Array<{ fromNodeId: string; referenceName: string; referenceKind: string }>): number {
     if (refs.length === 0) return 0;
     const stmt = this.db.prepare(
-      'DELETE FROM unresolved_refs WHERE from_node_id = ? AND reference_name = ? AND reference_kind = ?'
+      'DELETE FROM refs WHERE from_seq = (SELECT seq FROM nodes WHERE id = ?) AND reference_name = ? AND reference_kind = ?'
     );
     // Returns rows actually removed (SQLite `changes`, summed): the batched
     // resolution loop's non-progress guard keys on this — zero removals from
@@ -5087,13 +5081,13 @@ export class QueryBuilder {
           if (!this.stmts.deleteRefsByRowIdsFull) {
             const placeholders = new Array(SQLITE_PARAM_CHUNK_SIZE).fill('?').join(',');
             this.stmts.deleteRefsByRowIdsFull = this.db.prepare(
-              `DELETE FROM unresolved_refs WHERE id IN (${placeholders})`
+              `DELETE FROM refs WHERE id IN (${placeholders})`
             );
           }
           changed += this.stmts.deleteRefsByRowIdsFull.run(...chunk).changes;
         } else {
           const placeholders = chunk.map(() => '?').join(',');
-          changed += this.db.prepare(`DELETE FROM unresolved_refs WHERE id IN (${placeholders})`).run(...chunk).changes;
+          changed += this.db.prepare(`DELETE FROM refs WHERE id IN (${placeholders})`).run(...chunk).changes;
         }
       }
     })();
@@ -5113,7 +5107,7 @@ export class QueryBuilder {
   markReferencesFailed(refs: Array<{ fromNodeId: string; referenceName: string; referenceKind: string; failureReason?: UnresolvedReference['failureReason']; nameTail?: string }>): number {
     if (refs.length === 0) return 0;
     const stmt = this.db.prepare(
-      "UPDATE unresolved_refs SET status = 'failed', name_tail = ?, failure_reason = ? WHERE from_node_id = ? AND reference_name = ? AND reference_kind = ?"
+      "UPDATE refs SET status = 'failed', name_tail = ?, failure_reason = ? WHERE from_seq = (SELECT seq FROM nodes WHERE id = ?) AND reference_name = ? AND reference_kind = ?"
     );
     let changed = 0;
     const markMany = this.db.transaction((items: typeof refs) => {
@@ -5136,7 +5130,7 @@ export class QueryBuilder {
   markReferencesFailedByRowIds(refs: Array<{ rowId: number; referenceName: string; referenceKind: string; failureReason?: UnresolvedReference['failureReason']; nameTail?: string }>): number {
     if (refs.length === 0) return 0;
     const stmt = this.db.prepare(
-      "UPDATE unresolved_refs SET status = 'failed', name_tail = ?, failure_reason = ? WHERE id = ?"
+      "UPDATE refs SET status = 'failed', name_tail = ?, failure_reason = ? WHERE id = ?"
     );
     let changed = 0;
     const markMany = this.db.transaction((items: typeof refs) => {
@@ -5467,7 +5461,7 @@ export class QueryBuilder {
         const chunk = rowIds.slice(i, i + SQLITE_PARAM_CHUNK_SIZE);
         const placeholders = chunk.map(() => '?').join(',');
         changed += this.db
-          .prepare(`UPDATE unresolved_refs SET status = 'pending' WHERE status = 'failed' AND id IN (${placeholders})`)
+          .prepare(`UPDATE refs SET status = 'pending' WHERE status = 'failed' AND id IN (${placeholders})`)
           .run(...chunk).changes;
       }
     })();
@@ -5773,7 +5767,7 @@ export class QueryBuilder {
       for (let i = 0; i < ids.length; i += SQLITE_PARAM_CHUNK_SIZE) {
         const chunk = ids.slice(i, i + SQLITE_PARAM_CHUNK_SIZE);
         changed += this.db
-          .prepare(`UPDATE unresolved_refs SET status = 'pending' WHERE id IN (${chunk.map(() => '?').join(',')})`)
+          .prepare(`UPDATE refs SET status = 'pending' WHERE id IN (${chunk.map(() => '?').join(',')})`)
           .run(...chunk).changes;
       }
     })();
@@ -5786,7 +5780,7 @@ export class QueryBuilder {
    * (`x`, `a.x`, `x.b`, `.x`).
    */
   requeueFailedReferencesByLanguage(language: Language, segments?: string[], files?: Set<string>): number {
-    const sql = "UPDATE unresolved_refs SET status = 'pending' WHERE status = 'failed' AND language = ?";
+    const sql = "UPDATE refs SET status = 'pending' WHERE id IN (SELECT id FROM unresolved_refs WHERE status = 'failed' AND language = ?)";
     if (!segments) return this.db.prepare(sql).run(language).changes;
     if (segments.length === 0) return 0;
     // One read of the parked rows, matched here, then an update by id.
@@ -5806,7 +5800,7 @@ export class QueryBuilder {
       for (let i = 0; i < ids.length; i += SQLITE_PARAM_CHUNK_SIZE) {
         const chunk = ids.slice(i, i + SQLITE_PARAM_CHUNK_SIZE);
         changed += this.db
-          .prepare(`UPDATE unresolved_refs SET status = 'pending' WHERE id IN (${chunk.map(() => '?').join(',')})`)
+          .prepare(`UPDATE refs SET status = 'pending' WHERE id IN (${chunk.map(() => '?').join(',')})`)
           .run(...chunk).changes;
       }
     })();
@@ -6557,7 +6551,7 @@ export class QueryBuilder {
   clear(): void {
     this.nodeCache.clear();
     this.db.transaction(() => {
-      this.db.exec('DELETE FROM unresolved_refs');
+      this.db.exec('DELETE FROM refs');
       this.db.exec('DELETE FROM edges');
       this.db.exec('DELETE FROM literals');
     this.db.exec('DELETE FROM bindings');

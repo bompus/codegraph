@@ -36,6 +36,7 @@ import { DatabaseConnection, getDatabasePath } from '../src/db';
 import { CURRENT_SCHEMA_VERSION, getCurrentVersion, runMigrations } from '../src/db/migrations';
 import { QueryBuilder } from '../src/db/queries';
 import { moduleReferenceKeys, moduleTail } from '../src/db/reference-tail';
+import { toSchema26 } from './helpers/schema-26';
 
 type Files = Record<string, string>;
 
@@ -404,7 +405,7 @@ describe('schema v21', () => {
       ['helper', 'calls', 'helper', 4],
     ] as const) {
       queries.insertUnresolvedRef({ fromNodeId: 'f', referenceName, referenceKind, line, column: 0, filePath: 'src/form.ts', language: 'typescript' });
-      db.getDb().prepare("UPDATE unresolved_refs SET status = 'failed', name_tail = ? WHERE line = ?").run(tail, line);
+      db.getDb().prepare("UPDATE refs SET status = 'failed', name_tail = ? WHERE line = ?").run(tail, line);
     }
     return queries;
   }
@@ -425,6 +426,7 @@ describe('schema v21', () => {
   it('adds the name index to an older index, and replays cleanly', () => {
     fixture();
     const indexes = () => db!.getDb().prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_unresolved_failed_module_name'").all();
+    toSchema26(db!.getDb());
     db!.getDb().exec(`DROP INDEX idx_unresolved_failed_module_name;
       DELETE FROM schema_versions WHERE version >= 21;
       INSERT OR IGNORE INTO schema_versions(version, applied_at, description) VALUES (20, 0, 'legacy fixture');`);
@@ -432,6 +434,7 @@ describe('schema v21', () => {
     runMigrations(db!.getDb(), 20);
     expect(getCurrentVersion(db!.getDb())).toBe(CURRENT_SCHEMA_VERSION);
     expect(indexes()).toHaveLength(1);
+    toSchema26(db!.getDb());
     db!.getDb().exec('DELETE FROM schema_versions WHERE version >= 21');
     runMigrations(db!.getDb(), 20);
     expect(indexes()).toHaveLength(1);

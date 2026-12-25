@@ -18,6 +18,7 @@ import { DatabaseConnection } from '../src/db';
 import { QueryBuilder } from '../src/db/queries';
 import { runMigrations, getCurrentVersion, CURRENT_SCHEMA_VERSION } from '../src/db/migrations';
 import { Node, Edge } from '../src/types';
+import { toSchema26 } from './helpers/schema-26';
 
 function makeNode(id: string, name = id): Node {
   return {
@@ -404,6 +405,7 @@ describe('migration v6: dedup edges + add identity index on upgrade (#1034)', ()
 
     // Recreate a pre-v6 database: without the identity index, `INSERT OR IGNORE`
     // admits duplicates. Revert the recorded version so migration v6 will re-run.
+    toSchema26(raw);
     raw.exec('DROP INDEX IF EXISTS idx_edges_identity');
     raw.prepare('DELETE FROM schema_versions WHERE version >= 6').run();
     q.insertEdges([
@@ -419,7 +421,7 @@ describe('migration v6: dedup edges + add identity index on upgrade (#1034)', ()
     expect(count()).toBe(2); // duplicate collapsed, the distinct `calls` edge kept
     // Migrations ran to completion. Tracked against the constant, not a
     // literal, so adding a migration doesn't require editing this assertion —
-    // and so replaying every migration over a current-schema database (which
+    // and so replaying every migration over a later schema's database (which
     // is what this test does) stays covered as new ones land.
     expect(getCurrentVersion(raw)).toBe(CURRENT_SCHEMA_VERSION);
     const idx = raw
@@ -443,6 +445,7 @@ describe('migration v17: idx_nodes_kind covers name substring scans', () => {
     const db = DatabaseConnection.initialize(path.join(dir, 'test.db'));
     const raw = db.getDb();
     const q = new QueryBuilder(raw);
+    toSchema26(raw);
     raw.exec('DROP INDEX idx_nodes_kind; CREATE INDEX idx_nodes_kind ON nodes(kind)');
     raw.prepare('DELETE FROM schema_versions WHERE version >= 17').run();
     // Same length, inserted out of name order: the (kind, name) walk would
@@ -524,6 +527,7 @@ describe('migration 26: indexes other indexes already answer for', () => {
     const db = DatabaseConnection.initialize(path.join(dir, 'codegraph.db'));
     try {
       const raw = db.getDb();
+      toSchema26(raw);
       raw.exec(`CREATE INDEX idx_nodes_file_path ON nodes(file_path);
         CREATE INDEX idx_unresolved_from_node ON unresolved_refs(from_node_id);
         CREATE INDEX idx_unresolved_status ON unresolved_refs(status);

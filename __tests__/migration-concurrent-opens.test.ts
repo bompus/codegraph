@@ -19,6 +19,7 @@ import CodeGraph from '../src';
 import { DatabaseConnection } from '../src/db';
 import { createDatabase } from '../src/db/sqlite-adapter';
 import { CURRENT_SCHEMA_VERSION, getCurrentVersion } from '../src/db/migrations';
+import { toSchema26 } from './helpers/schema-26';
 
 const DIST_INDEX = path.resolve(__dirname, '../dist/index.js');
 /** The index migration 22 adds (upstream's migration 16, numbered 22 here because the fork's own migrations sit between): the one the fixture leaves pending first. */
@@ -96,6 +97,7 @@ describe('opening an index with a pending migration from several processes (#298
   function pendingV22(refs = 0): void {
     const { db } = createDatabase(dbPath);
     try {
+      toSchema26(db);
       db.exec('PRAGMA foreign_keys = OFF');
       db.exec(`DROP INDEX IF EXISTS ${V22_INDEX};
         DELETE FROM schema_versions WHERE version >= 22;
@@ -168,8 +170,9 @@ describe('opening an index with a pending migration from several processes (#298
     }
     await says(migrating, 'COMMITTED');
     expect(waited).toBeGreaterThanOrEqual(500);
-    // Recorded once, by the other process, and not run again here: its index was never built.
-    expect(state()).toEqual({ version: CURRENT_SCHEMA_VERSION, v22Records: 1, index: false });
+    // Recorded once, by the other process: applying it again here would have
+    // failed the open. (Version 27 builds the index anew with its table.)
+    expect(state()).toEqual({ version: CURRENT_SCHEMA_VERSION, v22Records: 1, index: true });
   }, 60_000);
 
   it('opens in every one of three processes that start at the same moment', async () => {

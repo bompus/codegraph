@@ -45,7 +45,7 @@ describe('unresolved-ref loads with dense result sets (#1558)', () => {
     const FILES = 200;
     const TOTAL = 200_000;
     const paths: string[] = Array.from({ length: FILES }, (_, i) => `src/f${i}.py`);
-    // unresolved_refs.from_node_id is FK-constrained — anchor on a real node.
+    // A reference belongs to a stored symbol, and to that symbol's file.
     const anchorId = cg.getNodesInFile('anchor.py')[0]!.id;
 
     const batch: UnresolvedReference[] = [];
@@ -56,7 +56,7 @@ describe('unresolved-ref loads with dense result sets (#1558)', () => {
         referenceKind: 'call',
         line: (i % 1000) + 1,
         column: 0,
-        filePath: paths[i % FILES]!,
+        filePath: 'anchor.py',
         language: 'python',
       });
       if (batch.length === 20_000) {
@@ -66,9 +66,9 @@ describe('unresolved-ref loads with dense result sets (#1558)', () => {
     }
     if (batch.length > 0) queries.insertUnresolvedRefsBatch(batch);
 
-    // All 200 paths fit in ONE SQLite parameter chunk, so a single query
+    // All 201 paths fit in ONE SQLite parameter chunk, so a single query
     // returns all 200k rows — the exact shape that blew the argument limit.
-    const rows = queries.getUnresolvedReferencesByFiles(paths);
+    const rows = queries.getUnresolvedReferencesByFiles(['anchor.py', ...paths]);
     expect(rows.length).toBe(TOTAL);
   });
 });

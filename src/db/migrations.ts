@@ -4,13 +4,15 @@
  * Schema versioning and migration support.
  */
 
+import * as fs from 'fs';
+import * as path from 'path';
 import { SqliteDatabase } from './sqlite-adapter';
 import { referenceNameTail, MEMBER_TAIL_SQL, MODULE_PARKED_SQL } from './reference-tail';
 
 /**
  * Current schema version
  */
-export const CURRENT_SCHEMA_VERSION = 26;
+export const CURRENT_SCHEMA_VERSION = 27;
 
 /**
  * Migration definition
@@ -521,6 +523,37 @@ CREATE TABLE synth_skips (
       db.exec("CREATE INDEX IF NOT EXISTS idx_unresolved_pending ON unresolved_refs(status) WHERE status = 'pending'");
     },
   },
+  {
+    version: 27,
+    description: 'Keep failed references by symbol row number (refs), with unresolved_refs as a view over them',
+    up: (db) => {
+      const tables = db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name IN ('nodes', 'unresolved_refs')").get() as { n: number };
+      if (tables.n < 2) return;
+      const schema = fs.readFileSync(path.join(__dirname, 'schema.sql'), 'utf-8');
+      const ddl = (pattern: RegExp): string => (schema.match(pattern) ?? []).join('\n');
+      // SQLite cannot give a table a primary key, so nodes is copied, with the
+      // row numbers nodes_fts knows its rows by. Dropping a table drops its
+      // indexes and triggers: schema.sql has them.
+      const columns = (db.prepare('PRAGMA table_info(nodes)').all() as Array<{ name: string }>).map((c) => c.name).join(', ');
+      db.exec(`
+        ${ddl(/CREATE TABLE IF NOT EXISTS nodes \([\s\S]*?\n\);/).replace('nodes (', 'nodes_by_seq (')}
+        INSERT INTO nodes_by_seq (seq, ${columns}) SELECT rowid, ${columns} FROM nodes ORDER BY rowid;
+        ${ddl(/CREATE TABLE IF NOT EXISTS refs \([\s\S]*?\n\);/)}
+        INSERT INTO refs (id, from_seq, reference_name, reference_kind, line, col, candidates, language, status, name_tail, failure_reason)
+          SELECT r.id, n.rowid, r.reference_name, r.reference_kind, r.line, r.col, r.candidates,
+                 NULLIF(r.language, n.language), r.status, r.name_tail, r.failure_reason
+            FROM unresolved_refs r JOIN nodes n ON n.id = r.from_node_id ORDER BY r.id;
+        DROP TABLE unresolved_refs;
+        DROP TABLE nodes;
+        ALTER TABLE nodes_by_seq RENAME TO nodes;
+        ${ddl(/CREATE VIEW IF NOT EXISTS unresolved_refs\b[^;]*;/)}
+        ${ddl(/CREATE INDEX IF NOT EXISTS \w+ ON (nodes|refs)\([^;]*;/g)}
+      `);
+      if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'nodes_fts'").get()) {
+        db.exec(ddl(/CREATE TRIGGER IF NOT EXISTS nodes_[\s\S]*?\nEND;/g));
+      }
+    },
+  },
 ];
 
 /**
@@ -570,13 +603,22 @@ export function runMigrations(db: SqliteDatabase, fromVersion: number): void {
   // Sort by version
   pending.sort((a, b) => a.version - b.version);
 
-  // Run each migration in a transaction
-  for (const migration of pending) {
-    db.transaction(() => {
-      if (Math.max(fromVersion, getCurrentVersion(db)) >= migration.version) return;
-      migration.up(db);
-      recordMigration(db, migration.version, migration.description);
-    }, { immediate: true })();
+  // With foreign keys on, dropping a table to replace it (v27) would first
+  // delete its rows and all that points at them. The setting cannot change
+  // inside a transaction.
+  const foreignKeys = db.pragma('foreign_keys', { simple: true });
+  db.pragma('foreign_keys = OFF');
+  try {
+    // Run each migration in a transaction
+    for (const migration of pending) {
+      db.transaction(() => {
+        if (Math.max(fromVersion, getCurrentVersion(db)) >= migration.version) return;
+        migration.up(db);
+        recordMigration(db, migration.version, migration.description);
+      }, { immediate: true })();
+    }
+  } finally {
+    db.pragma(`foreign_keys = ${foreignKeys}`);
   }
 }
 

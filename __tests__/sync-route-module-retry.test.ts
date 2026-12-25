@@ -23,6 +23,7 @@ import { DatabaseConnection, getDatabasePath } from '../src/db';
 import { CURRENT_SCHEMA_VERSION, getCurrentVersion, runMigrations } from '../src/db/migrations';
 import { QueryBuilder } from '../src/db/queries';
 import { moduleReferenceKeys, referenceNameTail } from '../src/db/reference-tail';
+import { toSchema26 } from './helpers/schema-26';
 
 type Files = Record<string, string>;
 /** Each route's links: `<edge kind>[ layout] <target file>::<target name>`. */
@@ -320,8 +321,9 @@ describe('sync links a route to the module it lazily loads', () => {
     expect(refs).toHaveLength(8);
     for (const ref of refs) {
       const legacy = ref.name.slice(Math.max(ref.name.lastIndexOf('.'), ref.name.lastIndexOf(':')) + 1);
-      db.getDb().prepare('UPDATE unresolved_refs SET name_tail = ? WHERE id = ?').run(legacy, ref.id);
+      db.getDb().prepare('UPDATE refs SET name_tail = ? WHERE id = ?').run(legacy, ref.id);
     }
+    toSchema26(db.getDb());
     db.getDb().exec(`DELETE FROM schema_versions WHERE version >= 20;
       INSERT OR IGNORE INTO schema_versions(version, applied_at, description) VALUES (19, 0, 'legacy fixture');`);
     db.close();
@@ -398,7 +400,7 @@ describe('schema v20', () => {
       ['Team', 'calls', 'failed', 'Team'],
     ] as const) {
       queries.insertUnresolvedRef({ fromNodeId: 'r', referenceName, referenceKind, line: 1, column: 0, filePath: 'src/router.tsx', language: 'tsx' });
-      db.getDb().prepare('UPDATE unresolved_refs SET status = ?, name_tail = ? WHERE reference_name = ?').run(status, tail, referenceName);
+      db.getDb().prepare('UPDATE refs SET status = ?, name_tail = ? WHERE reference_name = ?').run(status, tail, referenceName);
     }
     return queries;
   }
@@ -407,6 +409,7 @@ describe('schema v20', () => {
 
   it('rewrites the tail of a module reference parked by an older version, and replays cleanly', () => {
     fixture();
+    toSchema26(db!.getDb());
     db!.getDb().exec(`DELETE FROM schema_versions WHERE version >= 20;
       INSERT OR IGNORE INTO schema_versions(version, applied_at, description) VALUES (19, 0, 'legacy fixture');`);
     db!.close();
@@ -435,6 +438,7 @@ describe('schema v20', () => {
     expect(retried(moduleReferenceKeys('src/app/home/home.component.ts'))).toEqual(['import:./home/home.component#HomeComponent']);
     expect(retried(['Team', 'home', 'index'])).toEqual(['./pages/Team', 'Team']);
 
+    toSchema26(db.getDb());
     db.getDb().exec('DELETE FROM schema_versions WHERE version >= 20');
     runMigrations(db.getDb(), 19);
     expect(tails()).toEqual(migrated);
@@ -443,6 +447,7 @@ describe('schema v20', () => {
   it('reads only the references its prefixes name, not every failed one', () => {
     fixture();
     const prepare = vi.spyOn(db!.getDb(), 'prepare');
+    toSchema26(db!.getDb());
     db!.getDb().exec('DELETE FROM schema_versions WHERE version >= 20');
     runMigrations(db!.getDb(), 19);
     const select = prepare.mock.calls.map(([sql]) => sql as string).find((sql) => sql.includes("GLOB 'lazy-import:*'"));

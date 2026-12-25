@@ -19,6 +19,7 @@ import * as path from 'path';
 import { CodeGraph } from '../src';
 import { DatabaseConnection } from '../src/db';
 import { QueryBuilder } from '../src/db/queries';
+import { toSchema26 } from './helpers/schema-26';
 
 const BIN = path.resolve(__dirname, '../dist/bin/codegraph.js');
 
@@ -120,6 +121,7 @@ function downgradeTo(dir: string, version: 4 | 7): void {
   const conn = DatabaseConnection.open(dbOf(dir));
   try {
     const db = conn.getDb();
+    toSchema26(db);
     const dropIndexesOn = (table: string, columns: RegExp): void => {
       const indexes = db.prepare(
         "SELECT name, sql FROM sqlite_master WHERE type = 'index' AND tbl_name = ? AND sql IS NOT NULL"
@@ -306,7 +308,7 @@ describe('read commands on an index an older release built (#2913)', () => {
       // A reference an interrupted run left behind, pending as the v8 migration marks it.
       const from = (writer.getDb().prepare("SELECT id FROM nodes WHERE name = 'getUserProfile'").get() as { id: string }).id;
       writer.getDb().prepare(
-        "INSERT INTO unresolved_refs (from_node_id, reference_name, reference_kind, line, col, file_path, language) VALUES (?, 'missingSink', 'calls', 2, 0, 'src/user.ts', 'typescript')"
+        "INSERT INTO refs (from_seq, reference_name, reference_kind, line, col) VALUES ((SELECT seq FROM nodes WHERE id = ?), 'missingSink', 'calls', 2, 0)"
       ).run(from);
     });
     const conn = DatabaseConnection.open(dbOf(copy), { readOnly: true });

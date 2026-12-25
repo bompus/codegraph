@@ -12,6 +12,7 @@ import { DatabaseConnection } from '../src/db';
 import { getCurrentVersion, CURRENT_SCHEMA_VERSION } from '../src/db/migrations';
 import { ToolHandler } from '../src/mcp/tools';
 import { findListedMembers, memberNameWords } from '../src/search/object-member-names';
+import { toSchema26 } from './helpers/schema-26';
 
 describe('a list of member names', () => {
   const names = 'apiBaseUrl retries db { host pool { max min } } #flags { beta } max_idle HTTPProxyURL';
@@ -116,6 +117,7 @@ export function graceful() { return SETTINGS; }
     (await index()).close();
     const file = path.join(dir, '.codegraph', 'codegraph.db');
     const db = DatabaseConnection.open(file);
+    toSchema26(db.getDb());
     db.getDb().exec(`DROP TABLE object_members; DELETE FROM schema_versions WHERE version >= 25; INSERT OR IGNORE INTO schema_versions(version, applied_at, description) VALUES (24, 0, 'older');`);
     db.close();
     cg = await CodeGraph.open(dir);

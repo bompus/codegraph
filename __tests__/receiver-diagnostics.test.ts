@@ -6,6 +6,7 @@ import { DatabaseConnection } from '../src/db';
 import { QueryBuilder } from '../src/db/queries';
 import { runMigrations } from '../src/db/migrations';
 import { ReferenceResolver } from '../src/resolution';
+import { toSchema26 } from './helpers/schema-26';
 
 let db: DatabaseConnection | undefined;
 let dir: string;
@@ -22,6 +23,7 @@ function setup() {
 it('migrates existing unresolved rows without changing their retry state', () => {
   const { raw, queries } = setup();
   queries.markReferencesFailed([{ fromNodeId: 'caller', referenceName: 'unknown.run', referenceKind: 'calls' }]);
+  toSchema26(raw);
   raw.exec('ALTER TABLE unresolved_refs DROP COLUMN failure_reason');
   raw.exec('DELETE FROM schema_versions WHERE version > 11');
   runMigrations(raw, 11);
