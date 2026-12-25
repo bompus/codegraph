@@ -288,7 +288,7 @@ impl KernelResolver {
                 .is_some_and(|s| s.text().contains(owner))
     }
 
-    fn python_fixture_decorated(&mut self, n: &KNode) -> bool {
+    pub(super) fn python_fixture_decorated(&mut self, n: &KNode) -> bool {
         let Some(lines) = self.read_file(&n.file_path) else {
             return false;
         };

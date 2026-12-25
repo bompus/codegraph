@@ -445,7 +445,7 @@ pub(super) struct SourceFile {
     /// that name it, as places in `lines_containing`, which say nothing of its type.
     untyping_lines: RefCell<HashMap<(String, bool), (usize, usize)>>,
     js_says_nothing: RefCell<HashMap<(String, i64, i64, NodeView), bool>>,
-    /// The name a function's only `return` hands back, by the function's lines.
+    /// The name a function's only `return` hands back, by where the function starts.
     js_returned: RefCell<HashMap<(i64, i64), method_call::ReturnedName>>,
     /// The object literals read from this text, by their extent.
     literals: RefCell<object_literal::LiteralReads>,
