@@ -1778,12 +1778,12 @@ if inferred.is_none() && r.language == "dart" {
                 .filter(|n| python_owner.is_none_or(|last| name_scope::python_owner_fits(n, last)))
                 .cloned()
                 .collect();
-            let same_lang: Vec<Arc<KNode>> = methods
-                .iter()
-                .filter(|m| m.language == r.language)
-                .cloned()
-                .collect();
-            let mut target = if !same_lang.is_empty() { same_lang } else { methods };
+            // Where the caller's language has a method of the name, only its own
+            // count. `.tsx` is the language `.ts` is, and `.jsx` the one `.js` is
+            // (#3443): told apart, a `.tsx` component's `scene.mutateElement()`
+            // takes the one `.tsx` class with the method past a `.ts` `Scene`.
+            let mut target = methods;
+            if target.iter().any(|m| m.language == r.language) { target.retain(|m| same_script_language(&m.language, &r.language)); }
             // A receiver the file imports (`import CameraManager from
             // './ExpoCameraManager'`) is another module's value, never a
             // method declared in the calling file. Ruling the caller's file
@@ -1959,7 +1959,7 @@ if inferred.is_none() && r.language == "dart" {
                         })
                         .count() as i64;
                     if receiver_words.last().zip(class_words.last()).is_some_and(|(a, b)| a.eq_ignore_ascii_case(b)) { score += 1; }
-                    if m.language == r.language {
+                    if same_script_language(&m.language, &r.language) {
                         score += 1;
                     }
                     if score > best_score {
@@ -1977,7 +1977,11 @@ if inferred.is_none() && r.language == "dart" {
                     best = Some(chosen);
                 }
                 if let Some(bm) = best {
-                    if best_score >= 2 && (bm.id != r.from_node_id || self.same_owner_receiver_proven(&bm,r)) {
+                    // `.ts` and `.tsx` compete as one language, but in the other kind of
+                    // file one shared word is no evidence: an `editorState.read()` in a
+                    // `.tsx` file is no `.ts` `EditorResource`'s.
+                    let other_kind = is_js_family(&r.language) && bm.language != r.language && same_script_language(&bm.language, &r.language);
+                    if best_score >= if other_kind { 3 } else { 2 } && (bm.id != r.from_node_id || self.same_owner_receiver_proven(&bm,r)) {
                         return Ok(Some(KCand {
                             node: bm,
                             confidence: 0.65,

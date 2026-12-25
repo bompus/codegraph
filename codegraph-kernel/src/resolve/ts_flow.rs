@@ -35,7 +35,9 @@ enum BindKind {
     Param,
     Variable,
     Function,
-    /// A name no reader types: destructured, a class, a loop variable.
+    /// A name a parameter's object pattern takes straight from its argument.
+    Taken,
+    /// A name no reader types: destructured otherwise, a class, a loop variable.
     Other,
 }
 
@@ -154,6 +156,21 @@ fn pattern_names(node: Node, text: &str, out: &mut Vec<String>) {
     }
 }
 
+/// What a part of an object pattern takes, and the name it gives it: `scene`,
+/// `scene: thing`, or either with a default.
+fn taken_name(part: Node) -> Option<(Node, Node)> {
+    fn past_default(n: Node) -> Option<Node> {
+        if n.kind().ends_with("assignment_pattern") { n.child_by_field_name("left") } else { Some(n) }
+    }
+    let (key, name) = if part.kind() == "pair_pattern" {
+        (part.child_by_field_name("key")?, past_default(part.child_by_field_name("value")?)?)
+    } else {
+        let name = past_default(part)?;
+        (name, name)
+    };
+    matches!(name.kind(), "identifier" | "shorthand_property_identifier_pattern").then_some((key, name))
+}
+
 /// `Name`, `ns.Name` or `Name<…>`, without the type arguments: they don't change
 /// which declaration a member call reaches. None for a union or any other type.
 fn one_named_type(written: &str) -> Option<&str> {
@@ -245,6 +262,15 @@ impl FlowFile {
             }
             for param in parameters(node, text) {
                 let pattern = param.child_by_field_name("pattern").unwrap_or(param);
+                if pattern.kind() == "object_pattern" {
+                    for part in children(pattern) {
+                        match taken_name(part) {
+                            Some((_, name)) => self.bind(&text[name.byte_range()], here, name, BindKind::Taken, here),
+                            None => self.bind_pattern(part, here, param, BindKind::Other, here),
+                        }
+                    }
+                    continue;
+                }
                 self.bind_pattern(pattern, here, param, BindKind::Param, here);
             }
             return (here, here);
@@ -350,6 +376,36 @@ impl FlowFile {
         self.guards.entry(text[name.byte_range()].to_string()).or_default().push(guard);
     }
 
+    /// The declaration of a binding; of a name an object pattern takes from a
+    /// parameter, that parameter and the property it takes.
+    fn parameter_of(&self, bind: Bind) -> Option<(Node<'_>, Option<String>)> {
+        let mut part = self.node(bind.node)?;
+        if bind.kind != BindKind::Taken { return Some((part, None)); }
+        while part.parent()?.kind() != "object_pattern" { part = part.parent()?; }
+        let taken = taken_name(part).map(|(key, _)| self.source.text()[key.byte_range()].to_string());
+        let pattern = part.parent()?;
+        let param = pattern.parent().filter(|p| matches!(p.kind(), "required_parameter" | "optional_parameter"));
+        Some((param.unwrap_or(pattern), taken))
+    }
+
+    /// The type a function type gives its parameter at `position`, or, of an
+    /// object type written there, its property `taken`; none for a type parameter.
+    fn function_type_parameter(&self, function: Node, position: usize, taken: Option<&str>, mut generic: HashSet<String>) -> Option<TsRead> {
+        let text = self.source.text();
+        generic.extend(type_parameters(function, text));
+        let all = parameters(function, text);
+        let upto = all.get(..=position)?;
+        if upto.iter().any(|p| is_rest(*p)) { return None; }
+        let mut written = upto[position].child_by_field_name("type")?;
+        if let Some(key) = taken {
+            let object = one_type(written).filter(|t| t.kind() == "object_type")?;
+            let property = children(object).into_iter().find(|p| p.kind() == "property_signature" && p.child_by_field_name("name").is_some_and(|n| &text[n.byte_range()] == key))?;
+            written = property.child_by_field_name("type")?;
+        }
+        let name = type_name(written, text).filter(|n| !generic.contains(n.split('.').next().unwrap_or(n)))?;
+        Some(self.read(name, function, vec![self.path.clone()]))
+    }
+
     /// The class, interface or alias a graph node stands for.
     fn type_declaration(&self, node: &KNode) -> Option<Node<'_>> {
         let at = ((node.start_line - 1).max(0) as usize, node.start_column.max(0) as usize);
@@ -429,7 +485,7 @@ impl FlowFile {
         let named = re!(r"^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$").is_match(&name);
         let held = self.bind_at(name.split('.').next().unwrap_or(""), class.start_byte())
             .is_some_and(|b| match b.kind {
-                BindKind::Param | BindKind::Variable => true,
+                BindKind::Param | BindKind::Variable | BindKind::Taken => true,
                 BindKind::Function => false,
                 // A class, an enum, a namespace or what a `require` hands out is what
                 // the name means; another destructured value isn't.
@@ -702,6 +758,38 @@ impl KernelResolver {
         Ok(name.filter(|n| !generic.contains(n.split('.').next().unwrap_or(n))).map(|n| target.read(n, declared, vec![target.path.clone()])))
     }
 
+    /// The parameter of a function that is the whole value of a variable
+    /// written with a function type, by that type: `const onChange: OnChange =
+    /// ({ scene }) => …`, where `OnChange` is `(props: { scene: Scene }) => void`.
+    fn declared_parameter_type(&mut self, file: &Rc<FlowFile>, bind: Bind, r: &ResolveRefIn) -> Res<Option<TsRead>> {
+        let text = file.source.text();
+        let Some((param, taken)) = file.parameter_of(bind) else { return Ok(None) };
+        if param.child_by_field_name("type").is_some() { return Ok(None); }
+        let mut function = param;
+        while !is_function(function.kind()) {
+            let Some(parent) = function.parent() else { return Ok(None) };
+            function = parent;
+        }
+        let own = parameters(function, text);
+        let Some(position) = own.iter().position(|p| span(*p) == span(param)) else { return Ok(None) };
+        if own[..=position].iter().any(|p| is_rest(*p)) { return Ok(None); }
+        let mut holder = function.parent();
+        while holder.is_some_and(|h| h.kind() == "parenthesized_expression") { holder = holder.and_then(|h| h.parent()); }
+        let Some(written) = holder.filter(|h| h.kind() == "variable_declarator").and_then(|h| h.child_by_field_name("type")).and_then(one_type) else { return Ok(None) };
+        if written.kind() == "function_type" {
+            return Ok(file.function_type_parameter(written, position, taken.as_deref(), HashSet::new()));
+        }
+        // One alias of a function type, which this file declares or imports.
+        let Some(name) = type_name(written, text) else { return Ok(None) };
+        let site = file.read(name.clone(), written, Vec::new()).site(r);
+        let Some(alias) = self.named_alias(&name, &site)? else { return Ok(None) };
+        let Some(target) = self.flow_file(&alias.file_path, &alias.language, r) else { return Ok(None) };
+        let Some(declaration) = target.type_declaration(&alias) else { return Ok(None) };
+        let value = declaration.child_by_field_name("value").and_then(one_type).filter(|v| v.kind() == "function_type");
+        let generic = type_parameters(declaration, target.source.text());
+        Ok(value.and_then(|v| target.function_type_parameter(v, position, taken.as_deref(), generic)))
+    }
+
     /// The class or interface a read type names, in the file that writes it.
     fn read_type_node(&mut self, read: &TsRead, r: &ResolveRefIn) -> Res<Option<Arc<KNode>>> {
         let at = read.site(r);
@@ -803,11 +891,11 @@ impl KernelResolver {
         let Some(line) = file.source.get((r.line - 1).max(0) as usize) else { return Ok(None) };
         let at = file.line_start(r.line) + names::js_unit_to_byte(line, r.column.max(0) as usize);
         let Some(bind) = file.bind_at(receiver, at) else { return Ok(None) };
-        if !matches!(bind.kind, BindKind::Param | BindKind::Variable) { return Ok(None); }
+        if !matches!(bind.kind, BindKind::Param | BindKind::Variable | BindKind::Taken) { return Ok(None); }
         let own = file.own_type(bind);
         let elsewhere = if own.is_some() || file.given_between(receiver, bind, bind.node.1, at) { None } else { self.read_elsewhere(&file, bind, r)? };
         let held = own.as_ref().or(elsewhere.as_ref());
-        let typed = file.node(bind.node).is_some_and(|n| n.child_by_field_name("type").is_some());
+        let typed = file.parameter_of(bind).is_some_and(|(n, _)| n.child_by_field_name("type").is_some());
         // A type written but not read as one name says nothing a guard can narrow.
         let narrowed = if held.is_none() && typed { None } else { self.narrowed_type(&file, receiver, bind, at, held, r)? };
         let Some(read) = narrowed.or(elsewhere) else { return Ok(None) };
@@ -823,7 +911,11 @@ impl KernelResolver {
         if let Some(known) = self.ts_flow_reads.get(&key) { return Ok(known.clone()); }
         let read = match (bind.kind, file.node(bind.node)) {
             (_, Some(node)) if node.child_by_field_name("type").is_some() => None,
-            (BindKind::Param, _) => self.callback_parameter_type(file, bind.node, r)?,
+            (BindKind::Param, _) => match self.callback_parameter_type(file, bind.node, r)? {
+                Some(read) => Some(read),
+                None => self.declared_parameter_type(file, bind, r)?,
+            },
+            (BindKind::Taken, _) => self.declared_parameter_type(file, bind, r)?,
             (BindKind::Variable, Some(node)) => match node.child_by_field_name("value") {
                 Some(value) => self.value_type(file, value, r, 0, true)?,
                 None => None,
