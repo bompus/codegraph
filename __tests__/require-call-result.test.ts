@@ -90,6 +90,22 @@ describe("a local holding a required module's call result", () => {
     expect(callsFrom(graph, 'use.js')).toEqual(['run -> two.js:Two::listen']);
   }, 120_000);
 
+  it('is not typed by a module where an import is named `require`', async () => {
+    const use = "const srv = require('./factory')()\nfunction run () { return srv.listen() }\n";
+    const graph = await index({
+      'factory.js': 'class Server {\n  listen () { return 1 }\n}\nfunction create () { return new Server() }\nmodule.exports = create\n',
+      'other.js': 'class Decoy {\n  listen () { return 2 }\n}\nmodule.exports = Decoy\n',
+      'helper.ts': 'export default function helper (name: string) { return () => name }\n',
+      'plain.js': use,
+      'default.js': `import require from './helper'\n${use}`,
+      'equals.ts': `import require = require('./helper')\n${use}`,
+    });
+    const listens = (file: string) => callsFrom(graph, file).filter((c) => c.endsWith('::listen'));
+    expect(listens('plain.js')).toEqual(['run -> factory.js:Server::listen']);
+    expect(listens('default.js')).toEqual([]);
+    expect(listens('equals.ts')).toEqual([]);
+  }, 120_000);
+
   it("keeps a package's call result bound to the package", async () => {
     const graph = await index({
       'package.json': JSON.stringify({ name: 'app', dependencies: { debug: '^4.0.0' } }),
