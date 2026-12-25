@@ -48,7 +48,7 @@ end.
 `,
 };
 
-describe('a bare call between a Pascal helper's methods', () => {
+describe('a bare call between two methods of a Pascal helper', () => {
   let root = '';
   let cg: CodeGraph | undefined;
 
