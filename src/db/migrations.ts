@@ -10,7 +10,7 @@ import { referenceNameTail, MEMBER_TAIL_SQL, MODULE_PARKED_SQL } from './referen
 /**
  * Current schema version
  */
-export const CURRENT_SCHEMA_VERSION = 25;
+export const CURRENT_SCHEMA_VERSION = 26;
 
 /**
  * Migration definition
@@ -503,6 +503,20 @@ CREATE TABLE synth_skips (
             names TEXT NOT NULL,
             FOREIGN KEY (owner) REFERENCES nodes(id) ON DELETE CASCADE
         );
+      `);
+    },
+  },
+  {
+    version: 26,
+    description: 'Drop three indexes other indexes already answer for',
+    up: (db) => {
+      // idx_nodes_file_line and idx_unresolved_from_name start with the same
+      // column, and SQLite reads those for both. 'failed' is nearly every row.
+      db.exec(`
+        DROP INDEX IF EXISTS idx_nodes_file_path;
+        DROP INDEX IF EXISTS idx_unresolved_from_node;
+        DROP INDEX IF EXISTS idx_unresolved_status;
+        CREATE INDEX IF NOT EXISTS idx_unresolved_pending ON unresolved_refs(status) WHERE status = 'pending';
       `);
     },
   },

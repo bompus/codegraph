@@ -77,8 +77,8 @@ const CALLS_OF_NAME = `SELECT e.id, e.source, e.target, e.line, e.col, e.metadat
 const FAILED_CALL_COLUMNS = 'SELECT id, from_node_id, line, col, reference_name, file_path, candidates FROM unresolved_refs';
 const FAILED_CALL_SITE = `${FAILED_CALL_COLUMNS} WHERE status = 'failed' AND reference_kind = 'calls' AND language = ?`;
 const FAILED_CALLS_OF_NAME = `${FAILED_CALL_SITE} AND name_tail = ?`;
-const FAILED_CALLS_BY = `${FAILED_CALL_COLUMNS} INDEXED BY idx_unresolved_from_node
-  WHERE from_node_id = ? AND status = 'failed' AND reference_kind = 'calls' AND language = ?`;
+const FAILED_CALLS_BY = `${FAILED_CALL_COLUMNS} INDEXED BY idx_unresolved_from_name
+  WHERE from_node_id = ? AND status = 'failed' AND reference_kind = 'calls' AND language = ? ORDER BY id`;
 
 /**
  * A flow finds a variable only through a constant's name, so a local (`count`,

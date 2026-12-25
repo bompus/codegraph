@@ -2,7 +2,7 @@
  * The dominant-file aggregation must stay one pass over the edges whatever the
  * planner's statistics say (#2571). `runMaintenance` samples them
  * (`analysis_limit=1000` + `PRAGMA optimize`), and a sample can under-count
- * nodes per file — `idx_nodes_file_path` at 6 where a full ANALYZE says 26.
+ * nodes per file — `idx_nodes_file_line` at 6 where a full ANALYZE says 26.
  * The plain join then started from nodes and, per node, walked every node in
  * its file and probed edges by (source, target): quadratic in nodes per file,
  * ~100 s on a repo with a generated R.java. The statistics below are the
@@ -22,8 +22,7 @@ const SAMPLED_STATS: Array<[string, string, string]> = [
   ['edges', 'idx_edges_provenance', '103526 51763'],
   ['edges', 'idx_edges_source_kind', '103526 9 6'],
   ['edges', 'idx_edges_target_kind', '103526 4 3'],
-  ['nodes', 'idx_nodes_file_line', '30684 26 1'],
-  ['nodes', 'idx_nodes_file_path', '30684 6'],
+  ['nodes', 'idx_nodes_file_line', '30684 6 1'],
   ['nodes', 'idx_nodes_kind', '30684 1535 6 1 1'],
   ['nodes', 'idx_nodes_language', '30684 1395'],
   ['nodes', 'idx_nodes_lower_name', '30684 3'],
@@ -79,13 +78,13 @@ describe('dominant file query plan (#2571)', () => {
 
     const fixed = plan(DOMINANT_FILE_SQL);
     expect(fixed[0]).toMatch(/^SCAN e\b/);
-    expect(fixed.join(' | ')).not.toMatch(/SEARCH m USING INDEX idx_nodes_file_path/);
+    expect(fixed.join(' | ')).not.toMatch(/SEARCH m USING INDEX idx_nodes_file_line/);
 
     // Control: on SQLite 3.51 a plain join takes the quadratic plan under these
     // statistics, which is what makes the assertions above discriminate. A
     // planner that costs it differently is no failure of this query.
     const plain = plan(DOMINANT_FILE_SQL.replace(/CROSS JOIN/g, 'JOIN')).join(' | ');
-    if (!/SEARCH m USING INDEX idx_nodes_file_path/.test(plain)) {
+    if (!/SEARCH m USING INDEX idx_nodes_file_line/.test(plain)) {
       console.warn(`dominant-file-plan: plain JOIN no longer takes the quadratic plan here (${plain})`);
     }
   });

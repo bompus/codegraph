@@ -3218,7 +3218,7 @@ export class QueryBuilder {
    * An ancestor outside the index (`React.Component`, `stream.Transform`, a
    * framework interface) leaves no edge, only this `extends` / `implements`
    * row, so it is the one record that such an ancestor exists (#1973).
-   * Chunked probe over `idx_unresolved_from_node`.
+   * Chunked probe over `idx_unresolved_from_name`.
    */
   getUnresolvedSupertypeSourcesAmong(nodeIds: Iterable<string>): Set<string> {
     return new Set(this.getUnresolvedReferenceNamesFrom(nodeIds, ['extends', 'implements']).keys());
@@ -3231,7 +3231,7 @@ export class QueryBuilder {
    * decorator imported from a framework (`@HostListener`, `@Cron`) or an
    * interface named in an `implements` clause. Pending rows count with failed
    * ones, as in {@link getUnresolvedSupertypeSourcesAmong}. Ids with no such row
-   * are absent from the map. Chunked probe over `idx_unresolved_from_node`.
+   * are absent from the map. Chunked probe over `idx_unresolved_from_name`.
    */
   getUnresolvedReferenceNamesFrom(nodeIds: Iterable<string>, kinds: readonly string[]): Map<string, string[]> {
     const unique = [...new Set(nodeIds)];
@@ -3802,7 +3802,7 @@ export class QueryBuilder {
   /**
    * {@link getUnresolvedReferencesFrom} for many nodes at once, limited to
    * `kinds`: a Go type's embeddings of types outside the index, say. Chunked
-   * probe over `idx_unresolved_from_node`.
+   * probe over `idx_unresolved_from_name`.
    */
   getUnresolvedReferencesFromNodes(nodeIds: Iterable<string>, kinds: readonly string[]): UnresolvedReference[] {
     const unique = [...new Set(nodeIds)];
@@ -3869,7 +3869,7 @@ export class QueryBuilder {
    * instantiates, extends, implements, overrides, type_of, returns,
    * decorates — exactly what {@link GraphTraverser.getImpactRadius} traverses.
    * `contains` is excluded: a parent containing a symbol does not *depend* on
-   * it. One indexed query (idx_nodes_file_path + idx_edges_target_kind).
+   * it. One indexed query (idx_nodes_file_line + idx_edges_target_kind).
    *
    * `skipTiers` leaves out the edges between two programs
    * ({@link CROSS_PROCESS_EDGE_SQL}). Test selection wants that: a frontend's
@@ -5172,8 +5172,8 @@ export class QueryBuilder {
     const lookups = [
       { column: 'name_tail', where: "status = 'failed'" },
       // idx_unresolved_failed_module_name; its leading `status` is the
-      // equality term that keeps the planner off idx_unresolved_status and
-      // idx_unresolved_name, which read hundreds of thousands of rows here.
+      // equality term that keeps the planner off idx_unresolved_name, which
+      // reads hundreds of thousands of rows here.
       { column: 'reference_name', where: MODULE_PARKED_SQL },
       // A member reference's member: idx_unresolved_failed_module_member, for
       // the same reason. A whole name is the lookup above's.
