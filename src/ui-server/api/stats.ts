@@ -87,11 +87,6 @@ export function blastScaleFor(
   return value;
 }
 
-/** Drop the memoised scale — for tests, which build a fresh index per case. */
-export function resetBlastScaleCache(): void {
-  cachedScale = null;
-}
-
 export function buildStats(cg: CodeGraph, projectRoot: string): unknown {
   const stats = cg.getStats();
   const build = cg.getIndexBuildInfo();

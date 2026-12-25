@@ -172,27 +172,6 @@ function declaredSupertypes(node: Node, context: ResolutionContext): string[] {
   return names;
 }
 
-/**
- * The types a Swift type node's own declaration conforms to that the project
- * only extends — `View` for `struct HomeView: View` when `extension View {}`
- * is all the index holds of it. Those conformances resolve to nothing (an
- * extension is not the type), yet the members the extensions add are the
- * conformer's: the supertype walk reads them from here. From the source, once
- * per node — the resolved edges it would otherwise come from do not exist.
- */
-export function swiftExtendedConformances(node: Node, context: ResolutionContext): string[] {
-  if (node.language !== 'swift') return [];
-  const memo = memoFor(context).conformances;
-  const hit = memo.get(node.id);
-  if (hit) return hit;
-  const names = declaredSupertypes(node, context).filter((name) => {
-    const typed = context.getNodesByName(name).filter((n) => n.language === 'swift' && TYPE_KINDS.has(n.kind));
-    return typed.length > 0 && typed.every((n) => isSwiftExtension(n, context));
-  });
-  memo.set(node.id, names);
-  return names;
-}
-
 /** Every type a Swift type inherits from or conforms to, as declared in the project — transitively, a few levels. */
 function inheritedTypeNames(typeName: string, context: ResolutionContext): ReadonlySet<string> {
   const memo = memoFor(context).inherited;
