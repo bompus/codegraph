@@ -55,6 +55,7 @@ import {
   readWriterLock,
   getWriterPidPath,
   assertNoRebuild,
+  isRebuildInProgress,
   releaseWriterLock,
   tryAcquireWriterLock,
   writerLockHeldMessage,
@@ -611,18 +612,26 @@ export class MCPServer {
   }
 
   /**
-   * Wait for the child this one replaces to release the writer lock, then take
-   * it and start watching. Polling, not a promotion message: the launcher's
-   * switch IS the release, so no protocol of its own is needed and a launcher
-   * that never switches simply leaves this child read-only.
+   * Wait for the child this one replaces, or for a full index of the project,
+   * to release the writer lock, then take it and start watching. Polling, not a
+   * promotion message: the launcher's switch IS the release, so no protocol of
+   * its own is needed and a launcher that never switches simply leaves this
+   * child read-only.
    */
   private awaitWriterHandover(writerRoot: string): void {
-    const deadline = Date.now() + WRITER_HANDOVER_WAIT_MS;
+    let deadline = Date.now() + WRITER_HANDOVER_WAIT_MS;
     const poll = (): void => {
-      if (this.writerLockRoot) return;
+      if (this.writerLockRoot || this.stopped) return;
+      if (isRebuildInProgress(writerRoot)) {
+        deadline = Date.now() + WRITER_HANDOVER_WAIT_MS;
+        setTimeout(poll, WRITER_HANDOVER_POLL_MS).unref();
+        return;
+      }
       if (tryAcquireWriterLock(writerRoot, 'direct').kind === 'acquired') {
         this.writerLockRoot = writerRoot;
         this.engine?.enableWatcherAfterHandover();
+        // A full index kept the project closed until now.
+        void this.engine?.ensureInitialized(this.projectPath ?? process.cwd());
         return;
       }
       if (Date.now() >= deadline) {
@@ -647,14 +656,15 @@ export class MCPServer {
     const writerRoot = resolveDaemonRoot(this.projectPath);
     let awaitHandover: string | null = null;
     if (writerRoot) {
-      assertNoRebuild(writerRoot);
-      const writer = tryAcquireWriterLock(writerRoot, 'direct');
-      if (writer.kind === 'taken') {
+      // While the project is being indexed the slot is the indexer's: tool calls
+      // say so, and the wait below ends when the index is done.
+      const writer = isRebuildInProgress(writerRoot) ? null : tryAcquireWriterLock(writerRoot, 'direct');
+      if (writer?.kind !== 'acquired') {
         // A refresh launcher's child finds the lock held by the child it is
         // replacing. Exiting would strand the client on the old build, so it
         // serves without a watcher and takes the lock when the outgoing child
         // releases it — still one writer at a time.
-        if (process.env[WRITER_LOCK_DEFER_ENV] !== '1') {
+        if (writer && process.env[WRITER_LOCK_DEFER_ENV] !== '1' && !isRebuildInProgress(writerRoot)) {
           const msg = writerLockHeldMessage(writer.existing, writer.pidPath);
           process.stderr.write(`[CodeGraph MCP] ${msg}\n`);
           process.exit(1);

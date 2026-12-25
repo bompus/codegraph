@@ -227,7 +227,7 @@ describe('read commands while another process writes the index (#2913)', () => {
       expect(result?.status, result?.stderr).toBe(0);
       expect(result?.stdout).toMatch(command.answer);
       // Mid-rebuild, the answer comes from a graph still being built.
-      if (locks === 'rebuild') expect(result?.stderr).toContain('An index rebuild ("codegraph index") is running in another process');
+      if (locks === 'rebuild') expect(result?.stderr).toContain('A full index ("codegraph init" or "codegraph index") is running in another process');
       // The command repaired nothing: the bulk load's indexes are still down.
       expect(afterInsert).toEqual(dropped);
     },
