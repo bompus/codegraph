@@ -2,7 +2,8 @@
 /**
  * Compile the built CLI (`dist/`) ahead of time into one program for this
  * platform: `dist/compiled/codegraph` (`codegraph.exe` on Windows). Run
- * `npm run build` and `npm run build:kernel` first.
+ * `npm run build` and `npm run build:kernel` first, and write
+ * `dist/build-revision.json` before this when the deployment uses one.
  *
  * The program holds the CLI, its worker threads, `schema.sql` and
  * `package.json`. It loads the native kernel from the checkout or deployment it
@@ -76,6 +77,9 @@ try {
   if (built.status !== 0) throw new Error(`bun build failed\n${built.stderr ?? built.error}`);
   mkdirSync(outDir, { recursive: true });
   renameSync(path.join(stage, path.basename(program)), program);
+  // The reloading launcher runs the program only when this names the deployed revision.
+  const revision = path.join(stage, 'dist', 'build-revision.json');
+  if (existsSync(revision)) renameSync(revision, path.join(outDir, 'build-revision.json'));
 } finally {
   rmSync(stage, { recursive: true, force: true });
 }

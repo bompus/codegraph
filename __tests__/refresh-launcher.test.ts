@@ -229,6 +229,17 @@ describe("isolated MCP refresh launcher", () => {
     30000,
   );
 
+  it("runs the JavaScript when the compiled program is not from the deployed revision", async () => {
+    const proxy = await start();
+    const compiled = join(proxy.directory, "dist", "compiled");
+    mkdirSync(compiled);
+    writeFileSync(join(compiled, process.platform === "win32" ? "codegraph.exe" : "codegraph"), "not a program");
+    writeFileSync(join(compiled, "build-revision.json"), JSON.stringify({ revision: A }));
+    proxy.deploy(B);
+    expect((await proxy.call(1)).error).toBeUndefined();
+    expect(proxy.stderr()).toContain(`Serving revision ${B}`);
+  });
+
   it("replaces the child on the same client connection, preserving IDs and initialization", async () => {
     const server = await start();
     const before = (await server.call(1)).result.structuredContent;

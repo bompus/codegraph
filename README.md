@@ -111,7 +111,7 @@ Compared with upstream `main` at `cd04b21a` (after v1.6.2), re-checked against t
 | Inferred links kept current on sync | Rebuilt inside the sync | Rebuilt once edits pause | Links inferred from events, callbacks, React re-renders, function pointers and similar dispatch are rebuilt after a sync, so the graph ends where a full index would. Upstream's refresh ([#2033](https://github.com/colbymchenry/codegraph/pull/2033)) runs inside each sync that touches an inferred link. The fork runs the same full refresh after edits pause, so a save is indexed without waiting the 3–5 s synthesis takes on a large repository; until the refresh runs, an inferred link can be missing, or stale when its registration moved to another file. |
 | Devin | — | ✓ | `codegraph install` can wire up Devin (CLI and Desktop). |
 | Reloading MCP launcher | — | ✓ (opt-in) | A long-running MCP server picks up a new build without the agent reconnecting. |
-| Compiled program | — | ✓ (opt-in) | `npm run build:aot` compiles the CLI ahead of time with Bun 1.5.0 or newer. The reloading launcher runs the program when the deployment has one. |
+| Compiled program | — | ✓ (opt-in) | `npm run build:aot` compiles the CLI ahead of time with Bun 1.5.0 or newer. The reloading launcher runs the program when it was compiled from the deployed revision. |
 | Build revision in version output | — | ✓ (stamped builds) | `codegraph --version` and `status --json` report the source revision when the build carries `dist/build-revision.json`. A deploy step writes that file; `npm run build` does not, so a plain source build reports the package version. |
 
 ### Parsing, resolution and languages

@@ -58,6 +58,7 @@ describe('codegraph version affordances', () => {
       const moduleDir = path.join(root, 'dist', 'mcp');
       fs.mkdirSync(moduleDir, { recursive: true });
       fs.copyFileSync(path.resolve(__dirname, '../dist/mcp/version.js'), path.join(moduleDir, 'version.js'));
+      fs.copyFileSync(path.resolve(__dirname, '../dist/compiled.js'), path.join(root, 'dist', 'compiled.js'));
       fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ version: '1.6.0' }));
       const modulePath = path.join(moduleDir, 'version.js');
       const stamp = path.join(root, 'dist', 'build-revision.json');

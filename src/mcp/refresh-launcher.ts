@@ -7,7 +7,7 @@
 import { EARLY_PPID } from "./early-ppid";
 import { spawn, ChildProcessWithoutNullStreams } from "child_process";
 import { existsSync, readFileSync } from "fs";
-import { join, resolve } from "path";
+import { dirname, join, resolve } from "path";
 import { createInterface } from "readline";
 import { isDeepStrictEqual } from "util";
 import { parseHostPpid, parsePpidPollMs, supervisionLostReason } from "./ppid-watchdog";
@@ -38,16 +38,23 @@ function parse(line: string): Message | null {
   }
 }
 
-function revisionAt(directory: string): string {
-  const value = JSON.parse(readFileSync(join(directory, "dist", "build-revision.json"), "utf8"));
+function revisionAt(directory: string, folder = "dist"): string {
+  const value = JSON.parse(readFileSync(join(directory, folder, "build-revision.json"), "utf8"));
   if (!/^[a-f0-9]{40}$/.test(value.revision)) throw new Error("Missing valid deployment revision");
   return value.revision;
 }
 
-/** How to start the deployment's CLI: its compiled program when it has one, else its JavaScript. */
-function deployedCli(directory: string): [string, ...string[]] {
+/**
+ * How to start the deployment's CLI: its compiled program when that was built
+ * from the deployed revision, else its JavaScript.
+ */
+function deployedCli(directory: string, revision: string): [string, ...string[]] {
   const compiled = join(directory, COMPILED_PROGRAM);
-  if (existsSync(compiled)) return [compiled];
+  try {
+    if (existsSync(compiled) && revisionAt(directory, dirname(COMPILED_PROGRAM)) === revision) return [compiled];
+  } catch {
+    /* no revision beside the program: it was compiled before the deployment was stamped */
+  }
   return [
     process.execPath,
     "--disable-warning=ExperimentalWarning",
@@ -75,7 +82,7 @@ class Backend {
     directory: string,
     args: string[],
   ) {
-    const [program, ...programArgs] = deployedCli(directory);
+    const [program, ...programArgs] = deployedCli(directory, revision);
     this.child = spawn(
       program,
       [...programArgs, ...args],
