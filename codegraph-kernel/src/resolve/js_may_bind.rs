@@ -21,9 +21,9 @@ fn is_name_byte(b: u8) -> bool {
 /// a declared name follows its keyword, or a comma when it has no value.
 pub(super) fn names_that_may_bind(text: &str) -> HashSet<Box<str>> {
     let bytes = text.as_bytes();
-    // `import { a, b as c } from '…'`: with no paren and no `=`, nothing in
-    // the clause is a parameter or a declarator.
-    let mut imports = re!(r#"(?m)^[ \t]*import(?-u:\b)[^;'"()=]*['"]"#)
+    // `import d, { a, b as c } from '…'`, `import * as ns from '…'`: the names
+    // in the clause are imports. Any other text after `import` is read as code.
+    let mut imports = re!(r#"(?m)^[ \t]*import\s+(?:type\s+)?(?:[\w$]+\s*,?\s*)?(?:\*\s*as\s+[\w$]+\s*|\{[\w$\s,]*\}\s*)?from\s*['"]"#)
         .find_iter(text)
         .map(|m| m.range())
         .collect::<Vec<_>>()
@@ -104,6 +104,7 @@ mod tests {
             "function f(...x) {}", "function f({ x }) {}", "function f({ x }: P) {}", "function f(x /* c */) {}", "function f(x // c\n) {}",
             "function f(\n  // c\n  x\n) {}", "x => 1", "x\u{a0}=> 1", "async x => 1", "(x) => 1", "try {} catch (x) {}", "class A { constructor(private x: T) {} }", "class A { m(x) {} }",
             "type T = (x: A) => B", "import a from 'a'; function f(x) {}", "import { x } from 'a';\nfunction f({ x }) {}", "class x {}", "enum x {}",
+            "const o = {\n  import: true\n}\nlet x!: Pick<T, 'a'>\nx()", "const env =\n  import.meta.env\nlet x: 'a' | 'b';\nx()", "/*\n  import note\n*/\nlet x: 'a' | 'b';\nx()",
         ] {
             assert!(names_that_may_bind(text).contains("x"), "{text}");
         }
@@ -111,7 +112,7 @@ mod tests {
 
     #[test]
     fn an_imported_name_that_is_only_used_is_not() {
-        let text = "import x from 'a';\nimport { x } from 'a';\nimport {\n  a,\n  x,\n} from \"a\";\nimport type { x } from 'a'\n\
+        let text = "import x from 'a';\nimport { x } from 'a';\nimport {\n  a,\n  x,\n} from \"a\";\nimport type { x } from 'a'\nimport d, { a as b, x } from 'a'\nimport * as x from 'a'\n\
             x();\nx.y(1, x.z, x(2));\nconst b = x`t` + x[0];\nyield* x.gen(function* () {});\nnew x();\nconst c: x.T<x.U> = x<V>();\n";
         assert!(!names_that_may_bind(text).contains("x"));
     }
