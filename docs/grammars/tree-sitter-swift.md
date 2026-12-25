@@ -1,4 +1,4 @@
-# tree-sitter-swift — provenance & the scanner patch
+# tree-sitter-swift — provenance & the patch
 
 The kernel's vendored C (`codegraph-kernel/grammars/swift/`) is the `src/` of
 the [alex-pinkus/tree-sitter-swift](https://github.com/alex-pinkus/tree-sitter-swift)
@@ -6,12 +6,12 @@ the [alex-pinkus/tree-sitter-swift](https://github.com/alex-pinkus/tree-sitter-s
 `src/extraction/wasm/tree-sitter-swift.wasm` is built from (see
 `docs/design/swift-kernel-port-checklist.md` §Grammar prep for why the
 tarball and not the tag) — with the patch in `tree-sitter-swift.patch`
-applied to `src/scanner.c`. Both the kernel's copy and the wasm are built from
-the patched scanner.
+applied to `src/scanner.c`, and to one rule in `src/grammar.json` and
+`src/parser.c`.
 
 | file | upstream sha256 | patched sha256 |
 |---|---|---|
-| `src/parser.c` | `1d332e60ec28e6b398db36e06bf05414061dfbbd3e981b33ff1edfd5159e3e08` | unchanged |
+| `src/parser.c` | `1d332e60ec28e6b398db36e06bf05414061dfbbd3e981b33ff1edfd5159e3e08` | `1b61ceb2a8f07d126aa3931ab8767ff405897f7e486330269cd007f739bfd8ac` |
 | `src/scanner.c` | `b0abca0bb8d9e34da210ef0fac14f67c4fb40cb2625c4e51bd42ea80ac59d1b1` | `c4f30429af024fbb1f5641bf98c1dfcf1857f390a9699634e4d4baba80c222c5` |
 
 (sha256 of the files as the tarball ships them, LF line endings.)
@@ -45,6 +45,16 @@ It also carries upstream's commit `0c5444e4` ("Fix out-of-bounds read when a
 compiler directive ends the input"), which is in no release yet. A directive
 such as `#endif` followed by a NUL or the end of the file was matched on, past
 the end of its string.
+
+**A line of a multi-line string that ends in a backslash, with CRLF line
+endings.** The rule for an escaped character, `_escaped_identifier`, took a
+backslash and a line feed, which continues the line, but not a backslash and a
+carriage return. The string broke there, and declarations around and below it
+could be lost. The rule now takes the carriage return too. In `src/parser.c` that
+is one entry in the lexer's table (`'\r', 1805,`), written by hand; upstream
+CodeGraph checked that `tree-sitter generate` writes the same one. A file with no
+carriage return right after a backslash gets the tree it got before.
+`__tests__/swift-crlf-string-continuation.test.ts` covers it.
 
 ## Rebuild
 

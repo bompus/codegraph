@@ -394,6 +394,8 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `codegraph init` and `codegraph index` no longer fail with "database is locked", leaving an incomplete index, when an agent's CodeGraph server starts or answers a call, or `codegraph sync` runs, while the full index is being built. Calls made meanwhile say that the index is being built.
 - `codegraph init` and `codegraph index` no longer stop with "store worker: database is locked", leaving an empty index, when another process, such as `codegraph status` or an agent's server, has the database open at the moment a first index starts. (#3864)
 - A C function whose return type is written as a macro (`API(int) next(void)`) is no longer lost below a line that ends in a `//` comment in a file with Windows line endings. Re-index such projects to pick it up. (#3866)
+- In Swift files with Windows line endings, a multi-line string with a line that ends in `\` no longer hides the types and functions around and below it. Re-index such projects to pick them up. (#3870)
+- In Ruby files with Windows line endings, a call on a parameter is linked again when the parameter list runs over several lines and has a comment in it. Re-index such projects to pick it up. (#3869)
 - A CodeGraph server without the shared daemon (`CODEGRAPH_NO_DAEMON=1`) that starts during `codegraph index` no longer exits: it serves the project as soon as the index is done.
 - On Windows, Git sync hooks from older installs are recognized across drive-letter casing and short directory names.
 
