@@ -437,30 +437,29 @@ function rowToBinding(r: Record<string, unknown>): Binding {
 }
 
 /**
- * Files ranked by edges between two of their own symbols — the input to
- * `getDominantFile`. CROSS JOIN pins the loop order to edges first, then a
- * lookup by id for each end: one pass over the edges whatever the statistics
- * say. With a plain JOIN the planner may start from nodes and, for each node,
- * walk every node in its file and probe edges by (source, target) — quadratic
- * in nodes per file. Sampled stats (`analysis_limit` + `PRAGMA optimize`) can
- * under-count nodes per file and pick that plan, and a few huge files (a
- * generated R.java) then cost ~100 s (#2571). Ties go to the path, so the
- * plan never decides between equal counts.
- *
- * Every file, not a top-N window: the test and generated files the caller
- * drops can fill any window, and then the real dominant file, or its
- * runner-up, was never among the rows (#2578). The window saved nothing
- * either: ORDER BY needs every group, so the aggregate runs to the end
- * whatever the LIMIT; only the rows handed back differ, one per file.
+ * Files ranked by the edges that start in them: at least as many as stay in the
+ * file, which is what `computeDominantFile` ranks by. One pass over an index of
+ * the edges, then one lookup per symbol, where counting every file exactly takes
+ * two lookups per edge (#1864). CROSS JOIN keeps the plan in that order whatever
+ * the statistics say (#2571). Ties go to the path. Every file, not a top-N
+ * window: the test and generated files the caller drops can fill any window
+ * (#2578).
  */
 export const DOMINANT_FILE_SQL = `
-  SELECT n.file_path AS file_path, COUNT(*) AS edge_count
-  FROM edges e
-  CROSS JOIN nodes n ON e.source = n.id
-  CROSS JOIN nodes m ON e.target = m.id
-  WHERE n.file_path = m.file_path
+  SELECT n.file_path AS file_path, SUM(s.edge_count) AS most
+  FROM (SELECT source, COUNT(*) AS edge_count FROM edges GROUP BY source) s
+  CROSS JOIN nodes n ON n.id = s.source
   GROUP BY n.file_path
-  ORDER BY edge_count DESC, n.file_path
+  ORDER BY most DESC, n.file_path
+`;
+
+/** The edges between two symbols of one file. CROSS JOIN: see {@link DOMINANT_FILE_SQL}. */
+export const IN_FILE_EDGES_SQL = `
+  SELECT COUNT(*) AS edge_count
+  FROM nodes n
+  CROSS JOIN edges e ON e.source = n.id
+  CROSS JOIN nodes m ON m.id = e.target
+  WHERE n.file_path = ? AND m.file_path = n.file_path
 `;
 
 /**
@@ -566,6 +565,7 @@ export class QueryBuilder {
     getNodeSpansByFile?: SqliteStatement;
     getAllNodeNames?: SqliteStatement;
     getDominantFile?: SqliteStatement;
+    getInFileEdges?: SqliteStatement;
     getChangeStamp?: SqliteStatement;
     getTopRouteFile?: SqliteStatement;
     unseenName?: SqliteStatement;
@@ -1611,8 +1611,8 @@ export class QueryBuilder {
    * boosting a test file's directory would be a misfire.
    *
    * The answer depends only on the graph, never on the query, and the
-   * aggregation behind it scans every edge — seconds on a large index, paid
-   * by every generic explore (#1864). So it is memoized per database change
+   * aggregation behind it scans every edge, for every generic explore
+   * (#1864). So it is memoized per database change
    * stamp: recomputed only after something wrote to the database.
    */
   getDominantFile(): { filePath: string; edgeCount: number; nextEdgeCount: number } | null {
@@ -1660,23 +1660,30 @@ export class QueryBuilder {
       // protobuf stub) outranks the real `server/etcdserver/server.go`
       // (470 edges) by 4×, and the boost would push the agent toward
       // generated code.
-      // Edges-first and tie-broken by path on purpose: see DOMINANT_FILE_SQL (#2571).
       this.stmts.getDominantFile = this.db.prepare(DOMINANT_FILE_SQL);
     }
-    const rows = this.stmts.getDominantFile.all() as Array<{ file_path: string; edge_count: number }>;
-    // The first two files the filter keeps, in rank order: the dominant file
-    // and its runner-up. Filtering a 20-row window instead returned null once
-    // 20 test files outranked the real code, and an understated runner-up
-    // (0) once 19 did, which passes the caller's "3x the next file" test for
-    // a file that is not dominant at all (#2578).
+    this.stmts.getInFileEdges ??= this.db.prepare(IN_FILE_EDGES_SQL);
+    const rows = this.stmts.getDominantFile.all() as Array<{ file_path: string; most: number }>;
+    // The two files with the most edges of those the filter keeps: the dominant
+    // file and its runner-up. Files come by the most they can have, so once that
+    // is below the runner-up's count, no later file can take a place. Filtering
+    // a 20-row window instead returned null once 20 test files outranked the
+    // real code, and an understated runner-up (0) once 19 did, which passes the
+    // caller's "3x the next file" test for a file that is not dominant at all
+    // (#2578).
     const kept: Array<{ file_path: string; edge_count: number }> = [];
-    for (let i = 0; i < rows.length && kept.length < 2; i += DOMINANT_FILE_BATCH) {
+    const settled = (most: number): boolean => kept.length === 2 && most < kept[1]!.edge_count;
+    for (let i = 0; i < rows.length && !settled(rows[i]!.most); i += DOMINANT_FILE_BATCH) {
       const batch = rows.slice(i, i + DOMINANT_FILE_BATCH);
       const generated = this.getGeneratedPathsAmong(batch.map(r => r.file_path));
-      for (const r of batch) {
-        if (isLowValueFile(r.file_path, generated)) continue;
-        kept.push(r);
-        if (kept.length === 2) break;
+      for (const { file_path, most } of batch) {
+        if (settled(most)) break;
+        if (isLowValueFile(file_path, generated)) continue;
+        const { edge_count } = this.stmts.getInFileEdges.get(file_path) as { edge_count: number };
+        if (edge_count === 0) continue;
+        kept.push({ file_path, edge_count });
+        kept.sort((a, b) => b.edge_count - a.edge_count || (a.file_path < b.file_path ? -1 : 1));
+        kept.length = Math.min(kept.length, 2);
       }
     }
     if (kept.length === 0 || kept[0]!.edge_count < 20) return null;
