@@ -755,6 +755,7 @@ mod pipeline;
 mod file_refs;
 mod rust_modules;
 mod rust_scope;
+mod shared_trees;
 mod rust_crates;
 mod awaited;
 mod iteration;
@@ -1130,6 +1131,9 @@ pub struct KernelResolver {
     file_cache: FileCache,
     /// Trees the iteration and guard inference walk, by language and file.
     tree_cache: TreeCache,
+    /// Trees other threads' resolvers parsed, or are parsing (see shared_trees.rs).
+    /// Opened by the first parse: a resolver that parses nothing keeps none alive.
+    shared_trees: Option<Arc<shared_trees::SharedTrees>>,
     /// `use` text per Rust module body, with the source it was read from (rust_paths.rs).
     rust_use_texts: Lru<(Rc<SourceFile>, UseTexts)>,
     /// The last reference's own line read and split (see RefLine): one
@@ -1431,6 +1435,7 @@ impl KernelResolver {
             file_cache: FileCache::new(1024),
             ref_line: None,
             tree_cache: TreeCache::new(32),
+            shared_trees: None,
             rust_use_texts: Lru::new(1024),
         })
     }
@@ -1448,6 +1453,7 @@ impl KernelResolver {
         self.table.take();
         self.file_cache.clear();
         self.tree_cache.clear();
+        self.shared_trees = None;
         self.rust_use_texts.clear();
         self.ref_line = None;
         self.bindings_cache.clear();

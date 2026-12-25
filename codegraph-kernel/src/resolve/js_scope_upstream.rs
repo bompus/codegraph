@@ -110,7 +110,7 @@ impl KernelResolver {
             }
         }
         let script = String::from_utf8(bytes).ok()?;
-        let tree = crate::tree::parse_with_cached_parser(&script, "typescript").ok().map(Rc::new);
+        let tree = self.shared_trees.get_or_insert_with(super::shared_trees::SharedTrees::open).parse(&script, "typescript").map(Rc::new);
         self.tree_cache.put(key, (source.clone(), tree.clone()));
         tree
     }
