@@ -139,7 +139,8 @@ describe('synthesis passes of a sync on worker threads', () => {
       const send = pool.runSynthPass.bind(pool);
       pool.runSynthPass = (name) => {
         const sent = send(name);
-        if (name === 'jsxEdges') void workers[0]!.terminate();
+        // What a dead worker does to the pool, without ending one by force, which can crash Windows (worker-teardown.ts).
+        if (name === 'jsxEdges') (pool as unknown as { fail(err: Error): void }).fail(new Error('a worker died'));
         return sent;
       };
       try {
@@ -147,7 +148,7 @@ describe('synthesis passes of a sync on worker threads', () => {
       } finally {
         spy.mockRestore();
       }
-      expect(aliveAtRetry.every((n) => n === 0)).toBe(true);
+      expect(aliveAtRetry).toEqual([0]);
     });
   }, 60_000);
 
