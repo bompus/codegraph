@@ -397,8 +397,8 @@ class TemplateInstantiations {
   /** The typed fixture a gtest `TYPED_TEST` body is a member of, with `TypeParam` as its first parameter. */
   private typedTestTemplate(caller: Node): Template | null {
     if (caller.kind !== 'function' || !/^TYPED_TEST(?:_P)?$/.test(caller.name)) return null;
-    const head = this.lines(caller.filePath).slice(caller.startLine - 1, caller.startLine + 1).join(' ');
-    const fixture = /\bTYPED_TEST(?:_P)?\s*\(\s*((?:::\s*)?[A-Za-z_]\w*(?:\s*::\s*[A-Za-z_]\w*)*)\s*,/.exec(head)?.[1];
+    const head = cppCodeText(this.lines(caller.filePath).slice(caller.startLine - 1, caller.startLine + 9).join('\n').slice(caller.startColumn));
+    const fixture = /^\s*TYPED_TEST(?:_P)?\s*\(\s*((?:::\s*)?[A-Za-z_]\w*(?:\s*::\s*[A-Za-z_]\w*)*)\s*,/.exec(head)?.[1];
     const found = fixture && this.fixtureClass(fixture, {
       filePath: caller.filePath, line: caller.startLine, column: 0, fromNodeId: caller.id, scope: scopeOf(caller.qualifiedName), templates: [], parameters: new Set(),
     });

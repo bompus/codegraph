@@ -55,6 +55,16 @@ describe('the types of a typed suite', () => {
     expect(reached(cg)).toEqual(['TYPED_TEST: A::Go']);
   });
 
+  it.each([
+    ['a named argument', ['TYPED_TEST(/*fixture=*/Suite, Works) { TypeParam::Go(); }']],
+    ['a comment on each line', ['TYPED_TEST(  // the fixture, (first)', '    Suite,  // its name', '    Works) { TypeParam::Go(); }']],
+    ['another test on its line', ['TYPED_TEST(Other, First) { } TYPED_TEST(Suite, Works) { TypeParam::Go(); }']],
+  ])('reach a test with %s', async (_what, test) => {
+    const other = 'template <typename T> class Other : public ::testing::Test {};';
+    const { cg } = await indexed({ 'all.cc': lines('#include <gtest/gtest.h>', A, FIXTURE, other, 'TYPED_TEST_SUITE(Suite, ::testing::Types<A>);', ...test) });
+    expect(reached(cg)).toEqual(['TYPED_TEST: A::Go']);
+  });
+
   it('are read past a long comment in the list', async () => {
     const { cg } = await indexed({ 'all.cc': lines('#include <gtest/gtest.h>', A, FIXTURE, `using Listed = ::testing::Types<  // ${'left out for now '.repeat(40)}`, '  A>;', 'TYPED_TEST_SUITE(Suite, Listed);', TEST) });
     expect(reached(cg)).toEqual(['TYPED_TEST: A::Go']);
