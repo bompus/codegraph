@@ -303,6 +303,9 @@ export const users = new Elysia({ prefix: '/users' })
 
   it('reads routes a function above the instance registers on it', async () => {
     expect(names("import { Elysia } from 'elysia'\nfunction register() { app.get('/x', h) }\nconst app = new Elysia({ prefix: '/api' })\nregister()\n")).toEqual(['GET /api/x']);
+    // Nor does a nested instance of the name, in a function called that or in a callback, stand for the module's.
+    expect(names("import { Elysia } from 'elysia'\nfunction one() { app.get('/x', h) }\nfunction app() {\n  const app = new Elysia()\n  return app.get('/y', h)\n}\n")).toEqual(['GET /y']);
+    expect(names("import { Elysia } from 'elysia'\nfunction register() { app.get('/x', h) }\nexport const app = new Elysia({ prefix: '/api' }).use(() => { const app = new Elysia({ prefix: '/sub' }); return app.get('/y', h) })\n")).toContain('GET /api/x');
     // Not on a name another function keeps to itself.
     expect(names("import { Elysia } from 'elysia'\nfunction one() { app.get('/x', h) }\nfunction two() {\n  const app = new Elysia()\n  return app.get('/y', h)\n}\n")).toEqual(['GET /y']);
   });

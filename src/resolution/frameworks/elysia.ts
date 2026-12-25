@@ -72,6 +72,9 @@ const LINK = /\s*!?\s*\??\.\s*([A-Za-z_$][\w$]*)\s*(?:<[^()]*?>\s*)?\(/y;
 const TOP_LEVEL_DECL =
   /^(?:export[ \t]+)?(?:default[ \t]+)?(?:declare[ \t]+)?(?:async[ \t]+)?(?:const|let|var|function[ \t]*\*?|class)[ \t]+([A-Za-z_$][\w$]*)|^export[ \t]+default\b/gm;
 
+/** What stands before the `new Elysia(` a module's own variable holds; a nested one is indented or in a body. */
+const TOP_LEVEL_BINDING = /(?:^|\n)(?:export[ \t]+)?(?:const|let|var)[ \t]+([A-Za-z_$][\w$]*)\s*(?::[^=;]*)?=\s*(?:await\s+)?$/;
+
 /** A function argument: an arrow (with or without parentheses) or a `function`. */
 const FUNCTION_ARG = /^\s*(?:async\s*)?(?:\([^()]*\)|[A-Za-z_$][\w$]*)\s*(?::[^=]*?)?=>|^\s*(?:async\s+)?function\b/;
 
@@ -347,8 +350,8 @@ function walkElysia(safe: string): ElysiaFile {
     if (from === 0) {
       // A function above `const app = new Elysia()` runs after it, and can register routes on it.
       for (const m of search.matchAll(re)) {
-        const bound = m[1] === undefined ? null : boundName(safe, m.index);
-        if (bound && bound === ownerAt(m.index)) local.set(bound, instanceScope(m.index, m[0].length));
+        const bound = m[1] === undefined ? undefined : TOP_LEVEL_BINDING.exec(safe.slice(Math.max(0, m.index - 240), m.index))?.[1];
+        if (bound) local.set(bound, instanceScope(m.index, m[0].length));
       }
     }
     re.lastIndex = from;
