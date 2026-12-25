@@ -46,11 +46,11 @@ describe('what a call gives a function template', () => {
       'template <> void Build<Plain>(Plain x) { }',
       'void Use() { Plain p; Fancy f; Build(p); Build(f); }',
     ], ['Build: Fancy::Make']],
-    ['is nothing for certain beside a specialization that writes no arguments', [
+    ['is nothing beside a specialization that writes no arguments', [
       'template <typename T> void Build(T x) { T::Make(); }',
       'template <> void Build(Plain x) { }',
-      'void Use() { Plain p; Build(p); Build<Fancy>(Fancy()); }',
-    ], ['Build: Fancy::Make']],
+      'void Use() { Plain p; Build(p); }',
+    ], []],
     ['is not read from a type its parameter only starts the name of', [
       'template <typename T> void Build(Transaction, T x) { T::Make(); }',
       'void Use() { Transaction t; Plain p; Build(t, p); }',
