@@ -500,8 +500,8 @@ impl KernelResolver {
         Some((key, point))
     }
 
-    /// The value the last declarator of `root` on the binding's line that the
-    /// call sees gives it, `let n = 0, ob = make()`, as `= make();`. The tree
+    /// The value the declarator of `root` nearest before the call, of those on
+    /// the binding's line that the call sees, gives it, `let n = 0, ob = make()`, as `= make();`. The tree
     /// tells one from a comma in a pattern, an argument or a type. The outer
     /// None: the file can't be read this way.
     pub(super) fn seen_declarator_value(&mut self, binding: &KBinding, root: &str, r: &ResolveRefIn) -> Option<Option<String>> {
@@ -512,7 +512,8 @@ impl KernelResolver {
         let last = index.by_name.get(root).into_iter().flatten()
             .filter(|fact| fact.start.row == row && fact.scope.is_none_or(|(start, end)| call >= start && call < end))
             .filter_map(|fact| Some((fact.start, fact.value.clone()?)))
-            .max_by_key(|(start, _)| *start);
+            // The last written before the call; a `var` can also be one its function gives further on.
+            .max_by_key(|(start, _)| (*start <= call, *start));
         Some(last.map(|(_, value)| format!("= {};", &index.source.text()[value])))
     }
 
