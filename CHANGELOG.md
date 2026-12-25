@@ -387,6 +387,8 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A full index links names imported from a folder at the project root, such as `import { resolve } from 'lib/utils'`, when the path itself can't be followed. Only a sync did, so those links came and went with the file's last change.
 - On Windows, indexing no longer stops partway in rare cases with exit code 0xC0000409 and a `UV_HANDLE_CLOSING` assertion.
 - `codegraph init` and `codegraph index` no longer fail with "database is locked", leaving an incomplete index, when an agent's CodeGraph server starts or answers a call, or `codegraph sync` runs, while the full index is being built. Calls made meanwhile say that the index is being built.
+- `codegraph init` and `codegraph index` no longer stop with "store worker: database is locked", leaving an empty index, when another process, such as `codegraph status` or an agent's server, has the database open at the moment a first index starts. (#3864)
+- A C function whose return type is written as a macro (`API(int) next(void)`) is no longer lost below a line that ends in a `//` comment in a file with Windows line endings. Re-index such projects to pick it up. (#3866)
 - A CodeGraph server without the shared daemon (`CODEGRAPH_NO_DAEMON=1`) that starts during `codegraph index` no longer exits: it serves the project as soon as the index is done.
 - On Windows, Git sync hooks from older installs are recognized across drive-letter casing and short directory names.
 
