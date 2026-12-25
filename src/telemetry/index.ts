@@ -24,6 +24,7 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
+import { installRoot } from '../compiled';
 import * as os from 'os';
 import { randomUUID } from 'crypto';
 
@@ -177,7 +178,7 @@ function parseLines(text: string): BufferLine[] {
  * and each one started in a fresh home folder (a test sandbox, an agent's scratch
  * directory) as a machine never seen before.
  */
-export function isSourceCheckout(root: string = path.resolve(__dirname, '..', '..')): boolean {
+export function isSourceCheckout(root: string = installRoot): boolean {
   try {
     if (fs.existsSync(path.join(root, '.git'))) return true;
     return fs.existsSync(path.join(root, 'tsconfig.json')) && fs.existsSync(path.join(root, 'src'));

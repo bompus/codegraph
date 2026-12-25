@@ -79,6 +79,8 @@ npm link               # puts `codegraph` on your PATH
 codegraph install      # wires CodeGraph into your agents
 ```
 
+With Bun 1.5.0 or newer, `npm run build:aot` then compiles the CLI into one program for your platform, `dist/compiled/codegraph`. It answers `codegraph explore` about 30% faster than the same build on Bun and uses less memory ([figures](docs/benchmarks/compiled-program-2026-12-25.md)). Link to it from a folder on your PATH, but leave the file where it is: it loads the native kernel from this checkout. `npm run build` removes it, so compile again after each build. It leaves out the browser viewer. Bun calls its ahead-of-time compiler experimental.
+
 Later-exported TypeScript and JavaScript store actions are read from AST export facts, including files with LF, CRLF or CR line endings.
 
 Then run `codegraph init` in each project, as in [Get Started](#get-started). Indexes built by upstream releases should be rebuilt (`codegraph index --force`), because the fork writes tables and node kinds that upstream does not.
@@ -109,6 +111,7 @@ Compared with upstream `main` at `cd04b21a` (after v1.6.2), re-checked against t
 | Inferred links kept current on sync | Rebuilt inside the sync | Rebuilt once edits pause | Links inferred from events, callbacks, React re-renders, function pointers and similar dispatch are rebuilt after a sync, so the graph ends where a full index would. Upstream's refresh ([#2033](https://github.com/colbymchenry/codegraph/pull/2033)) runs inside each sync that touches an inferred link. The fork runs the same full refresh after edits pause, so a save is indexed without waiting the 3–5 s synthesis takes on a large repository; until the refresh runs, an inferred link can be missing, or stale when its registration moved to another file. |
 | Devin | — | ✓ | `codegraph install` can wire up Devin (CLI and Desktop). |
 | Reloading MCP launcher | — | ✓ (opt-in) | A long-running MCP server picks up a new build without the agent reconnecting. |
+| Compiled program | — | ✓ (opt-in) | `npm run build:aot` compiles the CLI ahead of time with Bun 1.5.0 or newer. The reloading launcher runs the program when it was compiled from the deployed revision. |
 | Build revision in version output | — | ✓ (stamped builds) | `codegraph --version` and `status --json` report the source revision when the build carries `dist/build-revision.json`. A deploy step writes that file; `npm run build` does not, so a plain source build reports the package version. |
 
 ### Parsing, resolution and languages

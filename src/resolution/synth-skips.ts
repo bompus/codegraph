@@ -14,6 +14,7 @@
 import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
+import { compiledFingerprint } from '../compiled';
 import { CodeGraphPackageVersion } from '../mcp/version';
 
 /**
@@ -24,6 +25,8 @@ import { CodeGraphPackageVersion } from '../mcp/version';
  * changes with any edit.
  */
 function codeFingerprint(): string {
+  // A compiled program has no modules on disk to read.
+  if (compiledFingerprint !== null) return compiledFingerprint;
   const hash = crypto.createHash('sha256');
   const walk = (dir: string, rel: string): void => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name, 'en'))) {

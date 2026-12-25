@@ -46,13 +46,6 @@ export {
 } from './config-writer';
 export type { InstallLocation } from './config-writer';
 
-// Dynamic import helper — tsc compiles import() to require() in CJS mode,
-// which fails for ESM-only packages. This bypasses the transformation.
-// eslint-disable-next-line @typescript-eslint/no-implied-eval
-const importESM = new Function('specifier', 'return import(specifier)') as
-  (specifier: string) => Promise<typeof import('@clack/prompts')>;
-
-
 function getVersion(): string {
   try {
     const packageJsonPath = path.join(__dirname, '..', '..', 'package.json');
@@ -92,7 +85,7 @@ export async function runInstaller(): Promise<InstallOutcome> {
 }
 
 export async function runInstallerWithOptions(opts: RunInstallerOptions): Promise<InstallOutcome> {
-  const clack = await importESM('@clack/prompts');
+  const clack = await import('@clack/prompts');
 
   clack.intro(`CodeGraph v${getVersion()}`);
 
@@ -516,7 +509,7 @@ export function refreshTargets(
  * uninit` owns.
  */
 export async function runUninstaller(opts: RunUninstallerOptions): Promise<void> {
-  const clack = await importESM('@clack/prompts');
+  const clack = await import('@clack/prompts');
 
   clack.intro(`CodeGraph v${getVersion()} — uninstall`);
 

@@ -27,6 +27,7 @@ import '../compile-cache';
 import { parentPort } from 'worker_threads';
 import { QueryBuilder } from '../db/queries';
 import { createDatabase, SqliteDatabase } from '../db/sqlite-adapter';
+import { leaveWalForFastInit } from '../db/fast-init';
 import { finalizeStoreBundle, type KernelStoreBundle, type StoreBundle } from './store-writer';
 import { decodeExtractBuffers } from './kernel/decode';
 import { captureLiterals } from './literal-capture';
@@ -91,8 +92,8 @@ port.on('message', (msg: InMessage) => {
         // durability trade the main connection applies for fresh builds.
         db.pragma('busy_timeout = 5000');
         if (msg.fastInit) {
-          db.pragma('journal_mode = MEMORY');
-          db.pragma('synchronous = OFF');
+          // Refused if the file is back in WAL since the main connection left it.
+          leaveWalForFastInit(db);
           // Every edge/ref insert otherwise pays a parent-key probe on nodes —
           // ~19M B-tree lookups on the linux corpus. The bundle's own
           // finalizeStoreBundle endpoint filter already guarantees referential

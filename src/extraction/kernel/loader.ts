@@ -24,6 +24,7 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
+import { installRoot, isCompiled } from '../../compiled';
 import { createRequire } from 'module';
 import { NODE_KINDS, EDGE_KINDS } from '../../types';
 import { KERNEL_ABI_VERSION } from './layout';
@@ -426,11 +427,10 @@ let rejected: string[] = [];
 function candidatePaths(): string[] {
   const candidates: string[] = [];
   if (process.env.CODEGRAPH_KERNEL_PATH) candidates.push(process.env.CODEGRAPH_KERNEL_PATH);
-  const packageRoot = path.resolve(__dirname, '..', '..', '..');
-  candidates.push(path.join(packageRoot, 'kernel', 'codegraph-kernel.node'));
+  candidates.push(path.join(installRoot, 'kernel', 'codegraph-kernel.node'));
   candidates.push(
     path.join(
-      packageRoot,
+      installRoot,
       'codegraph-kernel',
       'prebuilds',
       `${process.platform}-${process.arch}`,
@@ -482,6 +482,17 @@ export function requireKernel(): KernelModule {
   return k;
 }
 
+function loadAddon(file: string): unknown {
+  if (isCompiled) {
+    // `require` in a compiled program finds only what the program contains.
+    const addon = { exports: {} };
+    process.dlopen(addon, file);
+    return addon.exports;
+  }
+  // createRequire: works identically from CJS output and future ESM.
+  return createRequire(__filename)(file);
+}
+
 /**
  * Load (once per process) and return the kernel module, or null when
  * unavailable. Fail-soft callers (feature probes, tests that skip without a
@@ -498,9 +509,7 @@ export function getKernel(): KernelModule | null {
   for (const candidate of candidatePaths()) {
     try {
       if (!fs.existsSync(candidate)) continue;
-      // createRequire: works identically from CJS output and future ESM.
-      const req = createRequire(__filename);
-      const mod = req(candidate) as KernelModule;
+      const mod = loadAddon(candidate) as KernelModule;
       if (typeof mod.extractFile !== 'function' || typeof mod.contractInfo !== 'function') {
         reject(candidate, 'missing expected exports');
         continue;

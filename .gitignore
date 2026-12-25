@@ -3,6 +3,7 @@ node_modules/
 
 # Build output
 dist/
+.aot-build-*/
 
 # svelte-package's scratch dir (ui/ library build)
 .svelte-kit/

@@ -33,6 +33,7 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### New Features
 
+- `npm run build:aot` compiles a source build into one program with Bun 1.5.0 or newer. `codegraph explore` answers about 30% faster than the same build on Bun, and the program uses less memory. The compiler is experimental, so this is opt-in.
 - **The MCP server adds far less to each of your agent's requests.** The server instructions, the tool descriptions and the instructions block `codegraph install` writes are a fraction of their former length. They no longer mention `mode: "source"`, which agents then asked for on most calls; the argument still works.
 - **`codegraph_sessions` is no longer listed to agents by default**, because its definition went out with every request. Set `CODEGRAPH_MCP_TOOLS=explore,node,sessions` to list it; `codegraph sessions` in a shell is unchanged.
 - `codegraph callers`, `callees` and `impact` now warn when a file in the answer changed on disk after it was last indexed, as `codegraph node` and `explore` already did, so you know its line numbers may be off. With `--json` the warning goes to stderr and the answer lists those files under `changedOnDisk`. (#3260)
@@ -391,6 +392,8 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `codegraph install` no longer breaks a VS Code, JetBrains or opencode config that holds a byte order mark and only a comment. (#3865)
 - On Windows, indexing no longer stops partway in rare cases with exit code 0xC0000409 and a `UV_HANDLE_CLOSING` assertion.
 - `codegraph init` and `codegraph index` no longer fail with "database is locked", leaving an incomplete index, when an agent's CodeGraph server starts or answers a call, or `codegraph sync` runs, while the full index is being built. Calls made meanwhile say that the index is being built.
+- `codegraph init` and `codegraph index` no longer stop with "store worker: database is locked", leaving an empty index, when another process, such as `codegraph status` or an agent's server, has the database open at the moment a first index starts. (#3864)
+- A C function whose return type is written as a macro (`API(int) next(void)`) is no longer lost below a line that ends in a `//` comment in a file with Windows line endings. Re-index such projects to pick it up. (#3866)
 - A CodeGraph server without the shared daemon (`CODEGRAPH_NO_DAEMON=1`) that starts during `codegraph index` no longer exits: it serves the project as soon as the index is done.
 - On Windows, Git sync hooks from older installs are recognized across drive-letter casing and short directory names.
 

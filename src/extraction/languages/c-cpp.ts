@@ -1534,7 +1534,8 @@ function isCReturnTypeMacro(source: string, lineStart: number, open: number, end
 function opensCDeclaration(source: string, lineStart: number): boolean {
   if (lineStart === 0) return false;
   const from = source.lastIndexOf('\n', lineStart - 2) + 1;
-  const line = source.slice(from, lineStart - 1).replace(/\/\/.*$/, '').trim();
+  // No `$` after the `.*`: a CRLF line ends in `\r`, which `.` doesn't match.
+  const line = source.slice(from, lineStart - 1).replace(/\/\/.*/, '').trim();
   return line !== '' && !line.startsWith('#') && /[\w*]$/.test(line);
 }
 
