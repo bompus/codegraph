@@ -356,12 +356,33 @@ pub mod native;
 mod boundary {
     pub fn buffer(bytes: Vec<u8>) -> Buffer {
         #[cfg(feature = "addon")]
-        { bytes.into() }
+        { Buffer(bytes) }
         #[cfg(not(feature = "addon"))]
         { bytes }
     }
     #[cfg(feature = "addon")]
-    pub use napi::{bindgen_prelude::Buffer, Error, Result};
+    pub use napi::{Error, Result};
+
+    /// Bytes that reach JavaScript as a copy V8 owns. napi's own `Buffer` lends
+    /// it the Vec, and V8 may free that from a background thread through Node's
+    /// worker environment; if that worker is being torn down, libuv ends the
+    /// process (`UV_HANDLE_CLOSING`, exit 0xC0000409 on Windows). A copy has
+    /// nothing to call back.
+    #[cfg(feature = "addon")]
+    pub struct Buffer(Vec<u8>);
+
+    #[cfg(feature = "addon")]
+    impl napi::bindgen_prelude::ToNapiValue for Buffer {
+        unsafe fn to_napi_value(env: napi::sys::napi_env, val: Self) -> Result<napi::sys::napi_value> {
+            let mut out = std::ptr::null_mut();
+            // SAFETY: Node copies the bytes before it returns.
+            let status = unsafe {
+                napi::sys::napi_create_buffer_copy(env, val.0.len(), val.0.as_ptr().cast(), std::ptr::null_mut(), &mut out)
+            };
+            napi::check_status!(status, "Failed to create a Buffer")?;
+            Ok(out)
+        }
+    }
     #[cfg(not(feature = "addon"))]
     pub use crate::native::{Buffer, Error, Result};
 }
@@ -394,16 +415,13 @@ mod walker;
 mod python;
 mod tsjs;
 
-#[cfg(feature = "addon")]
-use napi::bindgen_prelude::*;
-#[cfg(not(feature = "addon"))]
-use crate::native::{Buffer, Error, Result};
+use boundary::{Buffer, Error, Result};
 #[cfg(feature = "addon")]
 use napi_derive::napi;
 
 /// The six flat tables for one file. See buffers.rs for the byte layout;
 /// `src/extraction/kernel/layout.ts` is the TS mirror.
-#[cfg_attr(feature = "addon", napi(object))]
+#[cfg_attr(feature = "addon", napi(object, object_from_js = false))]
 pub struct ExtractBuffers {
     pub meta: Buffer,
     pub nodes: Buffer,
