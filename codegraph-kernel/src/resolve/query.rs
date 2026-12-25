@@ -44,6 +44,7 @@ pub(super) struct ClassExprIndex {
     pub by_file: HashMap<String, Vec<Arc<KNode>>>,
     pub files: HashSet<String>,
     pub hidden_ids: HashSet<String>,
+    pub hidden_names: HashSet<String>,
 }
 
 /// CLASS_EXPRESSION_REF_LANGUAGES: the languages a class expression's class
@@ -121,7 +122,7 @@ impl KernelResolver {
         if self.mockless.get() && self.manual_mock_names()?.is_some_and(|m| m.names.contains(name)) {
             list = drop_mock_nodes(list);
         }
-        if self.class_expr_free.get() {
+        if self.class_expr_free.get() && self.class_expr_index()?.is_some_and(|idx| idx.hidden_names.contains(name)) {
             list = self.drop_class_expr_nodes(list)?;
         }
         Ok(list)
@@ -200,7 +201,7 @@ impl KernelResolver {
         let mut by_file: HashMap<String, Vec<Arc<KNode>>> = HashMap::new();
         let mut by_key: HashMap<(String, String), Arc<KNode>> = HashMap::new();
         let mut files = HashSet::new();
-        let mut hidden_ids = HashSet::new();
+        let (mut hidden_ids, mut hidden_names) = (HashSet::new(), HashSet::new());
         for n in self.nodes_by_kind("class")?.iter() {
             if !is_js_class_expression(n) || self.class_expr_common_js_exported(n) {
                 continue;
@@ -210,6 +211,7 @@ impl KernelResolver {
             by_key.insert((n.file_path.clone(), n.qualified_name.clone()), n.clone());
             files.insert(n.file_path.clone());
             hidden_ids.insert(n.id.clone());
+            hidden_names.insert(n.name.clone());
         }
         // A member is its class's when it is declared in its file under its
         // qualified name (`Widget::run` of `Widget`).
@@ -221,11 +223,12 @@ impl KernelResolver {
                 if let Some(cut) = n.qualified_name.rfind("::") {
                     if by_key.contains_key(&(n.file_path.clone(), n.qualified_name[..cut].to_string())) {
                         hidden_ids.insert(n.id.clone());
+                        hidden_names.insert(n.name.clone());
                     }
                 }
             }
         }
-        let v = (!by_name.is_empty()).then(|| Rc::new(ClassExprIndex { by_name, by_file, files, hidden_ids }));
+        let v = (!by_name.is_empty()).then(|| Rc::new(ClassExprIndex { by_name, by_file, files, hidden_ids, hidden_names }));
         Ok(self.class_expr_index.get_or_init(|| v).clone())
     }
 
@@ -389,7 +392,7 @@ impl KernelResolver {
         let mut stmt = self
             .conn()?
             .prepare(
-                "SELECT file_path, name, kind, node_id, target_spec, target_name, \
+                "SELECT name, kind, node_id, target_spec, target_name, \
                  exported_as, scope_start, scope_end, storage, line \
                  FROM bindings WHERE file_path = ?1 ORDER BY rowid",
             )
@@ -397,16 +400,16 @@ impl KernelResolver {
         let rows = stmt
             .query_map([file_path], |row| {
                 Ok(KBinding {
-                    name: row.get("name")?,
-                    kind: row.get("kind")?,
-                    node_id: row.get("node_id")?,
-                    target_spec: row.get("target_spec")?,
-                    target_name: row.get("target_name")?,
-                    exported_as: row.get("exported_as")?,
-                    scope_start: row.get("scope_start")?,
-                    scope_end: row.get("scope_end")?,
-                    storage: row.get("storage")?,
-                    line: row.get("line")?,
+                    name: row.get(0)?,
+                    kind: row.get(1)?,
+                    node_id: row.get(2)?,
+                    target_spec: row.get(3)?,
+                    target_name: row.get(4)?,
+                    exported_as: row.get(5)?,
+                    scope_start: row.get(6)?,
+                    scope_end: row.get(7)?,
+                    storage: row.get(8)?,
+                    line: row.get(9)?,
                 })
             })
             .map_err(|e| Error::from_reason(e.to_string()))?;
