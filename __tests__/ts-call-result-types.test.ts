@@ -160,7 +160,7 @@ describe('a local a call initializes takes the type the called function returns'
     // `Foo | Bar` is no one type (the checker answers both `m`s): what main makes of the name, never Foo's at 0.9.
     expect(methodCalls(graph, 'src/use.ts').filter((c) => / 0\.9$/.test(c))).toEqual([
       '6 one.m -> Foo::m 0.9',
-      // `some`'s item, on line 8, is a callback's parameter, which nothing types yet.
+      '8 item.m -> Foo::m 0.9',
     ]);
   }, 60_000);
 
