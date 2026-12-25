@@ -17,7 +17,7 @@ src/grammar.json and src/parser.c
    class of the rule _escaped_identifier in src/grammar.json, and the one entry in src/parser.c that
    `tree-sitter generate` writes for it (the line numbers are the generated file's). In a file with
    CRLF line endings a line of a multi-line string that ends in a backslash broke the string.
-   CodeGraph's own change; upstream has the same rule.
+   CodeGraph's own change; the grammar's own repository still has the old rule.
 
 --- a/src/scanner.c
 +++ b/src/scanner.c
