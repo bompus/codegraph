@@ -73,7 +73,7 @@ const TOP_LEVEL_DECL =
   /^(?:export[ \t]+)?(?:default[ \t]+)?(?:declare[ \t]+)?(?:async[ \t]+)?(?:const|let|var|function[ \t]*\*?|class)[ \t]+([A-Za-z_$][\w$]*)|^export[ \t]+default\b/gm;
 
 /** What stands before the `new Elysia(` a module's own variable holds; a nested one is indented or in a body. */
-const TOP_LEVEL_BINDING = /(?:^|\n)(?:export[ \t]+)?(?:const|let|var)[ \t]+([A-Za-z_$][\w$]*)\s*(?::[^=;]*)?=\s*(?:await\s+)?$/;
+const TOP_LEVEL_BINDING = /(?:^|\n)(?:export[ \t]+)?(?:const|let|var)[ \t]+([A-Za-z_$][\w$]*)\s*(?::[^=;\n]*)?=\s*(?:await\s+)?$/;
 
 /** A function argument: an arrow (with or without parentheses) or a `function`. */
 const FUNCTION_ARG = /^\s*(?:async\s*)?(?:\([^()]*\)|[A-Za-z_$][\w$]*)\s*(?::[^=]*?)?=>|^\s*(?:async\s+)?function\b/;
@@ -238,7 +238,7 @@ function constructorPrefix(safe: string, open: number, structure: string): strin
 
 /** The binding a `new Elysia(…)` at `at` initializes: `const app = new Elysia()`. */
 function boundName(safe: string, at: number): string | null {
-  const m = /(?:^|[^\w$.])(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=;]*)?=\s*(?:await\s+)?$/.exec(safe.slice(Math.max(0, at - 240), at));
+  const m = /(?:^|[^\w$.])(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=;\n]*)?=\s*(?:await\s+)?$/.exec(safe.slice(Math.max(0, at - 240), at));
   return m ? m[1]! : null;
 }
 
@@ -350,7 +350,7 @@ function walkElysia(safe: string): ElysiaFile {
     if (from === 0) {
       // A function above `const app = new Elysia()` runs after it, and can register routes on it.
       for (const m of search.matchAll(re)) {
-        const bound = m[1] === undefined ? undefined : TOP_LEVEL_BINDING.exec(safe.slice(Math.max(0, m.index - 240), m.index))?.[1];
+        const bound = m[1] === undefined ? undefined : TOP_LEVEL_BINDING.exec(`${m.index > 240 ? ' ' : ''}${safe.slice(Math.max(0, m.index - 240), m.index)}`)?.[1];
         if (bound) local.set(bound, instanceScope(m.index, m[0].length));
       }
     }
