@@ -18,7 +18,7 @@ import { ToolHandler } from './tools';
 import { WslSharedIndexError } from '../db/wsl-shared-index';
 import { DatabaseOpenError, isDatabaseOpenFailure } from '../db/open-error';
 import type { NodeSqliteUnavailableError } from '../db/node-sqlite';
-import { assertNoRebuild, releaseWriterLock, tryAcquireWriterLock, writerLockHeldMessage, readWriterLock, type WriterLockInfo } from './writer-lock';
+import { assertNoRebuild, RebuildInProgressError, releaseWriterLock, tryAcquireWriterLock, writerLockHeldMessage, readWriterLock, type WriterLockInfo } from './writer-lock';
 import { QueryPool, resolvePoolSize } from './query-pool';
 import { endFreshnessMeasurements } from './index-freshness';
 import { acquireProject, ProjectLease } from './project-lifecycle';
@@ -38,10 +38,11 @@ const RETRY_SUBSCAN_TTL_MS = 5_000;
 /**
  * Why the default project failed to open, when a tool call should say so
  * rather than "no project loaded": the Windows/WSL shared index (#995), or an
- * index that exists but SQLite could not open, or no node:sqlite at all.
+ * index that exists but SQLite could not open, or no node:sqlite at all, or
+ * an index another process is building.
  */
-function reportableOpenFailure(err: unknown): WslSharedIndexError | DatabaseOpenError | NodeSqliteUnavailableError | null {
-  return err instanceof WslSharedIndexError || isDatabaseOpenFailure(err) ? err : null;
+function reportableOpenFailure(err: unknown): WslSharedIndexError | DatabaseOpenError | NodeSqliteUnavailableError | RebuildInProgressError | null {
+  return err instanceof WslSharedIndexError || err instanceof RebuildInProgressError || isDatabaseOpenFailure(err) ? err : null;
 }
 
 export interface MCPEngineOptions {
@@ -310,7 +311,12 @@ export class MCPEngine {
     // An up-walk alone can't clear a refusal the throttled down-scan found.
     if (scanDue || res.refusal) this.noteRootRefusal(res.refusal);
     const resolvedRoot = res.root;
-    if (!resolvedRoot) return;
+    if (!resolvedRoot) {
+      // Whatever failed to open is gone, such as an index whose build failed.
+      // The up-walk alone can't say that of a sub-project the down-scan found.
+      if (scanDue) this.toolHandler.setDefaultOpenFailure(null);
+      return;
+    }
     if (res.viaSubScan) this.logSubprojectAdoption(searchFrom, resolvedRoot);
     // Opening a project, and the catch-up after it, is work (#3250).
     this.workBegins();
