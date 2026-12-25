@@ -165,6 +165,40 @@ describe('the forms of a written instantiation', () => {
     expect(reached(cg, 'Bound::Run')).toEqual(['PlainTxn::Make']);
   });
 
+  it('links an explicit function template argument', async () => {
+    const cg = await indexed({
+      'txn.h': TXN,
+      'run.cc': lines(
+        '#include "txn.h"',
+        'template <typename T>',
+        'void Build() { T::Make(); }',
+        'void Run() {',
+        '  Build<PlainTxn>();',
+        '  Build<FancyTxn>();',
+        '}',
+      ),
+    });
+    expect(reached(cg, 'Build')).toEqual(['FancyTxn::Make', 'PlainTxn::Make']);
+    expect(templateEdges(cg).map((e) => e.registeredAt).sort()).toEqual(['run.cc:5', 'run.cc:6']);
+  });
+
+  it('links a member function template and a class template method each to its own head', async () => {
+    const cg = await indexed({
+      'txn.h': TXN,
+      'host.h': lines(
+        '#include "txn.h"',
+        'template <typename A>',
+        'class Host {',
+        ' public:',
+        '  template <typename B>',
+        '  void Both() { A::Make(); B::Make(); }',
+        '};',
+      ),
+      'use.cc': lines('#include "host.h"', 'void Run() {', '  Host<PlainTxn> h;', '  h.Both<FancyTxn>();', '}'),
+    });
+    expect(reached(cg, 'Host::Both')).toEqual(['FancyTxn::Make', 'PlainTxn::Make']);
+  });
+
   it('reads the parameter of a member defined outside its class, by position', async () => {
     const cg = await indexed({
       'txn.h': TXN,
@@ -186,6 +220,35 @@ describe('the forms of a written instantiation', () => {
     });
     expect(reached(cg, 'Pair::Go')).toEqual(['FancyTxn::Make']);
     expect(reached(cg, 'Pair::More')).toEqual(['PlainTxn::Make']);
+  });
+
+  it('reads the parameter of a class around the caller, and of a function around a local class', async () => {
+    const cg = await indexed({
+      'txn.h': TXN,
+      'all.cc': lines(
+        '#include "txn.h"',
+        'template <typename T>',
+        'class Outer {',
+        ' public:',
+        '  class Inner {',
+        '   public:',
+        '    void Go() { T::Make(); }',
+        '  };',
+        '};',
+        'Outer<PlainTxn> outer;',
+        'template <typename T>',
+        'void Run() {',
+        '  struct Local {',
+        '    void Go() { T::Make(); }',
+        '  };',
+        '  auto later = [] { T::Make(); };',
+        '}',
+        'void Start() { Run<FancyTxn>(); }',
+      ),
+    });
+    expect(reached(cg, 'Outer::Inner::Go')).toEqual(['PlainTxn::Make']);
+    expect(reached(cg, 'Run::Local::Go')).toEqual(['FancyTxn::Make']);
+    expect(reached(cg, 'Run')).toEqual(['FancyTxn::Make']);
   });
 
   it('reads the parameter of a nested class defined outside its template', async () => {
@@ -287,7 +350,71 @@ describe('the forms of a written instantiation', () => {
   });
 });
 
+describe('a deduced argument', () => {
+  const deduced = (use: string): Promise<CodeGraph> => indexed({
+    'txn.h': TXN,
+    'run.cc': lines(
+      '#include "txn.h"',
+      'template <typename T> void ByValue(T x) { T::Make(); }',
+      'template <typename T> void ByRef(const T& x) { T::Make(); }',
+      'template <typename T> void ByPointer(T* x) { T::Make(); }',
+      'template <typename T> void ByHolder(std::vector<T>* x) { T::Make(); }',
+      use,
+    ),
+  });
+
+  it('reads the type of a declared argument, whole', async () => {
+    const cg = await deduced('void Run() { PlainTxn p; ByValue(p); ByRef(p); }');
+    expect(reached(cg, 'ByValue')).toEqual(['PlainTxn::Make']);
+    expect(reached(cg, 'ByRef')).toEqual(['PlainTxn::Make']);
+  });
+
+  it('reads what a pointer points at', async () => {
+    const cg = await deduced('void Run() { FancyTxn f; ByPointer(&f); FancyTxn* q = nullptr; ByPointer(q); }');
+    expect(reached(cg, 'ByPointer')).toEqual(['FancyTxn::Make']);
+  });
+
+  it('follows an argument whose type is the caller\'s own parameter', async () => {
+    const cg = await deduced('template <typename U> void Outer(U u) { ByRef(u); }\nvoid Run() { Outer<PlainTxn>(PlainTxn()); }');
+    expect(reached(cg, 'ByRef')).toEqual(['PlainTxn::Make']);
+  });
+
+  it('gives no edge for a literal, an unknown name or a type the parameter only holds', async () => {
+    const cg = await deduced('void Run(int i) { ByValue(1); ByRef(nowhere); ByRef(i); std::vector<PlainTxn> v; ByHolder(&v); PlainTxn p; ByPointer(p); }');
+    expect(templateEdges(cg)).toEqual([]);
+  });
+
+  it('keeps a call that gives a type beside one that gives a literal', async () => {
+    const cg = await deduced('void Run() { ByValue(1); PlainTxn p; ByValue(p); }');
+    expect(reached(cg, 'ByValue')).toEqual(['PlainTxn::Make']);
+  });
+
+  it('takes the written argument over the deduced one', async () => {
+    const cg = await deduced('void Run() { PlainTxn p; ByValue<FancyTxn>(p); }');
+    expect(reached(cg, 'ByValue')).toEqual(['FancyTxn::Make']);
+  });
+});
+
 describe('an instantiation inside another template', () => {
+  it('follows the argument to the outer template, through a chain', async () => {
+    const cg = await indexed({
+      'txn.h': TXN,
+      'mixin.h': MIXIN,
+      'chain.h': lines(
+        '#include "mixin.h"',
+        'template <typename U>',
+        'class Middle : public Mixin<U> {};',
+        'template <typename V>',
+        'using Short = Middle<V>;',
+        'template <typename W>',
+        'void Outer() { Short<W> s; }',
+      ),
+      'use.cc': lines('#include "chain.h"', 'void Run() { Outer<PlainTxn>(); }', 'Short<FancyTxn> direct;'),
+    });
+    expect(reached(cg, 'Mixin::Add')).toEqual(['FancyTxn::Put', PUT_PLAIN]);
+    expect(templateEdges(cg).find((e) => e.target === PUT_PLAIN)?.registeredAt).toBe('use.cc:2');
+  });
+
   it('links no call to itself', async () => {
     const cg = await indexed({
       'all.cc': lines(
@@ -355,6 +482,36 @@ describe('an instantiation inside another template', () => {
 });
 
 describe('what an argument is', () => {
+  it('finds a class local to the function that writes it, one per function', async () => {
+    const cg = await indexed({
+      'batch.cc': lines(
+        'namespace ns {',
+        'class Batch {',
+        ' public:',
+        '  template <typename Traits> void Impl();',
+        '  void Get();',
+        '  void GetEntity();',
+        '};',
+        'template <typename Traits>',
+        'void Batch::Impl() { Traits::Clear(); }',
+        'void Batch::Get() {',
+        '  struct Traits { static void Clear() {} };',
+        '  Impl<Traits>();',
+        '}',
+        'void Batch::GetEntity() {',
+        '  struct Traits { static void Clear() {} };',
+        '  Impl<Traits>();',
+        '}',
+        '}  // namespace ns',
+      ),
+    });
+    expect(templateEdges(cg).map((e) => [e.source, e.registeredAt])).toEqual([
+      ['ns::Batch::Impl', 'batch.cc:12'],
+      ['ns::Batch::Impl', 'batch.cc:16'],
+    ]);
+    expect(reached(cg, 'ns::Batch::Impl')).toHaveLength(2);
+  });
+
   it('looks an argument up from where it is written', async () => {
     const cg = await indexed({
       'a.h': lines('namespace a { struct Item { static void Go() {} }; }'),
@@ -484,6 +641,16 @@ describe('what is no instantiation', () => {
     });
     const edges = templateEdges(cg).map((e) => `${e.target} ${e.registeredAt}`).sort();
     expect(edges).toEqual(['FancyTxn::Make b.cc:3', 'PlainTxn::Make a.cc:3']);
+  });
+
+  it('keeps a call from a file that cannot see the function template out', async () => {
+    const cg = await indexed({
+      'txn.h': TXN,
+      'run.h': lines('#include "txn.h"', 'template <typename T>', 'void Run() { T::Make(); }'),
+      'use.cc': lines('#include "run.h"', 'void Use() { Run<PlainTxn>(); }'),
+      'other.cc': lines('#include "txn.h"', 'void Elsewhere() { Run<FancyTxn>(); }'),
+    });
+    expect(reached(cg, 'Run')).toEqual(['PlainTxn::Make']);
   });
 
   it('keeps a member template call out, whatever it shares a name with', async () => {
@@ -631,6 +798,23 @@ describe('the site cap', () => {
     expect(reached(cg, 'Held::Run')).toEqual([]);
   }, 120_000);
 
+  it('reads a function template with as many calls as it allows, and leaves one more unread', async () => {
+    const calls = (name: string, n: number): string[] => Array.from({ length: n }, () => `  ${name}<Foo>();`);
+    const cg = await indexed({
+      'all.cc': lines(
+        'struct Foo { static void Go() {} };',
+        'struct Bar { static void Go() {} };',
+        'template <typename T> void Edge() { T::Go(); }',
+        'template <typename T> void Wide() { T::Go(); }',
+        'void Run() {',
+        ...calls('Edge', CPP_TEMPLATE_SITE_CAP),
+        ...calls('Wide', CPP_TEMPLATE_SITE_CAP + 1),
+        '}',
+      ),
+    });
+    expect(reached(cg, 'Edge')).toEqual(['Foo::Go']);
+    expect(reached(cg, 'Wide')).toEqual([]);
+  }, 120_000);
 });
 
 describe('a namespace alias', () => {

@@ -92,10 +92,11 @@ impl KernelResolver {
     /// The template arguments the C++ call `r` writes after the name it calls (`unsigned short`
     /// for fmt's `num_bits<unsigned short>()`), or None when it writes none, leaving them to be
     /// deduced.
-    fn cpp_call_template_arguments(&mut self, r: &ResolveRefIn) -> Option<Vec<String>> {
+    pub(super) fn cpp_call_template_arguments(&mut self, r: &ResolveRefIn) -> Option<Vec<String>> {
         let source = self.read_file(&r.file_path)?;
         let from = (r.line - 1).max(0) as usize;
-        let text = source.iter().skip(from).take(4).cloned().collect::<Vec<_>>().join("\n");
+        // (A long list has an argument a line.)
+        let text = source.iter().skip(from).take(20).cloned().collect::<Vec<_>>().join("\n");
         let column = source.get(from).map_or(0, |first| super::names::js_unit_to_byte(first, r.column.max(0) as usize));
         let name = re!(r"::|\.|->").split(&r.reference_name).last().unwrap_or("");
         cpp_template_arguments_after(&text, name, column)

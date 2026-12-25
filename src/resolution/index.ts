@@ -869,6 +869,14 @@ export class ReferenceResolver {
           });
           return id === null || id === undefined ? null : this.queries.getNodeById(id);
         },
+        writtenArguments: (ref) => (this.kernelResolver ?? this.liveKernel(1)).cppWrittenArguments({
+          fromNodeId: ref.fromNodeId, referenceName: ref.referenceName, referenceKind: ref.referenceKind,
+          line: ref.line, column: ref.column, filePath: ref.filePath, language: ref.language,
+        }),
+        argumentTypes: (name, ref) => (this.kernelResolver ?? this.liveKernel(1)).cppArgumentTypes(name, {
+          fromNodeId: ref.fromNodeId, referenceName: ref.referenceName, referenceKind: ref.referenceKind,
+          line: ref.line, column: ref.column, filePath: ref.filePath, language: ref.language,
+        }),
         namespaceFrames: (filePath) => (this.kernelResolver ?? this.liveKernel(1)).cppNamespaceFrames(filePath),
       },
       // A path alias makes an import the project's only when it maps the

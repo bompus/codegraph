@@ -13,11 +13,13 @@
  *
  *  - The template that declares the parameter is the class template around the
  *    reference or, for a member defined outside its class, the one whose head
- *    matches `C<T>::`. What goes through a function template's parameter, or
- *    through a class template that has specializations, is left alone.
+ *    matches `C<T>::`; or the function template the reference is in. What goes
+ *    through a class template that has specializations is left alone.
  *  - Its instantiations are wherever `Name<…>` is written and `Name` is that
  *    class by C++ lookup: a base clause, a variable, member or `new`, an
- *    alias, `template class Name<Foo>;`.
+ *    alias, `template class Name<Foo>;`. A function template's are the calls the
+ *    graph holds, read for the `f<Foo>(…)` they write, or for the type of the
+ *    argument that decides what `f(x)` deduces.
  *  - An argument that is itself a parameter of a template around the site is
  *    followed to that template's instantiations, a few hops at most.
  *  - An argument is a project class by the lookup a declared type gets, in a
@@ -37,8 +39,9 @@ import type { MaybeYield } from './cooperative-yield';
 import type { ResolutionContext, UnresolvedRef } from './types';
 import {
   addNamesBeforeAngle, argumentsBetween, closingAngle, cppCodeText, cppNamespaceBlocks, cppTemplateHeads, cppTypeNamesDeclared, cppTypeSegments,
-  isGlobalCppName, qualifiersBefore, stripCppTemplateArguments, type CppNamespaceBlock, type CppTemplateParameter,
+  isGlobalCppName, qualifiersBefore, splitTopLevel, stripCppTemplateArguments, type CppNamespaceBlock, type CppTemplateParameter,
 } from './cpp-template-text';
+import { cppSpecializationArguments, cppTemplateArgumentKey } from './cpp-specializations';
 import { escapeRegExp } from '../utils';
 import { LRUCache } from './lru-cache';
 import { makeLineAt } from './synth-utils';
@@ -52,8 +55,8 @@ import { makeLineAt } from './synth-utils';
 export const CPP_TEMPLATE_ARGUMENT_CAP = 40;
 
 /**
- * How many files may write a class template's name before it reaches nothing
- * either. The classes a template reaches can only be known by reading all of
+ * How many files may write a class template's name, or how many calls a
+ * function template may take, before it reaches nothing either. The classes a template reaches can only be known by reading all of
  * them, so on a very large project a name like `SmallVector`, in tens of
  * thousands of files, would cost every template of its kind a walk over them
  * all. It is decided from what `read` has counted, before any is read.
@@ -108,6 +111,16 @@ interface Argument {
   place: Place;
 }
 
+/** A call of a function template. */
+interface Call {
+  place: Place;
+  ref: UnresolvedRef;
+  /** The template arguments it writes; the rest are deduced. */
+  written: readonly string[];
+  /** The written type of each argument, once one is deduced from. */
+  types?: readonly string[];
+}
+
 /** What a template's name is written as across the project: the arguments of each site, or null once it is specialized. */
 type Instantiations = ReadonlyArray<readonly Argument[]> | null;
 
@@ -119,11 +132,15 @@ const endOf = (n: Node): number => n.endLine ?? n.startLine;
 const isOwnHead = (args: readonly string[], head: readonly CppTemplateParameter[]): boolean =>
   args.length === head.length && args.every((a, k) => a.replace(/\s*\.\.\.$/, '') === head[k]!.name);
 
+/** Do two arguments name one type, for all that is written? (One side may spell a scope the other leaves out: `ns::Foo` and `Foo`.) */
+const sameArgument = (a: string, b: string): boolean => a === b || a.endsWith(`::${b}`) || b.endsWith(`::${a}`);
+
 class TemplateInstantiations {
   private readonly sources = new LRUCache<string, { text: string; lineAt: (offset: number) => number; blocks?: CppNamespaceBlock[] } | null>(MAX_FILES_HELD);
   private readonly declarations = new LRUCache<string, Node[]>(MAX_FILES_HELD);
   private readonly templates = new Map<string, readonly Template[]>();
   private readonly written = new Map<string, Instantiations>();
+  private readonly calls = new Map<string, readonly Call[] | null>();
   private readonly seen = new Map<string, boolean>();
   private readonly includers = new Map<string, ReadonlySet<string>>();
   private includedBy: Map<string, string[]> | null = null;
@@ -392,9 +409,90 @@ class TemplateInstantiations {
     return result;
   }
 
+  /** A function template's calls, in file and line order; null past the cap. */
+  private callsOf({ key, node }: Template): readonly Call[] | null {
+    const hit = this.calls.get(key);
+    if (hit !== undefined) return hit;
+    const edges = this.queries.getIncomingEdges(node.id, ['calls', 'references']);
+    const out: Call[] = [];
+    if (edges.length <= CPP_TEMPLATE_SITE_CAP) {
+      for (const edge of edges) {
+        const caller = this.ctx.getNodeById?.(edge.source);
+        if (!caller || !edge.line || !this.sees(caller.filePath, node)) continue;
+        const ref: UnresolvedRef = {
+          fromNodeId: caller.id, referenceName: node.name, referenceKind: 'calls',
+          line: edge.line, column: edge.column ?? 0, filePath: caller.filePath, language: 'cpp',
+        };
+        out.push({ ref, place: { ...this.placeIn(caller, edge.line), column: ref.column }, written: this.lookups.writtenArguments(ref) });
+      }
+      out.sort(({ place: a }, { place: b }) => (a.filePath < b.filePath ? -1 : a.filePath > b.filePath ? 1 : 0) || a.line - b.line || a.column - b.column);
+    }
+    const calls = edges.length <= CPP_TEMPLATE_SITE_CAP ? out : null;
+    this.calls.set(key, calls);
+    return calls;
+  }
+
+  /** The parameters a function writes, each on one line. */
+  private ownParameters(node: Node): string[] | null {
+    const text = cppCodeText(this.lines(node.filePath).slice(node.startLine - 1, node.startLine + 19).join('\n').slice(node.startColumn));
+    const open = new RegExp(String.raw`\b${escapeRegExp(node.name)}\s*\(`).exec(text);
+    if (!open) return null;
+    let depth = 0;
+    let end = open.index + open[0].length - 1;
+    for (; end < text.length; end++) if (text[end] === '(') depth++; else if (text[end] === ')' && --depth === 0) break;
+    return splitTopLevel(text.slice(open.index + open[0].length, end)).map((p) => p.trim().replace(/\s+/g, ' '));
+  }
+
+  /**
+   * What a call deduces for a parameter one of the function's own has as its
+   * whole type (`T`, `const T&`, `T&&`, `T*`), from the written type of the
+   * argument there: the deduction has nothing else to go on, so it is exact.
+   */
+  private deduced({ node, parameters }: Template, index: number, call: Call): string | null {
+    const name = parameters[index]!.name;
+    const own = name ? this.ownParameters(node) : null;
+    if (!name || !own) return null;
+    const whole = new RegExp(String.raw`^(?:const )?${escapeRegExp(name)}\b ?(?:const ?)?(\*|&&?)? ?(?:const )?(?:[A-Za-z_]\w*)? ?(?:=.*)?$`);
+    for (const [at, parameter] of own.entries()) {
+      const match = whole.exec(parameter);
+      const given = match ? ((call.types ??= this.lookups.argumentTypes(node.name, call.ref))[at] ?? '').replace(/&+\s*$/, '').trim() : '';
+      if (!given) continue;
+      if (match![1] !== '*') return given;
+      if (/\*\s*(?:const\s*)?$/.test(given)) return given.replace(/\*\s*(?:const\s*)?$/, '').trim();
+    }
+    return null;
+  }
+
+  /**
+   * Does an explicit specialization of a function template take a call, for
+   * all that is written? One that leaves its own arguments to be deduced may
+   * take any call that does too, and one that writes a type of its parameters.
+   */
+  private specialized(template: Template, call: Call): boolean {
+    const { node, parameters } = template;
+    const specializations = this.ctx.getNodesByQualifiedName(node.qualifiedName).filter((n) =>
+      n.id !== node.id && FUNCTION_KINDS.has(n.kind) && this.sees(call.place.filePath, n) &&
+      // (One a macro defines has its head in its signature.)
+      (cppSpecializationArguments(n, this.ctx) !== null || /\btemplate\s*<\s*>/.test(n.signature ?? '') || this.headsOf(n).some((head) => head.length === 0)));
+    if (specializations.length === 0) return false;
+    const given = parameters.map((_, k) => call.written[k] ?? this.deduced(template, k, call));
+    return specializations.some((n) => cppSpecializationArguments(n, this.ctx)?.every((arg, k) =>
+      !given[k] || sameArgument(arg, cppTemplateArgumentKey(given[k]!.replace(/\bconst\b/g, ' ').trim()))) ??
+      (call.written.length === 0 || call.written.some((arg) => {
+        const type = /(\w+)[\s*&]*$/.exec(arg)?.[1];
+        return type && this.ownParameters(n)?.some((p) => new RegExp(String.raw`\b${type}\b`).test(p));
+      })));
+  }
+
   /** The arguments each instantiation gives a parameter, its default for one it doesn't write; null when they aren't read. */
   private async argumentsOf({ template, index }: Slot): Promise<Argument[] | null> {
-    if (template.kind === 'function') return [];
+    if (template.kind === 'function') {
+      return this.callsOf(template)?.filter((call) => !this.specialized(template, call)).flatMap((call): Argument[] => {
+        if (template.parameters[index]!.pack) return call.written.slice(index).map((text) => ({ text, place: call.place }));
+        const text = call.written[index] ?? this.deduced(template, index, call);
+        return text ? [{ text, place: call.place }] : [];
+      }) ?? null;
+    }
     if ((this.filesNaming.get(template.node.name)?.length ?? 0) > CPP_TEMPLATE_SITE_CAP) return null;
     const parameter = template.parameters[index]!;
     const decl = template.node;

@@ -246,6 +246,10 @@ export interface ResolutionContext {
     classWritten(written: string, place: CppPlace, declared?: boolean): { node: Node; exact: boolean } | null;
     /** The method a class has or inherits that the call `ref` reaches. */
     classMethod(cls: Node, name: string, ref: UnresolvedRef): Node | null;
+    /** The template arguments a call writes. */
+    writtenArguments(ref: UnresolvedRef): string[];
+    /** The written type of each argument a call of the function `name` passes, '' where none is known. (It parses the file.) */
+    argumentTypes(name: string, ref: UnresolvedRef): string[];
     /** The namespaces macros open in a file, by line. */
     namespaceFrames(filePath: string): Array<{ start: number; end: number; path: string[] }>;
   };

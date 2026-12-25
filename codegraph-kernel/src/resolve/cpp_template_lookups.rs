@@ -3,6 +3,7 @@
 //! are written and asks here what the names there mean.
 use super::cpp_aliases::type_segments;
 use super::cpp_construction::{scopes_outwards, Lookup};
+use super::cpp_overloads::CppArgument;
 use super::*;
 
 /// Where a type name is written.
@@ -96,6 +97,20 @@ impl KernelResolver {
             self.cpp_method_of(&class, &name, &r, 0, &mut HashSet::new())
         });
         found.map(|n| n.map(|n| n.id.clone())).or_else(settle)
+    }
+
+    /// The template arguments the call at `r` writes, `Foo` of `f<Foo>(x)`; empty when it leaves them to be deduced.
+    #[cfg_attr(feature = "addon", napi)]
+    pub fn cpp_written_arguments(&mut self, r: ResolveRefIn) -> Vec<String> {
+        self.cpp_call_template_arguments(&r).unwrap_or_default()
+    }
+
+    /// The type each argument of the call of `name` at `r` is written with where it is declared; ""
+    /// for a literal or one not known.
+    #[cfg_attr(feature = "addon", napi)]
+    pub fn cpp_argument_types(&mut self, name: String, r: ResolveRefIn) -> Result<Vec<String>> {
+        let types = per_ref(&r, None, || self.cpp_call_argument_types(&name, &r)).or_else(settle)?;
+        Ok(types.unwrap_or_default().into_iter().map(|ty| match ty { Some(CppArgument::Type { text, .. }) => text, _ => String::new() }).collect())
     }
 
     #[cfg_attr(feature = "addon", napi)]

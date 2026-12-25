@@ -60,7 +60,7 @@ export function cppTypeSegments(raw: string): string[] | null {
 }
 
 /** Split `text` on commas outside `<>`, `()`, `[]` and `{}`. */
-function splitTopLevel(text: string): string[] {
+export function splitTopLevel(text: string): string[] {
   const parts: string[] = [];
   let start = 0;
   walk(text, 0, text.length, (c, i, angles, others) => {
