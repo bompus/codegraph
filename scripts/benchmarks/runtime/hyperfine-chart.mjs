@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 // Render the README chart and a Markdown summary from a Hyperfine campaign
-// directory produced by hyperfine-index-sync.sh.
+// directory produced by hyperfine-index-sync.sh. The chart is written twice:
+// for GitHub's dark theme at --svg, and for the light theme beside it as
+// <name>-light.svg.
 //
 // usage: node hyperfine-chart.mjs <results-dir> --node <version> [--svg <path>] [--date YYYY-MM-DD]
 //          [--upstream <sha>] [--fork <sha>] [--arms <base>,<candidate>]
@@ -198,33 +200,39 @@ const headline = cells.map((row, i) => {
   return `${kind}: ${parts.map(([n, word]) => `${word} on ${n === row.length ? `all ${n}` : n}`).join(', ')}.`;
 }).reverse().join(' ');
 
-const lines = [];
-lines.push(`<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="${height}" viewBox="0 0 1000 ${height}" role="img" aria-label="${candLabel} speed against ${baseLabel} on Node, ${date}. ${headline}">`);
-lines.push(`<title>${candLabel} speed against ${baseLabel} on Node, ${date}</title>`);
-lines.push(`<desc>${headline} Two bar panels show ${baseLabel} time divided by ${candLabel} time, so more than 1 is faster.</desc>`);
-lines.push(`<rect width="1000" height="${height}" fill="#0d1117"/>`);
-lines.push('<style>text{font-family:Inter,Segoe UI,system-ui,sans-serif;fill:#e6edf3}.title{font-size:27px;font-weight:700}.head{font-size:18px;font-weight:600}.sub{font-size:15px;fill:#9da7b3}.panel{font-size:18px;font-weight:700}.corpus{font-size:16px;font-weight:600}.val{font-size:16px;font-weight:700;stroke:#0d1117;stroke-width:5px;paint-order:stroke}.axis{font-size:13px;fill:#9da7b3}.good{fill:#3fb950}.bad{fill:#f85149}.tie{fill:#9da7b3}</style>');
-lines.push(`<text x="30" y="48" class="title">${candLabel} speed against ${baseLabel} on Node, ${date}</text>`);
-lines.push(`<text x="30" y="78" class="head">${headline}</text>`);
-lines.push(`<text x="30" y="104" class="sub">Bars show ${baseLabel} time ÷ ${candLabel} time: right of 1× is faster.</text>`);
-PANELS.forEach((panel, i) => {
-  lines.push(`<text x="${panel.x}" y="148" class="panel">${panel.name}</text>`);
-  for (const v of [0.5, 1, 1.5, 2, 2.5, 3, 3.5]) {
-    const x = at(panel, v).toFixed(1);
-    lines.push(`<line x1="${x}" y1="${top - 14}" x2="${x}" y2="${rowsEnd - 8}" stroke="${v === 1 ? '#9da7b3' : '#30363d'}" stroke-width="1"/>`);
-    lines.push(`<text x="${x}" y="${top - 21}" class="axis" text-anchor="middle">${v}×</text>`);
-  }
-  cells[i].forEach(({ speed, cls, label }, row) => {
-    const y = top + row * rowHeight;
-    const [from, to] = [at(panel, Math.min(speed, 1)), at(panel, Math.max(speed, 1))];
-    lines.push(`<rect x="${from.toFixed(1)}" y="${y}" width="${Math.max(to - from, 1).toFixed(1)}" height="20" class="${cls}"/>`);
-    lines.push(`<text x="${(to + 8).toFixed(1)}" y="${y + 16}" class="val ${cls}">${label}</text>`);
+const THEMES = [
+  { path: svgPath, background: '#0d1117', text: '#e6edf3', secondary: '#9198a1', grid: '#30363d', good: '#3fb950', bad: '#f85149' },
+  { path: svgPath.replace(/(\.svg)?$/, '-light.svg'), background: '#ffffff', text: '#1f2328', secondary: '#59636e', grid: '#d1d9e0', good: '#116329', bad: '#a40e26' },
+];
+for (const theme of THEMES) {
+  const lines = [];
+  lines.push(`<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="${height}" viewBox="0 0 1000 ${height}" role="img" aria-label="${candLabel} speed against ${baseLabel} on Node, ${date}. ${headline}">`);
+  lines.push(`<title>${candLabel} speed against ${baseLabel} on Node, ${date}</title>`);
+  lines.push(`<desc>${headline} Two bar panels show ${baseLabel} time divided by ${candLabel} time, so more than 1 is faster.</desc>`);
+  lines.push(`<rect width="1000" height="${height}" fill="${theme.background}"/>`);
+  lines.push(`<style>text{font-family:Inter,Segoe UI,system-ui,sans-serif;fill:${theme.text}}.title{font-size:27px;font-weight:700}.head{font-size:18px;font-weight:600}.sub{font-size:15px;fill:${theme.secondary}}.panel{font-size:18px;font-weight:700}.corpus{font-size:16px;font-weight:600}.val{font-size:16px;font-weight:700;stroke:${theme.background};stroke-width:5px;paint-order:stroke}.axis{font-size:13px;fill:${theme.secondary}}.good{fill:${theme.good}}.bad{fill:${theme.bad}}.tie{fill:${theme.secondary}}</style>`);
+  lines.push(`<text x="30" y="48" class="title">${candLabel} speed against ${baseLabel} on Node, ${date}</text>`);
+  lines.push(`<text x="30" y="78" class="head">${headline}</text>`);
+  lines.push(`<text x="30" y="104" class="sub">Bars show ${baseLabel} time ÷ ${candLabel} time: right of 1× is faster.</text>`);
+  PANELS.forEach((panel, i) => {
+    lines.push(`<text x="${panel.x}" y="148" class="panel">${panel.name}</text>`);
+    for (const v of [0.5, 1, 1.5, 2, 2.5, 3, 3.5]) {
+      const x = at(panel, v).toFixed(1);
+      lines.push(`<line x1="${x}" y1="${top - 14}" x2="${x}" y2="${rowsEnd - 8}" stroke="${v === 1 ? theme.secondary : theme.grid}" stroke-width="1"/>`);
+      lines.push(`<text x="${x}" y="${top - 21}" class="axis" text-anchor="middle">${v}×</text>`);
+    }
+    cells[i].forEach(({ speed, cls, label }, row) => {
+      const y = top + row * rowHeight;
+      const [from, to] = [at(panel, Math.min(speed, 1)), at(panel, Math.max(speed, 1))];
+      lines.push(`<rect x="${from.toFixed(1)}" y="${y}" width="${Math.max(to - from, 1).toFixed(1)}" height="20" class="${cls}"/>`);
+      lines.push(`<text x="${(to + 8).toFixed(1)}" y="${y + 16}" class="val ${cls}">${label}</text>`);
+    });
   });
-});
-corpora.forEach((corpus, row) => lines.push(`<text x="30" y="${top + row * rowHeight + 16}" class="corpus">${LABELS[corpus] ?? corpus}</text>`));
-lines.push(`<text x="30" y="${rowsEnd + 24}" class="axis">No clear change: the gap is inside the larger run-to-run spread of the two builds.</text>`);
-lines.push(`<text x="30" y="${rowsEnd + 46}" class="axis">Medians of ${expectedIndex} index and ${expectedSync} sync runs per build · ${baseLabel} ${upstream} · ${candLabel} ${fork} · Node ${nodeVersion} · Hyperfine 2.0.0</text>`);
-lines.push(`<text x="30" y="${rowsEnd + 68}" class="axis">Method, spreads and graph sizes: docs/benchmarks/fork-vs-upstream-${date}.md</text>`);
-lines.push('</svg>');
-writeFileSync(svgPath, lines.join('\n') + '\n');
-console.log(`wrote ${svgPath}`);
+  corpora.forEach((corpus, row) => lines.push(`<text x="30" y="${top + row * rowHeight + 16}" class="corpus">${LABELS[corpus] ?? corpus}</text>`));
+  lines.push(`<text x="30" y="${rowsEnd + 24}" class="axis">No clear change: the gap is inside the larger run-to-run spread of the two builds.</text>`);
+  lines.push(`<text x="30" y="${rowsEnd + 46}" class="axis">Medians of ${expectedIndex} index and ${expectedSync} sync runs per build · ${baseLabel} ${upstream} · ${candLabel} ${fork} · Node ${nodeVersion} · Hyperfine 2.0.0</text>`);
+  lines.push(`<text x="30" y="${rowsEnd + 68}" class="axis">Method, spreads and graph sizes: docs/benchmarks/fork-vs-upstream-${date}.md</text>`);
+  lines.push('</svg>');
+  writeFileSync(theme.path, lines.join('\n') + '\n');
+  console.log(`wrote ${theme.path}`);
+}

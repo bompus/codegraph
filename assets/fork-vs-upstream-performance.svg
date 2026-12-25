@@ -2,14 +2,14 @@
 <title>Fork speed against Upstream on Node, 2026-12-22</title>
 <desc>One-file sync: faster on all 7. Full index: faster on 4, slower on 2, level on 1. Two bar panels show Upstream time divided by Fork time, so more than 1 is faster.</desc>
 <rect width="1000" height="616" fill="#0d1117"/>
-<style>text{font-family:Inter,Segoe UI,system-ui,sans-serif;fill:#e6edf3}.title{font-size:27px;font-weight:700}.head{font-size:18px;font-weight:600}.sub{font-size:15px;fill:#9da7b3}.panel{font-size:18px;font-weight:700}.corpus{font-size:16px;font-weight:600}.val{font-size:16px;font-weight:700;stroke:#0d1117;stroke-width:5px;paint-order:stroke}.axis{font-size:13px;fill:#9da7b3}.good{fill:#3fb950}.bad{fill:#f85149}.tie{fill:#9da7b3}</style>
+<style>text{font-family:Inter,Segoe UI,system-ui,sans-serif;fill:#e6edf3}.title{font-size:27px;font-weight:700}.head{font-size:18px;font-weight:600}.sub{font-size:15px;fill:#9198a1}.panel{font-size:18px;font-weight:700}.corpus{font-size:16px;font-weight:600}.val{font-size:16px;font-weight:700;stroke:#0d1117;stroke-width:5px;paint-order:stroke}.axis{font-size:13px;fill:#9198a1}.good{fill:#3fb950}.bad{fill:#f85149}.tie{fill:#9198a1}</style>
 <text x="30" y="48" class="title">Fork speed against Upstream on Node, 2026-12-22</text>
 <text x="30" y="78" class="head">One-file sync: faster on all 7. Full index: faster on 4, slower on 2, level on 1.</text>
 <text x="30" y="104" class="sub">Bars show Upstream time ÷ Fork time: right of 1× is faster.</text>
 <text x="196" y="148" class="panel">Full index</text>
 <line x1="196.0" y1="182" x2="196.0" y2="510" stroke="#30363d" stroke-width="1"/>
 <text x="196.0" y="175" class="axis" text-anchor="middle">0.5×</text>
-<line x1="242.0" y1="182" x2="242.0" y2="510" stroke="#9da7b3" stroke-width="1"/>
+<line x1="242.0" y1="182" x2="242.0" y2="510" stroke="#9198a1" stroke-width="1"/>
 <text x="242.0" y="175" class="axis" text-anchor="middle">1×</text>
 <line x1="288.0" y1="182" x2="288.0" y2="510" stroke="#30363d" stroke-width="1"/>
 <text x="288.0" y="175" class="axis" text-anchor="middle">1.5×</text>
@@ -38,7 +38,7 @@
 <text x="594" y="148" class="panel">One-file sync</text>
 <line x1="594.0" y1="182" x2="594.0" y2="510" stroke="#30363d" stroke-width="1"/>
 <text x="594.0" y="175" class="axis" text-anchor="middle">0.5×</text>
-<line x1="640.0" y1="182" x2="640.0" y2="510" stroke="#9da7b3" stroke-width="1"/>
+<line x1="640.0" y1="182" x2="640.0" y2="510" stroke="#9198a1" stroke-width="1"/>
 <text x="640.0" y="175" class="axis" text-anchor="middle">1×</text>
 <line x1="686.0" y1="182" x2="686.0" y2="510" stroke="#30363d" stroke-width="1"/>
 <text x="686.0" y="175" class="axis" text-anchor="middle">1.5×</text>
