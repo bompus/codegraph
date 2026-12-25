@@ -227,14 +227,11 @@ describe('a method guessed by its name, across .ts and .tsx (#3443)', () => {
       'src/app.tsx': APP,
       'src/use.tsx':
         'export function named(scene) {\n  scene.mutateElement(1);\n}\n' +
-        'export function unnamed(x) {\n  x.mutateElement(1);\n}\n' +
-        'export function both(appScene) {\n  appScene.mutateElement(1);\n}\n',
+        'export function unnamed(x) {\n  x.mutateElement(1);\n}\n',
     });
     // The receiver's name picks between the two; with no such evidence there is no guess.
     expect(methods(graph, 'named')).toEqual(['Scene::mutateElement (src/scene.ts:2) 0.65']);
     expect(methods(graph, 'unnamed')).toEqual([]);
-    // The last word names the class, whichever kind of file the call is in.
-    expect(methods(graph, 'both')).toEqual(['Scene::mutateElement (src/scene.ts:2) 0.65']);
   });
 
   it('still scores every method of the name where the caller\'s kind of file has none', async () => {

@@ -349,6 +349,18 @@ impl FlowFile {
         self.guards.entry(text[name.byte_range()].to_string()).or_default().push(guard);
     }
 
+    /// The declaration of a binding; of a name an object pattern takes from a
+    /// parameter, that parameter and the property it takes.
+    fn parameter_of(&self, bind: Bind) -> Option<(Node<'_>, Option<String>)> {
+        let mut part = self.node(bind.node)?;
+        if bind.kind != BindKind::Taken { return Some((part, None)); }
+        while part.parent()?.kind() != "object_pattern" { part = part.parent()?; }
+        let taken = taken_name(part).map(|(key, _)| self.source.text()[key.byte_range()].to_string());
+        let pattern = part.parent()?;
+        let param = pattern.parent().filter(|p| matches!(p.kind(), "required_parameter" | "optional_parameter"));
+        Some((param.unwrap_or(pattern), taken))
+    }
+
     /// The type a function type gives its parameter at `position`, or, of an
     /// object type written there, its property `taken`; none for a type parameter.
     fn function_type_parameter(&self, function: Node, position: usize, taken: Option<&str>, mut generic: HashSet<String>) -> Option<TsRead> {
@@ -707,17 +719,7 @@ impl KernelResolver {
     /// ({ scene }) => …`, where `OnChange` is `(props: { scene: Scene }) => void`.
     fn declared_parameter_type(&mut self, file: &Rc<FlowFile>, bind: Bind, r: &ResolveRefIn) -> Res<Option<TsRead>> {
         let text = file.source.text();
-        let Some(mut param) = file.node(bind.node) else { return Ok(None) };
-        let mut taken = None;
-        if bind.kind == BindKind::Taken {
-            while param.parent().is_some_and(|p| p.kind() != "object_pattern") {
-                let Some(parent) = param.parent() else { return Ok(None) };
-                param = parent;
-            }
-            taken = taken_name(param).map(|(key, _)| text[key.byte_range()].to_string());
-            let Some(pattern) = param.parent() else { return Ok(None) };
-            param = pattern.parent().filter(|p| matches!(p.kind(), "required_parameter" | "optional_parameter")).unwrap_or(pattern);
-        }
+        let Some((param, taken)) = file.parameter_of(bind) else { return Ok(None) };
         if param.child_by_field_name("type").is_some() { return Ok(None); }
         let mut function = param;
         while !is_function(function.kind()) {
@@ -736,9 +738,7 @@ impl KernelResolver {
         // One alias of a function type, which this file declares or imports.
         let Some(name) = type_name(written, text) else { return Ok(None) };
         let site = file.read(name.clone(), written, Vec::new()).site(r);
-        let from = self.ts_imported_type_file(&name, &site)?.unwrap_or_else(|| file.path.clone());
-        let last = name.rsplit('.').next().unwrap_or(&name);
-        let Some(alias) = self.nodes_in_file(&from)?.iter().find(|n| n.name == last && n.kind == "type_alias").cloned() else { return Ok(None) };
+        let Some(alias) = self.named_alias(&name, &site)? else { return Ok(None) };
         let Some(target) = self.flow_file(&alias.file_path, &alias.language, r) else { return Ok(None) };
         let Some(declaration) = target.type_declaration(&alias) else { return Ok(None) };
         let value = declaration.child_by_field_name("value").and_then(one_type).filter(|v| v.kind() == "function_type");
@@ -832,7 +832,7 @@ impl KernelResolver {
         let own = file.own_type(bind);
         let elsewhere = if own.is_some() || file.given_between(receiver, bind, bind.node.1, at) { None } else { self.read_elsewhere(&file, bind, r)? };
         let held = own.as_ref().or(elsewhere.as_ref());
-        let typed = file.node(bind.node).is_some_and(|n| n.child_by_field_name("type").is_some());
+        let typed = file.parameter_of(bind).is_some_and(|(n, _)| n.child_by_field_name("type").is_some());
         // A type written but not read as one name says nothing a guard can narrow.
         let narrowed = if held.is_none() && typed { None } else { self.narrowed_type(&file, receiver, bind, at, held, r)? };
         let Some(read) = narrowed.or(elsewhere) else { return Ok(None) };
