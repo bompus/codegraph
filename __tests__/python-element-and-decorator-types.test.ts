@@ -111,6 +111,14 @@ def loop_iterator(widgets: t.Iterator[Parameter]):
     return [widget.describe() for widget in widgets]
 
 
+def condition_before_clause(groups: list[str], widgets: list[Parameter]):
+    return [1 for group in groups if widget.describe() for widget in widgets]
+
+
+def condition_after_clause(groups: list[str], widgets: list[Parameter]):
+    return [1 for widget in widgets if widget.describe() for group in groups]
+
+
 def loop_tuple(widgets: tuple[Parameter, ...]):
     for widget in widgets:
         widget.describe()
@@ -258,6 +266,11 @@ describe('an element type read from one declaration', () => {
     expect(methodCalls('src/more.py', 'loop_sequence')).toEqual(['Parameter::describe']);
     expect(methodCalls('src/more.py', 'loop_iterator')).toEqual(['Parameter::describe']);
     expect(methodCalls('src/more.py', 'loop_tuple')).toEqual(['Parameter::describe']);
+  });
+
+  it('a condition sees the clauses before it only', () => {
+    expect(methodCalls('src/more.py', 'condition_before_clause')).toEqual([]);
+    expect(methodCalls('src/more.py', 'condition_after_clause')).toEqual(['Parameter::describe']);
   });
 
   it('a builtin element has no project method', () => {

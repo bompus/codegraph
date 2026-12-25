@@ -11,6 +11,31 @@ import * as path from 'path';
 import CodeGraph from '../src/index';
 
 const FILES: Record<string, string> = {
+  'Store.pas': `unit Store;
+interface
+type
+  TItem = class
+  end;
+  TStore = class
+    procedure Keep(const S: TStream); overload; virtual;
+    procedure Keep(const L: TPair<string, TItem>); overload; virtual;
+  end;
+  TSub = class(TStore)
+    procedure Keep(const L: TPair< string,Store.TItem >); override;
+  end;
+implementation
+procedure TStore.Keep(const S: TStream);
+begin
+end;
+procedure TStore.Keep(const L: TPair<string, TItem>);
+begin
+end;
+procedure TSub.Keep(const L: TPair< string,Store.TItem >);
+begin
+  inherited;
+end;
+end.
+`,
   'Core.pas': `unit Core;
 interface
 type
@@ -182,6 +207,7 @@ describe('the ancestor a Pascal inherited call reaches', () => {
     ['TAliased::Run', ['TBaseImpl::Run(N: Integer)']],
     ['TAliased::Ask', ["TBaseImpl::Ask([Param('q', '')] const Q: string)"]],
     ['TAliased::Mark', ["TBaseImpl::Mark(const [Param('q', '')] Q: string)"]],
+    ['TSub::Keep', ['TStore::Keep(const L: TPair<string, TItem>)']],
     // (An alias of the VCL's class is no project namesake's.)
     ['TOutside::Create', []],
     ['TQualified::Create', []],

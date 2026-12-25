@@ -253,11 +253,14 @@ function bindings({ items }: Specialization, primary: readonly CppTemplateParame
       if (args[i] === undefined && !filled.has(i)) defaults.add(names[k]!);
     }
   }
-  // An argument past those it writes has to be the template's default for it.
+  // An argument past those it writes has to be the template's default for it,
+  // for all that can be told: not what a member type or a condition comes to.
   if (primary.length > 0 && !items[items.length - 1]?.pack) {
     for (let i = items.length; i < args.length; i++) {
       const fallback = defaultOf(i);
-      if (fallback === null || (!filled.has(i) && !sameArgument(fallback, args[i]!))) return null;
+      if (fallback === null) return null;
+      const told = !filled.has(i) || !(/\btypename\b/.test(primary[i]!.fallback!) || CONDITION.test(fallback));
+      if (told && !sameArgument(fallback, args[i]!)) return null;
     }
   }
   return { bound, defaults };
@@ -757,8 +760,8 @@ class TemplateInstantiations {
 
   /**
    * Does an explicit specialization of a function template take a call, for
-   * all that is written? One that leaves its own arguments to be deduced may
-   * take any call that does too, and one that writes a type of its parameters.
+   * all that is written? One that leaves its own arguments to be deduced
+   * takes a call whose arguments its parameters write, or that has none known.
    */
   private specialized(template: Template, call: Call): boolean {
     const { node, parameters } = template;
@@ -768,9 +771,10 @@ class TemplateInstantiations {
       (cppSpecializationArguments(n, this.ctx) !== null || /\btemplate\s*<\s*>/.test(n.signature ?? '') || this.headsOf(n).some((head) => head.length === 0)));
     if (specializations.length === 0) return false;
     const given = parameters.map((_, k) => call.written[k] ?? this.deduced(template, k, call));
+    const known = given.filter((arg) => arg !== null);
     return specializations.some((n) => cppSpecializationArguments(n, this.ctx)?.every((arg, k) =>
       !given[k] || sameArgument(arg, cppTemplateArgumentKey(given[k]!.replace(/\bconst\b/g, ' ').trim()))) ??
-      (call.written.length === 0 || call.written.some((arg) => {
+      (known.length === 0 || known.some((arg) => {
         const type = /(\w+)[\s*&]*$/.exec(arg)?.[1];
         return type && this.ownParameters(n)?.some((p) => new RegExp(String.raw`\b${type}\b`).test(p));
       })));
