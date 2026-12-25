@@ -6,7 +6,7 @@
  */
 import { EARLY_PPID } from "./early-ppid";
 import { spawn, ChildProcessWithoutNullStreams } from "child_process";
-import { readFileSync } from "fs";
+import { existsSync, readFileSync } from "fs";
 import { join, resolve } from "path";
 import { createInterface } from "readline";
 import { isDeepStrictEqual } from "util";
@@ -15,6 +15,7 @@ import { HOST_PPID_ENV } from "../extraction/node-runtime-flags";
 import { WRITER_LOCK_DEFER_ENV } from "./writer-lock";
 import { armStartupHandshakeTimeout } from "./startup-handshake";
 import { LAUNCHER_LIVENESS_ENV, LAUNCHER_LIVENESS_FD, LivenessMonitor } from "./liveness-watchdog";
+import { COMPILED_PROGRAM } from "../compiled";
 import type { Readable } from "stream";
 
 type Id = string | number | null;
@@ -43,6 +44,18 @@ function revisionAt(directory: string): string {
   return value.revision;
 }
 
+/** How to start the deployment's CLI: its compiled program when it has one, else its JavaScript. */
+function deployedCli(directory: string): [string, ...string[]] {
+  const compiled = join(directory, COMPILED_PROGRAM);
+  if (existsSync(compiled)) return [compiled];
+  return [
+    process.execPath,
+    "--disable-warning=ExperimentalWarning",
+    "--max-semi-space-size=16",
+    join(directory, "dist", "bin", "codegraph.js"),
+  ];
+}
+
 function contract(value: unknown): unknown {
   const result = value as { serverInfo?: Record<string, unknown> } | undefined;
   return result && { ...result, serverInfo: { ...result.serverInfo, version: undefined } };
@@ -62,14 +75,10 @@ class Backend {
     directory: string,
     args: string[],
   ) {
+    const [program, ...programArgs] = deployedCli(directory);
     this.child = spawn(
-      process.execPath,
-      [
-        "--disable-warning=ExperimentalWarning",
-        "--max-semi-space-size=16",
-        join(directory, "dist", "bin", "codegraph.js"),
-        ...args,
-      ],
+      program,
+      [...programArgs, ...args],
       {
         // fd 3 carries the child's liveness heartbeat (see LAUNCHER_LIVENESS_ENV).
         stdio: ["pipe", "pipe", "pipe", "pipe"],

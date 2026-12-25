@@ -76,6 +76,7 @@ import {
 import { getTelemetry } from '../telemetry';
 import { checkForUpdateInBackground } from '../upgrade/update-check';
 import { EARLY_PPID } from './early-ppid';
+import { cliArguments } from '../compiled';
 import { supervisionLostReason, parsePpidPollMs, parseHostPpid } from './ppid-watchdog';
 import { installMainThreadWatchdog, WatchdogHandle } from './liveness-watchdog';
 import { armStartupHandshakeTimeout } from './startup-handshake';
@@ -327,7 +328,8 @@ function resolveDaemonRoot(explicitPath: string | null): string | null {
  * `.codegraph/daemon.log`). Re-invokes the *same* CLI faithfully across dev and
  * bundled launches by reusing `process.argv[0]` (the right node), the current
  * `process.execArgv` (carries the runtime flags, so the daemon never re-execs)
- * and `process.argv[1]` (this script). The spawned process self-arbitrates the
+ * and `process.argv[1]` (this script); a compiled program is started with
+ * neither (see {@link cliArguments}). The spawned process self-arbitrates the
  * O_EXCL lock, so racing launchers may each spawn one — losers exit and every
  * launcher proxies through the single winner. `handover` tells the daemon this
  * launcher holds the writer slot for it (see {@link DAEMON_HANDOVER_ENV}).
@@ -362,7 +364,7 @@ export function spawnDetachedDaemon(root: string, handover = false, options: {
     else delete env[DAEMON_HANDOVER_ENV];
     const child = spawn(
       options.runtimePath ?? process.execPath,
-      [...(options.cliPath ? [] : process.execArgv), scriptPath, 'serve', '--mcp', '--path', root,
+      [...(options.cliPath ? [options.cliPath] : cliArguments(scriptPath)), 'serve', '--mcp', '--path', root,
         ...(options.preserveExisting ? ['--preserve-existing'] : []),
         ...(options.initializeIndex ? ['--initialize-index'] : [])],
       {

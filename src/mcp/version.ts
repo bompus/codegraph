@@ -25,13 +25,14 @@
 
 import * as fs from "fs";
 import * as path from "path";
+import { installRoot } from "../compiled";
 
 /** The `package.json` of the install this process runs from. */
-export const CodeGraphPackageJsonPath = path.join(__dirname, '..', '..', 'package.json');
+export const CodeGraphPackageJsonPath = path.join(installRoot, 'package.json');
 
 function readReleaseVersion(): string {
   try {
-    const parsed = JSON.parse(fs.readFileSync(CodeGraphPackageJsonPath, 'utf8'));
+    const parsed = JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', 'package.json'), 'utf8'));
     if (typeof parsed?.version === 'string' && parsed.version.length > 0) return parsed.version;
   } catch {
     // Fall through to the identity sentinel.
