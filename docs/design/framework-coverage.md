@@ -205,12 +205,17 @@ a string's text, and leaving out a bare call of the handler's own parameters
 (`({ close }) => close(1000)`), a method an options object defines
 (`AI.ask({ onFinish() { … } })`) and `new X()`.
 
-Three things differ from upstream's reader, which this is ported from. A route
+Some things differ from upstream's reader, which this is ported from. A route
 under a prefix that is not a literal (`prefix: WEBROOT`, options that are a
 variable, or that spread another object with no literal `prefix` after it) is left
 out, where upstream names it without the prefix. And an inline handler's calls keep their own lines and repeats, where
 upstream puts each name once on the route's line. And upstream leaves the routes of
-an instance exported under a second name at their in-file names.
+an instance exported under a second name at their in-file names. Routes a function
+above the instance registers on it are read too.
+
+The reader runs where a manifest declares `elysia`, and, unlike upstream's, in a
+project whose manifests declare nothing (a Deno or Bun script) when a file outside
+its tests imports Elysia.
 
 Checked 2026-12-24 against the reader in `http-routing.ts` this replaces.
 ConvertX: the same 30 routes, no link lost and 4 gained. PlanningSup: 8 routes to
