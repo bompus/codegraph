@@ -37,7 +37,7 @@ pub(super) fn names_that_may_bind(text: &str) -> HashSet<Box<str>> {
     while at < bytes.len() {
         let b = bytes[at];
         if !is_name_byte(b) {
-            if b == b'\n' {
+            if matches!(b, b'\n' | b'\r') {
                 broke = true;
             } else if !b.is_ascii_whitespace() {
                 if broke { commented = false; }
@@ -128,9 +128,9 @@ fn loop_head_names(text: &str) -> Option<HashSet<Box<str>>> {
 }
 
 /// Whether `name` can be a binding's: `./lib/a` and `node:fs` can't. An escape
-/// (`\u0061`) is part of a name to the grammar.
+/// (`\u0061`, `\u{61}`) is part of a name to the grammar.
 fn can_be_bound(name: &str) -> bool {
-    !name.is_empty() && name.bytes().all(|b| is_name_byte(b) || b == b'\\')
+    name.contains('\\') || (!name.is_empty() && name.bytes().all(is_name_byte))
 }
 
 /// Whether `text` holds `<name` or `, name` before `,`, `>`, `=` or `extends`,
@@ -167,7 +167,7 @@ mod tests {
     #[test]
     fn a_module_specifier_is_no_bound_name() {
         for name in ["", "./lib/a", "node:fs", "solid-js", "@scope/a", "Base<T>"] { assert!(!can_be_bound(name), "{name}"); }
-        for name in ["x", "$", "_a1", "é", r"\u0061b"] { assert!(can_be_bound(name), "{name}"); }
+        for name in ["x", "$", "_a1", "é", r"\u0061b", r"\u{61}b"] { assert!(can_be_bound(name), "{name}"); }
     }
 
     #[test]
@@ -183,7 +183,7 @@ mod tests {
     #[test]
     fn a_name_bound_in_any_way_is_in_the_set() {
         for text in [
-            "function x() {}", "function* x() {}", "function *x() {}", "function /* c */ *x() {}", "function /* c */ x() {}", "function // c\nx() {}", "async function x<T>() {}", "f(function x() {})",
+            "function x() {}", "function* x() {}", "function *x() {}", "function /* c */ *x() {}", "function /* c */ x() {}", "function // c\nx() {}", "class // c\rx {}", "async function x<T>() {}", "f(function x() {})",
             "const x = 1", "let x;", "let x\nfoo()", "var a, x\nfoo()", "let a, x\n(b)", "let x!: T", "using x = y", "const /* c */ x = 1",
             "const // c\n  x\n  = 1", "let a = 1, x", "const { x } = y", "const { x, a } = y", "const { a: x } = y", "const { x = 1 } = y",
             "const { a, ...x } = y", "const [x] = y", "const [a, x] = y", "const [, x] = y", "const { a: { x } } = y",
