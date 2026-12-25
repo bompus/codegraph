@@ -47,5 +47,11 @@ it('reopens the kernel on the same snapshot and links as before', async () => {
   expect(opened.mock.calls[1]).toEqual(opened.mock.calls[0]);
   expect(link()).toEqual(before);
   expect(opened).toHaveBeenCalledTimes(2);
+
+  // A failed reopen keeps the snapshot's resolver; the live database stays closed.
+  opened.mockImplementationOnce(() => { throw new Error('busy'); });
+  expect(() => resolver.releaseLinkingCaches()).toThrow('busy');
+  expect(link()).toEqual(before);
+  expect(opened.mock.calls.map((args) => args[0])).toEqual([snapshot, snapshot, snapshot]);
   resolver.closeKernel();
 });

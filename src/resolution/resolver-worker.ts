@@ -166,8 +166,8 @@ port.on('message', (msg: InMessage) => {
         const pass = SYNTH_PASSES.find((p) => p.name === msg.pass);
         if (!pass) throw new Error(`resolver-worker: unknown synth pass '${msg.pass}'`);
         if (linked) {
-          linked = false;
           resolver.releaseLinkingCaches();
+          linked = false;
         }
         const q = queries;
         const r = resolver;
