@@ -50,8 +50,7 @@ impl KernelResolver {
         let mut overloads = Vec::new();
         for n in self.pascal_named(&lower)? {
             if n.kind == "function" && !n.qualified_name.contains("::") && self.pascal_unit_routine_in_scope(&n, &r.file_path)? {
-                let unit = self.pascal_unit_root(&n.file_path)?;
-                overloads.push((self.pascal_unit_rank(&unit, &r.file_path)?, n));
+                overloads.push((self.pascal_unit_rank(&n.file_path, &r.file_path)?, n));
             }
         }
         overloads.sort_by_key(|(rank, _)| std::cmp::Reverse(*rank));
@@ -107,14 +106,6 @@ impl KernelResolver {
             }
         }
         Ok(None)
-    }
-
-    /// The file of the unit a file belongs to.
-    fn pascal_unit_root(&mut self, file_path: &str) -> Res<String> {
-        if let Some(root) = self.pascal.unit_file_sets.get(file_path).and_then(|files| files.first()) {
-            return Ok(root.clone());
-        }
-        Ok(self.pascal_unit_files_of(file_path)?.swap_remove(0))
     }
 
     /// Whether other units see a unit's routine: its interface section declares

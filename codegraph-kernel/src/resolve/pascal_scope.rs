@@ -164,6 +164,8 @@ pub(super) struct PasMemo {
     helpers: Option<Rc<pascal_helpers::PascalHelpers>>,
     /// By unit file, the routines its interface declares; None without an implementation section.
     interface_names: HashMap<String, Option<HashSet<String>>>,
+    /// By helper and file, whether the helper is in scope there.
+    helper_visible: HashMap<(String, String), bool>,
     /// By file, `with` statement and subject.
     subject_types: HashMap<(String, usize, usize), Option<Arc<KNode>>>,
 }
