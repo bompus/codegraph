@@ -919,6 +919,8 @@ pub struct KernelResolver {
     kotlin_alias_depth: u32,
     /// Set while a Python local's class is read for another local's method call.
     python_via_local: bool,
+    /// How many loop and `with` targets are being read for one another.
+    python_target_depth: usize,
     /// kotlinFileScope, by file.
     declared_member_memo: HashMap<(String, String), Option<String>>,
     declared_member_lines: HashMap<String, Rc<Vec<(String, usize)>>>,
@@ -1324,6 +1326,7 @@ impl KernelResolver {
             ruby_ivar_memo: HashMap::new(),
             kotlin_alias_depth: 0,
             python_via_local: false,
+            python_target_depth: 0,
             py_descendants_memo: HashMap::new(),
             py_bases_memo: HashMap::new(),
             cpp_visible_memo: None,

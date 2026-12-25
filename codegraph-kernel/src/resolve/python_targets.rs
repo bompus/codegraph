@@ -1,5 +1,5 @@
-//! What a Python loop or comprehension target holds: an element of what is
-//! iterated (#3445, #3446).
+//! What a Python loop, comprehension or `with` target holds: an element of
+//! what is iterated, or what the context manager hands to `as` (#3445, #3446).
 //! Anything not written out in the source is unknown, never a guess.
 
 use super::*;
@@ -24,6 +24,19 @@ fn unwrapped(mut node: PyNode<'_>) -> PyNode<'_> {
         node = inner;
     }
     node
+}
+
+/// The place of `name` in a `with` target: `Some(None)` when it is the target,
+/// `Some(Some(1))` in `(out, name)`; None in any other shape.
+fn place_in_target(target: PyNode, name: &str, source: &str) -> Option<Option<usize>> {
+    let target = unwrapped(target.named_child(0)?);
+    if target.kind() == "identifier" {
+        return (text(target, source) == name).then_some(None);
+    }
+    let names = display_elements(target)?;
+    let mut places = names.iter().enumerate().filter(|(_, n)| text(**n, source) == name);
+    let (place, _) = places.next()?;
+    (places.next().is_none() && names.iter().all(|n| n.kind() == "identifier")).then_some(Some(place))
 }
 
 /// The nodes of `kinds` in `root` that start on `row` (0-based).
@@ -104,7 +117,7 @@ impl KernelResolver {
             for clause in before.iter().rev() {
                 let (Some(left), Some(right)) = (clause.child_by_field_name("left"), clause.child_by_field_name("right")) else { continue };
                 if left.kind() == "identifier" && text(left, source) == name {
-                    return self.python_element_answer(right, source, r, read).map(Some);
+                    return self.python_within_targets(|this| this.python_element_answer(right, source, r, read)).map(Some);
                 }
                 if left.kind() != "identifier" && super::super::bare_word(text(left, source), name) {
                     return Ok(Some(Answer::Unknown));
@@ -114,17 +127,52 @@ impl KernelResolver {
         Ok(None)
     }
 
-    /// What the `for` statement on line `row` (0-based) gives its one target.
-    pub(super) fn python_loop_answer(&mut self, row: usize, r: &ResolveRefIn, read: &mut HashSet<String>) -> Res<Answer> {
+    /// What the `for` or `with` statement on line `row` (0-based) gives its target `name`.
+    pub(super) fn python_target_answer(&mut self, name: &str, row: usize, r: &ResolveRefIn, read: &mut HashSet<String>) -> Res<Answer> {
         let Some(file) = self.read_file(&r.file_path) else { return Ok(Answer::Unknown) };
         let Some(tree) = self.parsed_tree(&file, r) else { return Ok(Answer::Unknown) };
-        let loops = starting_on(tree.root_node(), row, &["for_statement"]);
-        let iterable = match loops.as_slice() {
-            [only] => only.child_by_field_name("right"),
-            _ => None,
-        };
-        let Some(iterable) = iterable else { return Ok(Answer::Unknown) };
-        self.python_element_answer(iterable, file.text(), r, read)
+        let source = file.text();
+        let statements = starting_on(tree.root_node(), row, &["for_statement", "with_statement"]);
+        let [statement] = statements.as_slice() else { return Ok(Answer::Unknown) };
+        if statement.kind() == "for_statement" {
+            let Some(iterable) = statement.child_by_field_name("right") else { return Ok(Answer::Unknown) };
+            return self.python_within_targets(|this| this.python_element_answer(iterable, source, r, read));
+        }
+        let is_async = text(*statement, source).starts_with("async");
+        let items = children(*statement).into_iter().filter(|c| c.kind() == "with_clause").flat_map(children).filter_map(|item| item.named_child(0));
+        for pattern in items.filter(|p| p.kind() == "as_pattern") {
+            let (Some(manager), Some(target)) = (pattern.named_child(0), pattern.child_by_field_name("alias")) else { continue };
+            let Some(place) = place_in_target(target, name, source) else { continue };
+            if manager.kind() == "call" {
+                if let Some(generator) = self.python_within_targets_opt(|this| this.python_called_def(manager, source, &site_at(manager, r), read))? {
+                    let yielded = self.python_within_targets_opt(|this| this.python_yielded_answer(&generator, place, r, read).map(Some))?;
+                    match yielded {
+                        Some(Some(answer)) => return Ok(answer),
+                        None => return Ok(Answer::Unknown),
+                        // (No contextmanager: what the call returns is entered.)
+                        Some(None) => {}
+                    }
+                }
+            }
+            return if place.is_none() { self.python_entered_answer(text(manager, source), is_async, r, read) } else { Ok(Answer::Unknown) };
+        }
+        Ok(Answer::Unknown)
+    }
+
+    /// `f`, unless targets are being read for targets too many times over: a
+    /// generator can yield what a `with` on itself gives.
+    fn python_within_targets(&mut self, f: impl FnOnce(&mut Self) -> Res<Answer>) -> Res<Answer> {
+        self.python_within_targets_opt(|this| f(this).map(Some)).map(|a| a.unwrap_or(Answer::Unknown))
+    }
+
+    fn python_within_targets_opt<T>(&mut self, f: impl FnOnce(&mut Self) -> Res<Option<T>>) -> Res<Option<T>> {
+        if self.python_target_depth >= 4 {
+            return Ok(None);
+        }
+        self.python_target_depth += 1;
+        let answer = f(self);
+        self.python_target_depth -= 1;
+        answer
     }
 
     /// The class of each element of `iterable`: of a display or comprehension,
@@ -305,6 +353,87 @@ impl KernelResolver {
         f(named_definition(tree.root_node(), "function_definition", &def.name, def.start_line, file.text())?, file.text())
     }
 
+    /// Whether a def's decorators make it a contextlib `contextmanager`, under
+    /// any name it is imported by, beside `staticmethod` or `classmethod` at most.
+    fn python_contextmanager(&mut self, decorators: &[String], file: &str) -> Res<bool> {
+        let others: Vec<_> = decorators.iter().filter(|d| !matches!(d.as_str(), "staticmethod" | "classmethod")).collect();
+        let [decorator] = others.as_slice() else { return Ok(false) };
+        if !simple_name(decorator) {
+            return Ok(false);
+        }
+        let (root, path) = decorator.split_once('.').map_or((decorator.as_str(), None), |(root, path)| (root, Some(path)));
+        let Some(import) = self.import_mappings(file)?.iter().find(|m| m.local_name == root).cloned() else { return Ok(false) };
+        let name = path.map_or(import.exported_name.as_str(), |path| path.rsplit('.').next().unwrap_or(path));
+        // (Not a project function called that.)
+        Ok(matches!(name, "contextmanager" | "asynccontextmanager") && self.python_module_path(&import.source, file)?.is_none())
+    }
+
+    /// What a `contextmanager` generator hands to `as`, or the `place`th of the
+    /// tuple it hands over: by its `-> Iterator[…]` where that says it, else by
+    /// its `yield` statements. None for a def that is no `contextmanager`.
+    fn python_yielded_answer(&mut self, generator: &KNode, place: Option<usize>, r: &ResolveRefIn, read: &mut HashSet<String>) -> Res<Option<Answer>> {
+        let at = r.clone().at(generator);
+        let Some(file) = self.read_file(&generator.file_path) else { return Ok(Some(Answer::Unknown)) };
+        let Some(tree) = self.parsed_tree(&file, &at) else { return Ok(Some(Answer::Unknown)) };
+        let source = file.text();
+        let Some(def) = named_definition(tree.root_node(), "function_definition", &generator.name, generator.start_line, source) else {
+            return Ok(Some(Answer::Unknown));
+        };
+        if !self.python_contextmanager(&python_decorators(def, source), &generator.file_path)? {
+            return Ok(None);
+        }
+        if let Some(returns) = def.child_by_field_name("return_type") {
+            let mut yielded = self.python_element_annotation(text(returns, source), &at)?;
+            if let Some(place) = place {
+                yielded = yielded.and_then(|whole| {
+                    let parts = re!(r"(?s)^(?:[A-Za-z_]\w*\.)*[Tt]uple\s*\[(.*)\]$").captures(whole.trim_matches(['\'', '"']).trim())?;
+                    let parts = super::super::super::overloads_upstream::split_top_level(&parts[1]);
+                    if parts.iter().any(|p| p.trim() == "...") { None } else { parts.get(place).map(|p| p.trim().to_string()) }
+                });
+            }
+            if let Some(yielded) = yielded {
+                let answer = self.python_ann_answer(&yielded, &at, read)?;
+                if !matches!(answer, Answer::Unknown | Answer::Absent) {
+                    return Ok(Some(answer));
+                }
+            }
+        }
+        let mut answers = Vec::new();
+        let mut pending: Vec<_> = def.child_by_field_name("body").into_iter().collect();
+        while let Some(node) = pending.pop() {
+            if matches!(node.kind(), "function_definition" | "class_definition" | "lambda") {
+                continue;
+            }
+            if node.kind() != "yield" {
+                pending.extend(children(node));
+                continue;
+            }
+            // A `yield` used as an expression, and `yield from`, are not read.
+            let whole = text(node, source);
+            if node.parent().is_none_or(|p| p.kind() != "expression_statement") || re!(r"^yield\s+from\b").is_match(whole) {
+                return Ok(Some(Answer::Unknown));
+            }
+            let mut value = node.named_child(0).map(unwrapped);
+            if let Some(place) = place {
+                value = value.and_then(display_elements).and_then(|parts| parts.get(place).copied());
+                if value.is_none() {
+                    return Ok(Some(Answer::Unknown));
+                }
+            }
+            let Some(value) = value.filter(|v| v.kind() != "none") else {
+                answers.push(Answer::Runtime);
+                continue;
+            };
+            let mut site = site_at(value, &at);
+            answers.push(if value.kind() == "identifier" {
+                site.reference_name = format!("{}.yielded", text(value, source));
+                self.python_local_class(text(value, source), &site, read)?.unwrap_or(Answer::Unknown)
+            } else {
+                self.python_made_answer(value, source, &site, read)?
+            });
+        }
+        Ok(Some(agree(answers)))
+    }
 }
 
 /// The decorators written above a def, without their `@`.
