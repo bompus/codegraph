@@ -167,7 +167,7 @@ fn opened_path(_file: &File) -> io::Result<PathBuf> {
     ))
 }
 
-#[cfg_attr(feature = "addon", napi_derive::napi(object))]
+#[cfg_attr(feature = "addon", napi_derive::napi(object, object_from_js = false))]
 pub struct ContainedSourceRead {
     pub content: Option<crate::boundary::Buffer>,
     pub bytes_read: u32,
