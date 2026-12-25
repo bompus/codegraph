@@ -1,7 +1,7 @@
 //! C++ name lookups for the template-instantiation synthesizer
 //! (src/resolution/cpp-template-instantiations.ts), which reads where templates
 //! are written and asks here what the names there mean.
-use super::cpp_aliases::type_segments;
+use super::cpp_aliases::{type_segments, CppReceiverDeclared};
 use super::cpp_construction::{scopes_outwards, Lookup};
 use super::cpp_overloads::CppArgument;
 use super::*;
@@ -24,6 +24,14 @@ pub struct CppWrittenClass {
     pub node_id: String,
     /// Whether C++ lookup placed it, rather than its being the only one of that name the file sees.
     pub exact: bool,
+}
+
+/// What an alias in scope is declared as.
+#[cfg_attr(feature = "addon", napi(object))]
+pub struct CppWrittenAlias {
+    pub text: String,
+    /// The alias, or the function that declares it for itself.
+    pub node_id: String,
 }
 
 /// A namespace a macro opens and another closes, by line.
@@ -54,6 +62,15 @@ impl KernelResolver {
             ..Default::default()
         };
         let visible = self.cpp_construction_visible_files(&place.file_path)?;
+        // An alias the function around it declares: `using Local = Txn;`.
+        let own = if written.starts_with("::") || place.from_node_id.is_empty() { None } else { self.cpp_alias_declaration(written, &parts, &r, 0, &visible)? };
+        if own.is_some_and(|(_, declared_in, _)| declared_in.id == place.from_node_id && declared_in.kind != "type_alias") {
+            let class = match self.cpp_alias_expansion(written, &r, 0, &visible)? {
+                Some(super::cpp_aliases::CppAlias { raw: Some(raw), site, pointer: false, reference: false }) => self.cpp_type_owner_visible(&raw, &site, 0, true, &visible)?,
+                _ => None,
+            };
+            return Ok(class.map(|n| CppWrittenClass { node_id: n.id.clone(), exact: true }));
+        }
         if !written.starts_with("::") {
             scopes = scopes_outwards(&place.scope);
             if let Some(around) = self.node_by_id(&place.from_node_id)? {
@@ -80,10 +97,75 @@ impl KernelResolver {
             Lookup::NoClass | Lookup::Unknown => None,
         })
     }
+
+    /// The type `path` names in a class, its own or a base's, a segment at a time; the class an
+    /// alias names, but for the last segment itself.
+    fn cpp_member_type_of(&mut self, class_id: &str, path: &[String], r: &ResolveRefIn) -> Res<Option<Arc<KNode>>> {
+        let Some(mut current) = self.node_by_id(class_id)? else { return Ok(None) };
+        let mut site = r.clone().at(&current);
+        site.from_node_id = current.id.clone();
+        let included = self.namespace_visible_files(&site.file_path, "cpp")?;
+        for (i, segment) in path.iter().enumerate() {
+            if i > 0 {
+                let Some(class) = self.cpp_expand_owner(&current, &site, 0, false, &included)? else { return Ok(None) };
+                current = class;
+            }
+            let types = self.cpp_scope_types(&current.qualified_name, segment, &site, 0)?;
+            let Some(found) = super::cpp_construction::pick(types.into_iter().filter(|n| included.contains(&n.file_path)).collect(), &current.file_path) else { return Ok(None) };
+            current = found;
+        }
+        Ok(Some(current))
+    }
 }
 
 #[cfg_attr(feature = "addon", napi)]
 impl KernelResolver {
+    /// The type the variable or member `name` is declared with where `r` reads it, as written, and
+    /// the function or class that declares it.
+    #[cfg_attr(feature = "addon", napi)]
+    pub fn cpp_value_type(&mut self, name: String, r: ResolveRefIn) -> Result<Option<CppWrittenAlias>> {
+        per_ref(&r, None, || match self.cpp_owned_receiver_declared(&name, &r)? {
+            CppReceiverDeclared::As(text, node_id) => Ok(Some(CppWrittenAlias { text, node_id })),
+            // (It hides a member of its name.)
+            CppReceiverDeclared::Untyped => Ok(None),
+            CppReceiverDeclared::Elsewhere => Ok(self.cpp_caller_member(&name, &r)?.map(|written| CppWrittenAlias { text: written.text, node_id: written.site.from_node_id })),
+        }).or_else(settle)
+    }
+
+    /// What the alias `name` in scope at `r` is declared as.
+    #[cfg_attr(feature = "addon", napi)]
+    pub fn cpp_alias_written(&mut self, name: String, r: ResolveRefIn) -> Result<Option<CppWrittenAlias>> {
+        per_ref(&r, None, || {
+            let included = self.namespace_visible_files(&r.file_path, "cpp")?;
+            let found = self.cpp_alias_declaration(&name, std::slice::from_ref(&name), &r, 0, &included)?;
+            Ok(found.map(|(text, node, _)| CppWrittenAlias { text, node_id: node.id.clone() }))
+        }).or_else(settle)
+    }
+
+    /// The type a class's member type `path` is: with `class`, the class it names.
+    #[cfg_attr(feature = "addon", napi)]
+    pub fn cpp_member_type(&mut self, class_id: String, path: Vec<String>, class: bool, r: ResolveRefIn) -> Result<Option<String>> {
+        let found = per_ref(&r, None, || {
+            let Some(found) = self.cpp_member_type_of(&class_id, &path, &r)? else { return Ok(None) };
+            if !class { return Ok(Some(found)); }
+            let mut site = r.clone().at(&found);
+            site.from_node_id = found.id.clone();
+            let included = self.namespace_visible_files(&site.file_path, "cpp")?;
+            self.cpp_expand_owner(&found, &site, 0, false, &included)
+        });
+        found.map(|n| n.map(|n| n.id.clone())).or_else(settle)
+    }
+
+    /// The constructor of a class that takes `arity` arguments.
+    #[cfg_attr(feature = "addon", napi)]
+    pub fn cpp_constructor(&mut self, class_id: String, arity: i64, r: ResolveRefIn) -> Result<Option<String>> {
+        let found = per_ref(&r, None, || {
+            let Some(class) = self.node_by_id(&class_id)? else { return Ok(None) };
+            self.match_cpp_constructor(&r.clone().naming(&format!("::{}::{}/{arity}", class.qualified_name, class.name), "calls"))
+        });
+        found.map(|c| c.map(|c| c.node.id.clone())).or_else(settle)
+    }
+
     #[cfg_attr(feature = "addon", napi)]
     pub fn cpp_class_written(&mut self, written: String, place: CppPlace, declared: bool) -> Result<Option<CppWrittenClass>> {
         self.cpp_class_written_at(&written, &place, declared).or_else(settle)

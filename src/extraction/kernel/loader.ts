@@ -325,6 +325,10 @@ export interface KernelResolverLike {
   cppClassMethod(classId: string, name: string, ref: ResolveRefIn): string | null;
   cppWrittenArguments(ref: ResolveRefIn): string[];
   cppArgumentTypes(name: string, ref: ResolveRefIn): string[];
+  cppValueType(name: string, ref: ResolveRefIn): { text: string; nodeId: string } | null;
+  cppAliasWritten(name: string, ref: ResolveRefIn): { text: string; nodeId: string } | null;
+  cppMemberType(classId: string, path: string[], asClass: boolean, ref: ResolveRefIn): string | null;
+  cppConstructor(classId: string, arity: number, ref: ResolveRefIn): string | null;
   cppNamespaceFrames(filePath: string): Array<{ start: number; end: number; path: string[] }>;
   resolvePythonModule(spec: string, from: string): string | null;
   pythonPackageRoots(): string;

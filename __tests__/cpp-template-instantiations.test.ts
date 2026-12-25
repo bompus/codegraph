@@ -350,6 +350,72 @@ describe('the forms of a written instantiation', () => {
   });
 });
 
+describe('a call on a value of the parameter\'s type', () => {
+  const body = (code: string): Record<string, string> => ({
+    'shards.h': lines(
+      'struct Inner { void Deep() {} };',
+      'struct FastShard { using Part = Inner; void Clear() {} };',
+      'struct SlowShard { using Part = Inner; void Clear() {} };',
+    ),
+    'cache.h': lines(
+      '#include "shards.h"',
+      'template <typename Shard>',
+      'class Cache {',
+      ' public:',
+      code,
+      ' private:',
+      '  Shard own_;',
+      '  Shard* many_;',
+      '};',
+    ),
+    'use.cc': lines('#include "cache.h"', 'Cache<FastShard> fast;', 'Cache<SlowShard> slow;'),
+  });
+  const CLEARS = ['FastShard::Clear', 'SlowShard::Clear'];
+
+  it.each([
+    ['a parameter by reference', 'void Run(Shard& shard) { shard.Clear(); }'],
+    ['a parameter by const reference', 'void Run(const Shard& shard) { shard.Clear(); }'],
+    ['a parameter by pointer', 'void Run(Shard* shard) { shard->Clear(); }'],
+    ['a local', 'void Run() { Shard shard; shard.Clear(); }'],
+    ['a member', 'void Run() { own_.Clear(); }'],
+    ['a pointer member', 'void Run() { many_->Clear(); }'],
+  ])('reads %s', async (_form, code) => {
+    const cg = await indexed(body(code));
+    expect(reached(cg, 'Cache::Run')).toEqual(CLEARS);
+  });
+
+  it('reads a member of the parameter\'s type, unless a local of another type hides it', async () => {
+    const hidden = await indexed(body('void Run() { Inner own_; own_.Clear(); }'));
+    expect(templateEdges(hidden)).toEqual([]);
+  });
+
+  it('reads a member type of the parameter', async () => {
+    const cg = await indexed(body('void Run() { typename Shard::Part part; part.Deep(); }'));
+    expect(reached(cg, 'Cache::Run')).toEqual(['Inner::Deep']);
+  });
+
+  it('reads an alias of a member type', async () => {
+    const cg = await indexed(body('using Part = typename Shard::Part;\n  void Run(Part& part) { part.Deep(); }'));
+    expect(reached(cg, 'Cache::Run')).toEqual(['Inner::Deep']);
+  });
+
+  it('keeps out an arrow on a value: that is the argument\'s own operator', async () => {
+    const cg = await indexed(body('void Run(Shard& shard) { shard->Clear(); }'));
+    expect(templateEdges(cg)).toEqual([]);
+  });
+
+  it('keeps out a variable of another type', async () => {
+    const cg = await indexed(body('void Run(Other& shard) { shard.Clear(); }'));
+    expect(templateEdges(cg)).toEqual([]);
+  });
+
+  it('leaves a call a resolver links alone', async () => {
+    const cg = await indexed(body('void Run(Inner& inner) { inner.Deep(); }'));
+    expect(templateEdges(cg)).toEqual([]);
+    expect(cg.getCallees(cg.getNodesByKind('method').find((n) => n.qualifiedName === 'Cache::Run')!.id).map((r) => r.node.qualifiedName)).toEqual(['Inner::Deep']);
+  });
+});
+
 describe('a deduced argument', () => {
   const deduced = (use: string): Promise<CodeGraph> => indexed({
     'txn.h': TXN,
@@ -512,6 +578,24 @@ describe('what an argument is', () => {
     expect(reached(cg, 'ns::Batch::Impl')).toHaveLength(2);
   });
 
+  it('follows an alias of the class, at namespace scope and in the function', async () => {
+    const cg = await indexed({
+      'txn.h': TXN,
+      'mixin.h': MIXIN,
+      'use.cc': lines(
+        '#include "mixin.h"',
+        'namespace ns { using Named = PlainTxn; }',
+        'ns::Named* unused;',
+        'Mixin<ns::Named> global;',
+        'void Run() {',
+        '  using Local = FancyTxn;',
+        '  Mixin<Local> local;',
+        '}',
+      ),
+    });
+    expect(reached(cg, 'Mixin::Add')).toEqual(['FancyTxn::Put', PUT_PLAIN]);
+  });
+
   it('looks an argument up from where it is written', async () => {
     const cg = await indexed({
       'a.h': lines('namespace a { struct Item { static void Go() {} }; }'),
@@ -565,6 +649,48 @@ describe('what an argument is', () => {
     expect(reached(cg, 'Mixin::Add')).toEqual([PUT_PLAIN]);
   });
 
+  it('reads a member type of a parameter', async () => {
+    const cg = await indexed({
+      'all.cc': lines(
+        'struct Key { static void Make() {} };',
+        'struct Lock { static void Make() {} };',
+        'struct Traits { using K = Key; struct Nested { static void Go() {} }; };',
+        'template <typename T>',
+        'struct User {',
+        '  using Mine = typename T::K;',
+        '  void Run() { Mine::Make(); T::Nested::Go(); }',
+        '};',
+        'User<Traits> user;',
+      ),
+    });
+    expect(reached(cg, 'User::Run')).toEqual(['Key::Make', 'Traits::Nested::Go']);
+  });
+
+  it('reads a member enum of a parameter', async () => {
+    const cg = await indexed({
+      'item.h': lines('struct Item { enum Kind { One }; };', 'struct Odd { enum Kind { Two }; };'),
+      'box.h': lines('#include "item.h"', 'template <typename T>', 'struct Box { void Run() { using K = typename T::Kind; K kind(0); } };'),
+      'use.cc': lines('#include "box.h"', 'Box<Item> box;'),
+    });
+    expect(reached(cg, 'Box::Run')).toEqual(['Item::Kind']);
+  });
+
+  it('constructs through a parameter', async () => {
+    const cg = await indexed({
+      'all.cc': lines(
+        'struct Two { Two(int a, int b) {} };',
+        'template <typename T>',
+        'void Make() {',
+        '  T value(1, 2);',
+        '  T* made = new T(3, 4);',
+        '}',
+        'void Run() { Make<Two>(); }',
+      ),
+    });
+    const edges = templateEdges(cg);
+    expect(edges.filter((e) => e.kind === 'instantiates').map((e) => e.target)).toEqual(['Two']);
+    expect(edges.filter((e) => e.kind === 'calls').map((e) => e.target)).toEqual(['Two::Two']);
+  });
 });
 
 describe('what is no instantiation', () => {
