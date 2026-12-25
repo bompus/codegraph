@@ -1135,6 +1135,9 @@ pub struct KernelResolver {
     ref_line: Option<((String, i64, i64), Rc<name_scope::RefLine>)>,
 }
 
+/// `Connection` is not `Sync`, so SQLite's own lock around every column read guards nothing.
+const READ_ONLY: OpenFlags = OpenFlags::SQLITE_OPEN_READ_ONLY.union(OpenFlags::SQLITE_OPEN_NO_MUTEX);
+
 /// Open `db_path` read-only without ever writing its `-shm` wal-index.
 ///
 /// The kernel links its own SQLite build, and POSIX locks never conflict
@@ -1147,8 +1150,8 @@ pub struct KernelResolver {
 /// heap-memory wal-index instead of the shared one.
 fn open_read_only_shm(db_path: &str) -> rusqlite::Result<Connection> {
     let uri = format!("file:{}?readonly_shm=1", uri_path(db_path));
-    Connection::open_with_flags(uri, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI)
-        .or_else(|_| Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY))
+    Connection::open_with_flags(uri, READ_ONLY | OpenFlags::SQLITE_OPEN_URI)
+        .or_else(|_| Connection::open_with_flags(db_path, READ_ONLY))
 }
 
 /// Open a snapshot copy that no connection writes. A copied WAL-mode file has
@@ -1158,7 +1161,7 @@ fn open_read_only_shm(db_path: &str) -> rusqlite::Result<Connection> {
 /// the file as-is.
 fn open_immutable(db_path: &str) -> rusqlite::Result<Connection> {
     let uri = format!("file:{}?immutable=1", uri_path(db_path));
-    Connection::open_with_flags(uri, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI)
+    Connection::open_with_flags(uri, READ_ONLY | OpenFlags::SQLITE_OPEN_URI)
 }
 
 /// A filesystem path as a SQLite URI path: `/` separators, a leading `/`

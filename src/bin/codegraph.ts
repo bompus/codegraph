@@ -64,7 +64,7 @@ try {
 import { Command } from 'commander';
 import * as path from 'path';
 import * as fs from 'fs';
-import { getCodeGraphDir, makeGitignoreLocalOnly, isInitialized, hasSchemalessDb, hasForeignDbFile, unsafeIndexRootReason, findNearestCodeGraphRoot, capPromptHookInjection, codeGraphDirName, DEFAULT_CODEGRAPH_DIR } from '../directory';
+import { createDirectory, getCodeGraphDir, makeGitignoreLocalOnly, isInitialized, hasSchemalessDb, hasForeignDbFile, unsafeIndexRootReason, findNearestCodeGraphRoot, capPromptHookInjection, codeGraphDirName, DEFAULT_CODEGRAPH_DIR } from '../directory';
 import { LockUnavailableError } from '../sync/lock-unavailable';
 import { detectWorktreeIndexMismatch, worktreeMismatchWarning } from '../sync/worktree';
 import { createShimmerProgress } from '../ui/shimmer-progress';
@@ -430,7 +430,7 @@ async function openIndexToRead(projectPath: string): Promise<import('../index').
   const cg = await CodeGraph.open(projectPath, { readOnly: true });
   const { isRebuildInProgress } = await import('../mcp/writer-lock');
   if (isRebuildInProgress(projectPath)) {
-    console.error(`${chalk.yellow(getGlyphs().warn)} An index rebuild ("codegraph index") is running in another process — this answer comes from the part of the index it has rebuilt so far.`);
+    console.error(`${chalk.yellow(getGlyphs().warn)} A full index ("codegraph init" or "codegraph index") is running in another process — this answer comes from the part of the index it has rebuilt so far.`);
   }
   return cg;
 }
@@ -845,6 +845,7 @@ async function runInit(
 
   clack.intro('Initializing CodeGraph');
 
+  let release: (() => void) | null = null;
   try {
     // Refuse to index your home directory / a filesystem root — it pulls in
     // caches, other projects, and your whole tree (a multi-GB index + watcher
@@ -870,7 +871,7 @@ async function runInit(
       } else {
         clack.log.warn(`Already initialized in ${projectPath}`);
         clack.log.info(rebuildInProgress
-          ? 'An index rebuild ("codegraph index") is running in another process.'
+          ? 'A full index ("codegraph init" or "codegraph index") is running in another process.'
           : 'Use "codegraph index" to re-index or "codegraph sync" to update');
       }
       if (options.localOnly) applyLocalOnlyGitignore(clack, projectPath);
@@ -896,6 +897,14 @@ async function runInit(
     const { default: CodeGraph, getDatabasePath } = await loadCodeGraph();
     const dbPath = getDatabasePath(projectPath);
 
+    // The folder's .gitignore first, so the lock files below never show in git.
+    createDirectory(projectPath);
+    if (options.localOnly) applyLocalOnlyGitignore(clack, projectPath);
+    // Held until the index is whole. A server that opened the database halfway
+    // rebuilt the indexes this run drops for its bulk load, and the run failed
+    // with "database is locked".
+    release = await holdProjectForIndexing(projectPath);
+
     // A git worktree whose sibling already has a compatible index starts from
     // a copy of it and syncs only the files that differ (--no-seed opts out).
     if (options.seed !== false) {
@@ -912,7 +921,6 @@ async function runInit(
       if (seeded) {
         const { source, sync } = seeded;
         clack.log.success(`Initialized in ${projectPath} from the index in ${source.root}`);
-        if (options.localOnly) applyLocalOnlyGitignore(clack, projectPath);
         clack.log.info(
           `${formatNumber(source.changedFiles)} files changed since that index's commit; ` +
           `synced ${formatNumber(sync.filesAdded)} added, ${formatNumber(sync.filesModified)} modified, ` +
@@ -920,19 +928,19 @@ async function runInit(
         );
         const oversize = describeOversizeFiles(seeded.codegraph.getIndexHealth().oversize);
         if (oversize) clack.log.warn(oversize);
+        seeded.codegraph.destroy();
+        release();
         try {
           const { offerWatchFallback } = await import('../installer');
           await offerWatchFallback(clack, projectPath, { yes: options.yes });
         } catch { /* non-fatal */ }
         clack.outro('Done');
-        seeded.codegraph.destroy();
         return;
       }
     }
 
     const cg = await CodeGraph.init(projectPath, { index: false });
     clack.log.success(`Initialized in ${projectPath}`);
-    if (options.localOnly) applyLocalOnlyGitignore(clack, projectPath);
     // A fresh index on a Windows drive under WSL gets its own directory (#995).
     // It isn't the documented name, so say where it went and why.
     const dataDir = path.basename(getCodeGraphDir(projectPath));
@@ -978,6 +986,8 @@ async function runInit(
     if (result.nodesCreated === 0) {
       await offerIndexIgnoredRepos(clack, projectPath, runIndex, { interactive: !options.yes, cg });
     }
+    cg.destroy();
+    release();
 
     try {
       const { offerWatchFallback } = await import('../installer');
@@ -985,8 +995,8 @@ async function runInit(
     } catch { /* non-fatal */ }
 
     clack.outro('Done');
-    cg.destroy();
   } catch (err) {
+    release?.();
     clack.log.error(`Failed: ${err instanceof Error ? err.message : String(err)}`);
     process.exit(1);
   }
@@ -1070,6 +1080,42 @@ program
   });
 
 /**
+ * Take the project for a full index (`codegraph index`, and the first one of
+ * `codegraph init`): `rebuild.pid` keeps every server off it, the daemon is
+ * stopped, and the writer slot is taken. Returns what lets it go again; throws,
+ * holding nothing, when a lock or the daemon stands in the way. The locks of a
+ * process that died name no live process and count as released.
+ */
+async function holdProjectForIndexing(projectPath: string): Promise<() => void> {
+  const { tryAcquireWriterLock, releaseWriterLock, writerLockHeldMessage } = await import('../mcp/writer-lock');
+  const rebuild = tryAcquireWriterLock(projectPath, 'rebuild', 'rebuild.pid');
+  if (rebuild.kind === 'taken') throw new Error('Another process is already building this index.');
+  try {
+    // A live MCP daemon keeps SQLite handles open. Verify it by its socket
+    // before stopping it so a stale pidfile can never signal another process.
+    // A lock left naming a process that isn't CodeGraph is cleared (#2770).
+    const { stopDaemonAt, daemonStopFailureMessage } = await import('../mcp/daemon-registry');
+    const realRoot = fs.realpathSync(projectPath);
+    const daemonStop = await stopDaemonAt(realRoot, { preserveUnverified: true });
+    if (daemonStop.outcome === 'unverified' || daemonStop.outcome === 'still-running') {
+      throw new Error(await daemonStopFailureMessage(realRoot, daemonStop));
+    }
+
+    // Keep the writer slot through recreation AND indexing. A reconnecting
+    // proxy/daemon must not open the replacement database halfway through.
+    const writer = tryAcquireWriterLock(projectPath, 'rebuild');
+    if (writer.kind === 'taken') throw new Error(writerLockHeldMessage(writer.existing, writer.pidPath));
+  } catch (err) {
+    releaseWriterLock(projectPath, 'rebuild.pid');
+    throw err;
+  }
+  return () => {
+    releaseWriterLock(projectPath);
+    releaseWriterLock(projectPath, 'rebuild.pid');
+  };
+}
+
+/**
  * codegraph index [path]
  */
 program
@@ -1107,93 +1153,73 @@ program
         process.exit(1);
       }
 
-      const { tryAcquireWriterLock, releaseWriterLock, writerLockHeldMessage } = await import('../mcp/writer-lock');
-      const rebuild = tryAcquireWriterLock(projectPath, 'rebuild', 'rebuild.pid');
-      if (rebuild.kind === 'taken') throw new Error('Another index rebuild is already in progress.');
+      const release = await holdProjectForIndexing(projectPath);
       try {
-        // A live MCP daemon keeps SQLite handles open. Verify it by its socket
-        // before stopping it so a stale pidfile can never signal another process.
-        // A lock left naming a process that isn't CodeGraph is cleared (#2770).
-        const { stopDaemonAt, daemonStopFailureMessage } = await import('../mcp/daemon-registry');
-        const realRoot = fs.realpathSync(projectPath);
-        const daemonStop = await stopDaemonAt(realRoot, { preserveUnverified: true });
-        if (daemonStop.outcome === 'unverified' || daemonStop.outcome === 'still-running') {
-          throw new Error(await daemonStopFailureMessage(realRoot, daemonStop));
-        }
+        const { default: CodeGraph, getDatabasePath } = await loadCodeGraph();
+        // `index` is a FULL re-index — identical to a fresh `init`. RECREATE the
+        // database from scratch (discard .codegraph/codegraph.db + its WAL) rather
+        // than opening the old graph and DELETE-ing every row. The clear-then-index
+        // approach reported "0 nodes" without the clear (#874); the recreate keeps
+        // that fixed AND avoids the failure mode where, on a large or pre-fix
+        // poisoned index, the per-row FTS delete churn wedged the main thread long
+        // enough to trip the liveness watchdog before scanning even began (#1067).
+        // recreate() hands back a fresh, empty instance — no clear() needed. For
+        // fast incremental updates use `sync`.
+        const cg = await CodeGraph.recreate(projectPath);
 
-        // Keep the writer slot through recreation AND indexing. A reconnecting
-        // proxy/daemon must not open the replacement database halfway through.
-        const writer = tryAcquireWriterLock(projectPath, 'rebuild');
-        if (writer.kind === 'taken') throw new Error(writerLockHeldMessage(writer.existing, writer.pidPath));
+        // Supervise the indexer: self-terminate if orphaned (parent shim killed)
+        // or if the main thread wedges — neither was guarded on this path (#999).
+        // The DB + WAL paths let the liveness watchdog tell a slow store on
+        // degraded storage from a true wedge (#1231).
+        const dbPath = getDatabasePath(projectPath);
+        const supervision = installCommandSupervision('index', { progressPaths: [dbPath, `${dbPath}-wal`] });
         try {
-          const { default: CodeGraph, getDatabasePath } = await loadCodeGraph();
-          // `index` is a FULL re-index — identical to a fresh `init`. RECREATE the
-          // database from scratch (discard .codegraph/codegraph.db + its WAL) rather
-          // than opening the old graph and DELETE-ing every row. The clear-then-index
-          // approach reported "0 nodes" without the clear (#874); the recreate keeps
-          // that fixed AND avoids the failure mode where, on a large or pre-fix
-          // poisoned index, the per-row FTS delete churn wedged the main thread long
-          // enough to trip the liveness watchdog before scanning even began (#1067).
-          // recreate() hands back a fresh, empty instance — no clear() needed. For
-          // fast incremental updates use `sync`.
-          const cg = await CodeGraph.recreate(projectPath);
-
-          // Supervise the indexer: self-terminate if orphaned (parent shim killed)
-          // or if the main thread wedges — neither was guarded on this path (#999).
-          // The DB + WAL paths let the liveness watchdog tell a slow store on
-          // degraded storage from a true wedge (#1231).
-          const dbPath = getDatabasePath(projectPath);
-          const supervision = installCommandSupervision('index', { progressPaths: [dbPath, `${dbPath}-wal`] });
-          try {
-            if (options.quiet) {
-              // Quiet mode: no UI, just run against the freshly-recreated graph.
-              const result = await cg.indexAll();
-              if (!result.success) process.exit(1);
-              return;
-            }
-
-            const clack = await importESM('@clack/prompts');
-            clack.intro('Indexing project');
-
-            // A closure so a re-index (after opting gitignored child repos in, #1156)
-            // renders identically. Supervision already wraps the whole command.
-            const renderIndex = async (): Promise<IndexResult> => {
-              if (options.verbose) {
-                return await cg.indexAll({ onProgress: createVerboseProgress(), verbose: true });
-              }
-              process.stdout.write(`${colors.dim}${getGlyphs().rail}${colors.reset}\n`);
-              const progress = createShimmerProgress();
-              const r = await cg.indexAll({ onProgress: progress.onProgress });
-              await progress.stop();
-              return r;
-            };
-
-            const result = await renderIndex();
-
-            printIndexResult(clack, result, cg, projectPath);
-            await recordIndexTelemetry(cg, result);
-
-            // Empty graph at a git super-repo → likely `.gitignore`d child repos;
-            // name them and offer to opt in instead of a silent 0-node result (#1156).
-            let finalResult = result;
-            if (result.nodesCreated === 0) {
-              finalResult = (await offerIndexIgnoredRepos(clack, projectPath, renderIndex, { interactive: true, cg })) ?? result;
-            }
-
-            if (!finalResult.success) {
-              process.exit(1);
-            }
-
-            clack.outro('Done');
-          } finally {
-            supervision.stop();
-            cg.destroy();
+          if (options.quiet) {
+            // Quiet mode: no UI, just run against the freshly-recreated graph.
+            const result = await cg.indexAll();
+            if (!result.success) process.exit(1);
+            return;
           }
+
+          const clack = await importESM('@clack/prompts');
+          clack.intro('Indexing project');
+
+          // A closure so a re-index (after opting gitignored child repos in, #1156)
+          // renders identically. Supervision already wraps the whole command.
+          const renderIndex = async (): Promise<IndexResult> => {
+            if (options.verbose) {
+              return await cg.indexAll({ onProgress: createVerboseProgress(), verbose: true });
+            }
+            process.stdout.write(`${colors.dim}${getGlyphs().rail}${colors.reset}\n`);
+            const progress = createShimmerProgress();
+            const r = await cg.indexAll({ onProgress: progress.onProgress });
+            await progress.stop();
+            return r;
+          };
+
+          const result = await renderIndex();
+
+          printIndexResult(clack, result, cg, projectPath);
+          await recordIndexTelemetry(cg, result);
+
+          // Empty graph at a git super-repo → likely `.gitignore`d child repos;
+          // name them and offer to opt in instead of a silent 0-node result (#1156).
+          let finalResult = result;
+          if (result.nodesCreated === 0) {
+            finalResult = (await offerIndexIgnoredRepos(clack, projectPath, renderIndex, { interactive: true, cg })) ?? result;
+          }
+
+          if (!finalResult.success) {
+            process.exit(1);
+          }
+
+          clack.outro('Done');
         } finally {
-          releaseWriterLock(projectPath);
+          supervision.stop();
+          cg.destroy();
         }
       } finally {
-        releaseWriterLock(projectPath, 'rebuild.pid');
+        release();
       }
     } catch (err) {
       // The rebuild now takes the write lock before it replaces the database,
@@ -1223,6 +1249,14 @@ program
           error(`CodeGraph not initialized in ${projectPath}`);
         }
         process.exit(1);
+      }
+
+      // Opening the database to write rebuilds the indexes a full index has
+      // dropped for its bulk load, which then fails with "database is locked".
+      const { isRebuildInProgress } = await import('../mcp/writer-lock');
+      if (isRebuildInProgress(projectPath)) {
+        if (!options.quiet) info('A full index is running in another process, so nothing was synced.');
+        return;
       }
 
       const { default: CodeGraph } = await loadCodeGraph();
@@ -1510,7 +1544,7 @@ program
       }
       const unfinished = unfinishedIndexWarning(indexState, rebuildInProgress);
       if (rebuildInProgress) {
-        warn('An index rebuild ("codegraph index") is running in another process — the statistics below are a snapshot of it.');
+        warn('A full index ("codegraph init" or "codegraph index") is running in another process — the statistics below are a snapshot of it.');
       } else if (unfinished) {
         warn(unfinished);
       }
@@ -3120,8 +3154,7 @@ program
         process.exit(1);
       }
 
-      const { default: CodeGraph } = await loadCodeGraph();
-      const cg = await CodeGraph.open(projectPath);
+      const cg = await openIndexToRead(projectPath);
       try {
         const depth = Math.min(Math.max(parseInt(options.depth || '1', 10) || 1, 1), MAX_DESCENDANT_DEPTH);
         const { nodes: found } = lookupSymbolNodes(cg, symbol, goPackageReaderFor(cg));
@@ -3375,8 +3408,7 @@ program
         process.exit(1);
       }
 
-      const { default: CodeGraph } = await loadCodeGraph();
-      const cg = await CodeGraph.open(projectPath);
+      const cg = await openIndexToRead(projectPath);
       try {
         const cycles = cg.findCircularDependencies();
         if (options.json) {
