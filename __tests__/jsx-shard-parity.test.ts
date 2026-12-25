@@ -1,7 +1,8 @@
 /**
- * JSX synthesis shard parity: splitting the jsxEdges pass across the resolver
+ * Synthesis shard parity: splitting the jsxEdges, registryEdges or
+ * cppTemplateEdges pass across the resolver
  * pool must produce exactly the single-pass edge set, in the same insertion
- * order. The pass shards by contiguous candidate ranges; the merge
+ * order. A pass shards by contiguous candidate ranges; the merge
  * concatenates shards in index order, so edge order is preserved.
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -52,6 +53,11 @@ function writeProject(): void {
       'function loadHandler() { return 2; }\n' +
       'const handlers = { save: saveHandler, load: loadHandler };\n' +
       'export function run(kind: string) { return handlers[kind](); }\n',
+    'native/types.hpp': 'struct One { static void Make() {} void Go() {} };\nstruct Two { static void Make() {} void Go() {} };\n',
+    'native/box.hpp': 'template <typename T> struct Box { T held_; void Run() { T::Make(); held_.Go(); } };\n',
+    'native/other.hpp': 'template <typename T> struct Other { void Run() { T::Make(); } };\n',
+    'native/a.cc': '#include "types.hpp"\n#include "box.hpp"\nBox<One> a;\ntemplate <typename T> void Build() { T::Make(); T::Make(); }\nvoid A() { Build<Two>(); Build<One>(); }\n',
+    'native/b.cc': '#include "types.hpp"\n#include "box.hpp"\n#include "other.hpp"\nBox<Two> b;\nOther<One> c;\n',
   };
   for (const [rel, content] of Object.entries(files)) {
     fs.mkdirSync(path.dirname(path.join(tmpDir, rel)), { recursive: true });
@@ -82,7 +88,7 @@ async function indexAndDump(mode: { shards?: string; sequential?: boolean }): Pr
   return JSON.stringify(rows);
 }
 
-describe('JSX synthesis sharding', () => {
+describe('synthesis sharding', () => {
   it('produces the single-pass edges in the same order', async () => {
     writeProject();
     // The sequential run is the reference: a shard-slot bug (jsx written to
@@ -94,6 +100,7 @@ describe('JSX synthesis sharding', () => {
     expect(sequential).toContain('jsx-render');
     expect(sequential).toContain('object-registry');
     expect(sequential).toContain('react-render');
+    expect(sequential).toContain('cpp-template-argument');
     expect(single).toBe(sequential);
     expect(sharded).toBe(sequential);
   });

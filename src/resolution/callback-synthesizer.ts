@@ -7556,7 +7556,7 @@ export const SYNTH_PASSES: SynthPassDef[] = [
   },
   // `Txn::Put(…)` in `template <typename Txn> class Mixin` onto each class the project writes as `Txn`.
   // After the other C++ passes: a pair one of them bridges keeps its edge.
-  { name: 'cppTemplateEdges', gate: (has) => has('cpp'), run: (q, c, y) => cppTemplateArgumentEdges(q, c, y) },
+  { name: 'cppTemplateEdges', gate: (has) => has('cpp'), run: (q, c, y, _sp, shard) => cppTemplateArgumentEdges(q, c, y, shard) },
   { name: 'goframeEdges', gate: (has) => has('go'), run: (_q, c, y) => goframeRouteEdges(c, y) },
   // `router.push(await helper())` — the helper's return literals are the screens.
   { name: 'expoRouterReturnEdges', gate: (has) => has(...JS_FAMILY), run: (_q, c, y) => expoRouterReturnEdges(c, y) },
@@ -7845,6 +7845,7 @@ async function synthesizeWith(
     const shardable: Array<[string, (file: string) => boolean]> = [
       ['jsxEdges', (file) => !NON_JSX_EXT_RE.test(file)],
       ['registryEdges', (file) => REGISTRY_JS_EXT.test(file)],
+      ['cppTemplateEdges', isCppFileName],
     ];
     const forcedShards = Number(process.env.CODEGRAPH_SYNTH_SHARDS ?? 0);
     const shardCount = (pool.size ?? 0) >= 2
