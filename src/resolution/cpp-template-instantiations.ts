@@ -341,10 +341,10 @@ class TemplateInstantiations {
     return out;
   }
 
-  /** The class a name in a macro's arguments names, from the place it is written. */
+  /** The class a name in a macro's arguments names, one the file it is written in sees. */
   private fixtureClass(name: string, place: Place): Node | null {
     const found = this.named(name.replace(/\s+/g, ''), place);
-    return found && CLASS_KINDS.has(found.kind) ? found : null;
+    return found && CLASS_KINDS.has(found.kind) && this.sees(place.filePath, found) ? found : null;
   }
 
   /** The typed fixture a gtest `TYPED_TEST` body is a member of, with `TypeParam` as its first parameter. */
@@ -378,26 +378,35 @@ class TemplateInstantiations {
     });
   }
 
-  /** The types a `::testing::Types<…>` written at `offset` of `file` lists, directly or through an alias of it. */
-  private typeList(file: string, offset: number, hops: number): Argument[] {
+  /**
+   * The types a `::testing::Types<…>` written at `offset` of `file` lists,
+   * directly or through an alias of it. `declared` is the name a `typedef`
+   * gives what is written there, right after it.
+   */
+  private typeList(file: string, offset: number, hops: number, declared = ''): Argument[] {
     const source = this.source(file);
     if (!source || hops > 3) return [];
     const { text, lineAt } = source;
     const from = text.slice(offset, offset + HEAD_WINDOW);
-    const end = /[,;)]/.exec(from)?.index ?? 0;
+    const end = /[,;)]/.exec(from)?.index ?? from.length;
     const list = /\bTypes\s*</.exec(from);
-    if (list && list.index < Math.max(end, 1)) {
+    if (list && list.index < end) {
       const open = offset + list.index + list[0].length - 1;
       const close = closingAngle(text, open);
       const place = this.placeAt(file, open);
       return close < 0 ? [] : argumentsBetween(text, open, close).map((a) => ({ text: a.text, place: { ...place, line: lineAt(a.offset) } }));
     }
-    const alias = this.named(from.slice(0, end).replace(/\s+/g, ''), this.placeAt(file, offset), true);
-    const declaring = alias?.kind === 'type_alias' ? this.source(alias.filePath) : null;
+    const written = from.slice(0, end).trimEnd();
+    const name = declared && written.endsWith(declared) ? written.slice(0, -declared.length) : written;
+    const alias = this.named(name.replace(/\s+/g, ''), this.placeAt(file, offset), true);
+    const declaring = alias?.kind === 'type_alias' && this.sees(file, alias) ? this.source(alias.filePath) : null;
     if (!alias || !declaring) return [];
     let start = 0;
     for (let i = 1; i < alias.startLine; i++) start = declaring.text.indexOf('\n', start) + 1;
-    return this.typeList(alias.filePath, start + alias.startColumn, hops + 1);
+    start += alias.startColumn;
+    // What it is declared as: after `using Name =`, or between `typedef` and the name.
+    const head = /^\s*(?:using\s+[A-Za-z_]\w*[^=;]*=|typedef\b)/.exec(declaring.text.slice(start, start + HEAD_WINDOW))?.[0];
+    return head ? this.typeList(alias.filePath, start + head.length, hops + 1, head.trimStart().startsWith('typedef') ? alias.name : '') : [];
   }
 
   /** The templates around a declaration, innermost first, each with the parameters its body sees. */
