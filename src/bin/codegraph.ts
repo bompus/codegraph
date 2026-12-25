@@ -3154,8 +3154,7 @@ program
         process.exit(1);
       }
 
-      const { default: CodeGraph } = await loadCodeGraph();
-      const cg = await CodeGraph.open(projectPath);
+      const cg = await openIndexToRead(projectPath);
       try {
         const depth = Math.min(Math.max(parseInt(options.depth || '1', 10) || 1, 1), MAX_DESCENDANT_DEPTH);
         const { nodes: found } = lookupSymbolNodes(cg, symbol, goPackageReaderFor(cg));
@@ -3409,8 +3408,7 @@ program
         process.exit(1);
       }
 
-      const { default: CodeGraph } = await loadCodeGraph();
-      const cg = await CodeGraph.open(projectPath);
+      const cg = await openIndexToRead(projectPath);
       try {
         const cycles = cg.findCircularDependencies();
         if (options.json) {

@@ -5,7 +5,8 @@ import * as os from 'os';
 import * as path from 'path';
 import { CodeGraph } from '../src';
 import { stopDaemonAt, isProcessAlive } from '../src/mcp/daemon-registry';
-import { readWriterLock, releaseWriterLock, tryAcquireWriterLock } from '../src/mcp/writer-lock';
+import { MCPEngine } from '../src/mcp/engine';
+import { getWriterPidPath, readWriterLock, releaseWriterLock, tryAcquireWriterLock } from '../src/mcp/writer-lock';
 import { recordedPids, recordSpawns, removeSpawnLog } from './daemon-candidates';
 
 const bin = path.resolve(__dirname, '../dist/bin/codegraph.js');
@@ -186,3 +187,35 @@ it('`codegraph sync` leaves a running first `codegraph init` alone', async () =>
   expect(init.child.exitCode, init.output()).toBe(0);
   expect(readWriterLock(root, 'rebuild.pid')).toBeNull();
 }, 120000);
+
+it('a direct server leaves the writer slot free when the full index it waited for left no database', async () => {
+  expect(tryAcquireWriterLock(root, 'rebuild', 'rebuild.pid').kind).toBe('acquired');
+  const server = start(['serve', '--mcp', '--path', root], { CODEGRAPH_NO_DAEMON: '1' });
+  send(server, 1, 'initialize', { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'rebuild-test', version: '1' } });
+  await response(server, 1);
+  for (const f of fs.readdirSync(path.join(root, '.codegraph'))) if (f.startsWith('codegraph.db')) fs.rmSync(path.join(root, '.codegraph', f));
+  releaseWriterLock(root, 'rebuild.pid');
+  await new Promise(r => setTimeout(r, 1000)); // four looks at the lock
+  expect(readWriterLock(root)).toBeNull();
+  const init = start(['init', '--yes']);
+  await until(() => init.child.exitCode !== null, 60000);
+  expect(init.child.exitCode, init.output()).toBe(0);
+}, 90000);
+
+it('keeps saying that a sub-project is being indexed between two scans for it', async () => {
+  const workspace = path.join(root, 'workspace');
+  const app = path.join(workspace, 'app');
+  fs.mkdirSync(app, { recursive: true });
+  fs.writeFileSync(path.join(workspace, 'package.json'), '{}');
+  fs.renameSync(path.join(root, '.codegraph'), path.join(app, '.codegraph'));
+  // Another live process, as the lock's own does not count.
+  fs.writeFileSync(getWriterPidPath(app, 'rebuild.pid'), JSON.stringify({ pid: process.ppid, mode: 'rebuild', startedAt: Date.now() }));
+  const engine = new MCPEngine({ watch: false });
+  try {
+    for (let call = 0; call < 2; call++) {
+      engine.retryInitializeSync(workspace);
+      const answer = await engine.getToolHandler().execute('codegraph_explore', { query: 'originalSymbol' });
+      expect(answer.content[0]!.text).toContain('is being built right now');
+    }
+  } finally { await engine.stop(); }
+});

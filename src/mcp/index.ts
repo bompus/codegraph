@@ -627,6 +627,9 @@ export class MCPServer {
         setTimeout(poll, WRITER_HANDOVER_POLL_MS).unref();
         return;
       }
+      // The full index failed and left nothing to serve. Holding the slot would
+      // only refuse the next `codegraph init`.
+      if (!isInitialized(writerRoot)) return;
       if (tryAcquireWriterLock(writerRoot, 'direct').kind === 'acquired') {
         this.writerLockRoot = writerRoot;
         this.engine?.enableWatcherAfterHandover();

@@ -313,7 +313,8 @@ export class MCPEngine {
     const resolvedRoot = res.root;
     if (!resolvedRoot) {
       // Whatever failed to open is gone, such as an index whose build failed.
-      this.toolHandler.setDefaultOpenFailure(null);
+      // The up-walk alone can't say that of a sub-project the down-scan found.
+      if (scanDue) this.toolHandler.setDefaultOpenFailure(null);
       return;
     }
     if (res.viaSubScan) this.logSubprojectAdoption(searchFrom, resolvedRoot);

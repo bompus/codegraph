@@ -56,6 +56,8 @@ const READ_COMMANDS: ReadCommand[] = [
   { name: 'impact', args: ['impact', 'loadOrderState'], answer: /getUserProfile/ },
   { name: 'context', args: ['context', 'getUserProfile', 'loadOrderState'], answer: /loadOrderState/ },
   { name: 'explore', args: ['explore', 'getUserProfile', 'loadOrderState'], answer: /src\/order\.ts/ },
+  { name: 'implementations', args: ['implementations', 'OrderStateMachine'], answer: /OrderStateMachine/ },
+  { name: 'cycles', args: ['cycles'], answer: /[Nn]o circular/ },
   { name: 'affected', args: ['affected', 'src/order.ts'], answer: /src\/user\.test\.ts/ },
   { name: 'prompt-hook', args: ['prompt-hook'], prompt: 'how does getUserProfile reach loadOrderState?', answer: /<codegraph_context[\s\S]*loadOrderState/ },
   { name: 'prompt-hook, segment tier', args: ['prompt-hook'], prompt: 'the order state machine keeps resetting', answer: /<codegraph_context[\s\S]*OrderStateMachine/ },
