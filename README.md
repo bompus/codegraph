@@ -282,7 +282,7 @@ The idle row is the process tree's RSS at the harness's idle sample, 70 s after 
 | `codegraph status` | 166 ms | 119 ms | 77 ms |
 | `codegraph explore "<query>"` | 220 ms | 114 ms | 72 ms |
 
-**Bun.** Re-measured 2026-11-02 at `671171d4` (Bun 1.4.4 against Node 24.22.2, same build): Bun indexes faster where the gap clears the spread — Alamofire 20%, discourse 11%, supabase 7%, n8n 5% — with gin, pretix and CPython no clear change; one-file sync is 17–31% faster on all seven; MCP idle memory is 38% lower on gin and 60% lower on n8n; and CLI startup is 35–38% faster. The [2026-11-02 Bun re-measure](docs/benchmarks/fork-vs-upstream-node-bun-2026-11-02.md) has the tables, spreads and admission receipt.
+**Bun.** Re-measured 2026-11-02 at `671171d4` (Bun 1.4.4 against Node 24.22.2, same build): Bun indexes faster where the gap clears the spread — Alamofire 20%, discourse 11%, supabase 7%, n8n 5% — with gin, pretix and CPython no clear change; one-file sync is 17–31% faster on all seven; MCP idle memory is 38% lower on gin and 60% lower on n8n; and CLI startup is 35–38% faster. Peak memory while indexing is higher in Bun on the four largest projects, by 7% on CPython, 14% on discourse, 18% on supabase and 19% on n8n, reported as [oven-sh/bun#51765](https://github.com/oven-sh/bun/issues/51765); it is lower on gin, Alamofire and pretix. The [2026-11-02 Bun re-measure](docs/benchmarks/fork-vs-upstream-node-bun-2026-11-02.md) has the tables, spreads and admission receipt.
 
 Measured separately:
 
