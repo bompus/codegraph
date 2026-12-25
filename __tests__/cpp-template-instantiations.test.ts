@@ -547,6 +547,96 @@ describe('an instantiation inside another template', () => {
   });
 });
 
+describe('gtest typed tests', () => {
+  const RIBBON = lines(
+    '#include <gtest/gtest.h>',
+    'struct SmallGen { SmallGen(int a, int b) {} };',
+    'struct BigGen { BigGen(int a, int b) {} };',
+    'struct Base { using KeyGen = BigGen; static int Chance() { return 1; } };',
+    'struct Small : public Base { using KeyGen = SmallGen; static int Chance() { return 2; } };',
+    'struct Other : public Base {};',
+    'template <typename T>',
+    'class RibbonTest : public ::testing::Test {};',
+    'using Listed = ::testing::Types<',
+    '    Small,',
+    '    Other>;',
+    'TYPED_TEST_SUITE(RibbonTest, Listed);',
+    'TYPED_TEST(RibbonTest, Works) {',
+    '  using KeyGen = typename TypeParam::KeyGen;',
+    '  KeyGen one(1, 2);',
+    '  int c = TypeParam::Chance();',
+    '}',
+  );
+
+  it('links TypeParam to each listed type, inherited or its own', async () => {
+    const cg = await indexed({ 'ribbon_test.cc': RIBBON });
+    const edges = templateEdges(cg);
+    expect(edges.filter((e) => e.kind === 'calls' && e.target.endsWith('Chance')).map((e) => e.target).sort()).toEqual(['Base::Chance', 'Small::Chance']);
+    expect(edges.filter((e) => e.kind === 'instantiates').map((e) => e.target).sort()).toEqual(['Base::KeyGen', 'Small::KeyGen']);
+    expect(edges.filter((e) => e.kind === 'instantiates').every((e) => e.targetKind === 'type_alias')).toBe(true);
+    expect(edges.find((e) => e.target === 'Small::KeyGen')).toMatchObject({ via: 'TypeParam', argument: 'Small', registeredAt: 'ribbon_test.cc:10' });
+  });
+
+  it('links the constructor of what each member alias names', async () => {
+    const cg = await indexed({ 'ribbon_test.cc': RIBBON });
+    expect(templateEdges(cg).filter((e) => /Gen$/.test(e.target) && e.targetKind === 'method').map((e) => e.target).sort())
+      .toEqual(['BigGen::BigGen', 'SmallGen::SmallGen']);
+  });
+
+  it.each([
+    ['TYPED_TEST_CASE', 'TYPED_TEST_CASE(T1, Listed);', 'TYPED_TEST(T1, Works)'],
+    ['a list written in the macro', 'TYPED_TEST_SUITE(T1, ::testing::Types<A>);', 'TYPED_TEST(T1, Works)'],
+    ['a typedef of the list', 'typedef ::testing::Types<A> Spare; TYPED_TEST_SUITE(T1, Spare);', 'TYPED_TEST(T1, Works)'],
+    ['a parameterized suite', 'INSTANTIATE_TYPED_TEST_SUITE_P(Pre, T1, Listed);', 'TYPED_TEST_P(T1, Works)'],
+    ['the older parameterized macro', 'INSTANTIATE_TYPED_TEST_CASE_P(Pre, T1, Listed);', 'TYPED_TEST_P(T1, Works)'],
+  ])('reads %s', async (_form, suite, test) => {
+    const cg = await indexed({
+      'a_test.cc': lines(
+        '#include <gtest/gtest.h>',
+        'struct A { static int Go() { return 1; } };',
+        'template <typename T> class T1 : public ::testing::Test { public: int Own() { return T::Go(); } };',
+        'using Listed = ::testing::Types<A>;',
+        suite,
+        `${test} { TypeParam::Go(); }`,
+      ),
+    });
+    const targets = templateEdges(cg).map((e) => e.target);
+    expect(targets).toContain('A::Go');
+    expect(reached(cg, 'T1::Own')).toEqual(['A::Go']);
+  });
+
+  it('reads a typed suite whose tests live in a header', async () => {
+    const cg = await indexed({
+      'suite.h': lines(
+        'template <typename T> class Suite : public ::testing::Test {};',
+        'TYPED_TEST_SUITE_P(Suite);',
+        'TYPED_TEST_P(Suite, Works) { TypeParam::Go(); }',
+      ),
+      'a_test.cc': lines(
+        '#include "suite.h"',
+        'struct A { static int Go() { return 1; } };',
+        'using Listed = ::testing::Types<A>;',
+        'INSTANTIATE_TYPED_TEST_SUITE_P(My, Suite, Listed);',
+      ),
+    });
+    expect(templateEdges(cg).map((e) => e.target)).toEqual(['A::Go']);
+  });
+
+  it('follows TypeParam into a helper the test instantiates', async () => {
+    const cg = await indexed({
+      'a_test.cc': lines(
+        '#include <gtest/gtest.h>',
+        'struct A { static int Go() { return 1; } };',
+        'template <typename T> void Helper() { T::Go(); }',
+        'template <typename T> class T1 : public ::testing::Test {};',
+        'TYPED_TEST_SUITE(T1, ::testing::Types<A>);',
+        'TYPED_TEST(T1, Works) { Helper<TypeParam>(); }',
+      ),
+    });
+    expect(reached(cg, 'Helper')).toEqual(['A::Go']);
+  });
+});
+
 describe('what an argument is', () => {
   it('finds a class local to the function that writes it, one per function', async () => {
     const cg = await indexed({
@@ -715,6 +805,21 @@ describe('what is no instantiation', () => {
     expect(templateEdges(cg)).toEqual([]);
   });
 
+  it('reads no typed suite from a macro body', async () => {
+    const cg = await indexed({
+      'a_test.cc': lines(
+        '#include <gtest/gtest.h>',
+        'struct A { static int Go() { return 1; } };',
+        'struct B { static int Go() { return 2; } };',
+        'template <typename T> class T1 : public ::testing::Test {};',
+        '#define NEVER TYPED_TEST_SUITE(T1, ::testing::Types<B>)',
+        'TYPED_TEST_SUITE(T1, ::testing::Types<A>);',
+        'TYPED_TEST(T1, Works) { TypeParam::Go(); }',
+      ),
+    });
+    expect(templateEdges(cg).map((e) => e.target)).toEqual(['A::Go']);
+  });
+
   it('reads no longer name that ends in the template\'s', async () => {
     const cg = await indexed({
       'txn.h': TXN,
@@ -798,6 +903,30 @@ describe('what is no instantiation', () => {
       ),
     });
     expect(templateEdges(cg)).toEqual([]);
+  });
+
+  it('keeps two headers that declare one fixture name apart', async () => {
+    const test = (kind: string): string => lines(
+      'template <typename T> class Shared : public ::testing::Test {};',
+      'TYPED_TEST_SUITE_P(Shared);',
+      `TYPED_TEST_P(Shared, ${kind}) { TypeParam::Go(); }`,
+    );
+    const unit = (kind: string): string => lines(
+      `#include "${kind.toLowerCase()}_test.h"`,
+      `struct ${kind}Type { static int Go() { return 1; } };`,
+      `INSTANTIATE_TYPED_TEST_SUITE_P(${kind}, Shared, ::testing::Types<${kind}Type>);`,
+    );
+    const cg = await indexed({
+      'map_test.h': test('Map'),
+      'set_test.h': test('Set'),
+      'map_test.cc': unit('Map'),
+      'set_test.cc': unit('Set'),
+    });
+    const db = (cg as unknown as { db: { db: { prepare(sql: string): { all(): Array<{ file: string; target: string }> } } } }).db.db;
+    expect(db.prepare(
+      `SELECT s.file_path file, t.qualified_name target FROM edges e JOIN nodes s ON s.id = e.source JOIN nodes t ON t.id = e.target
+       WHERE json_extract(e.metadata, '$.synthesizedBy') = 'cpp-template-argument' ORDER BY file`
+    ).all()).toEqual([{ file: 'map_test.h', target: 'MapType::Go' }, { file: 'set_test.h', target: 'SetType::Go' }]);
   });
 
   it('keeps a vendored copy of a class out of a file that does not include it', async () => {
@@ -1143,6 +1272,23 @@ describe('sync matches a fresh index', () => {
     await syncs(BASE, after);
   });
 
+  it('a typed list edited', async () => {
+    const test = (list: string): string => lines(
+      '#include <gtest/gtest.h>',
+      'struct A { static int Go() { return 1; } };',
+      'struct B { static int Go() { return 2; } };',
+      'template <typename T> class T1 : public ::testing::Test {};',
+      'TYPED_TEST_SUITE(T1, ::testing::Types<A>);',
+      'TYPED_TEST(T1, Works) { TypeParam::Go(); }',
+    ).replace('Types<A>', `Types<${list}>`);
+    const root = project({ 'a_test.cc': test('A') });
+    const cg = await opened(root);
+    write(root, { 'a_test.cc': test('A, B') });
+    await cg.sync();
+    const fresh = await indexed({ 'a_test.cc': test('A, B') });
+    expect(asText(cg)).toEqual(asText(fresh));
+    expect(templateEdges(cg).map((e) => e.target).sort()).toEqual(['A::Go', 'B::Go']);
+  });
 });
 
 describe('determinism', () => {
