@@ -10,7 +10,7 @@ const INHERITED: &str = r"^\{inherited(?:/(\d+))?@([^}]+)\}\.([A-Za-z_]\w*)$";
 
 /// The type of each of a routine's parameters, with how it is passed (`const
 /// integer`, `var tstrings`). None when the signature can't be read.
-fn parameter_types(signature: &str) -> Option<Vec<String>> {
+pub(super) fn parameter_types(signature: &str) -> Option<Vec<String>> {
     let Some(open) = signature.find('(') else { return Some(Vec::new()) };
     let mut types = Vec::new();
     for (names, ty) in parameter_groups(signature, open)? {

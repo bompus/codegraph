@@ -59,7 +59,13 @@ impl KernelResolver {
         let range = |n: &KNode| parameter_range(n.signature.as_deref().unwrap_or(""));
         let fits = |n: &KNode| count.is_none_or(|count| range(n).is_none_or(|(least, most)| (least..=most).contains(&count)));
         if overloads.iter().any(|n| n.id == target.id) && fits(target) {
-            return Ok(Some(target.clone()));
+            // Of routines that take the same types, the nearest unit's hides the others.
+            let types = |n: &KNode| super::pascal_inherited::parameter_types(n.signature.as_deref().unwrap_or(""));
+            let nearest = types(target).and_then(|own| overloads.iter().find(|n| types(n).as_ref() == Some(&own)).cloned());
+            return Ok(Some(match nearest {
+                Some(nearest) if !self.pascal_same_routine(&nearest, target)? => nearest,
+                _ => target.clone(),
+            }));
         }
         overloads.retain(|n| fits(n));
         let exact = overloads.iter().find(|n| count.is_some_and(|count| range(n) == Some((count, count))));
