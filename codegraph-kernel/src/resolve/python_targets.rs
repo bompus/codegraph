@@ -369,8 +369,9 @@ impl KernelResolver {
         let Some(binding) = self.receiver_binding(receiver, r)? else { return Ok(None) };
         // Asked for every call on a name: what each binding names is kept.
         let key = (r.file_path.clone(), receiver.to_string(), binding.line);
-        let named = match self.python_receiver_defs.get(&key) {
-            Some(hit) => hit.clone(),
+        let hit = self.python_receiver_defs.get(&key).cloned();
+        let named = match hit {
+            Some(named) => named,
             // (What a lambda or comprehension binds says nothing of the binding.)
             None if self.python_expression_binds(receiver, r) => return Ok(None),
             None => {
