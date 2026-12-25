@@ -594,9 +594,20 @@ impl KernelResolver {
     fn read_member_owner(&mut self, read: &TsRead, r: &ResolveRefIn) -> Res<Option<Arc<KNode>>> {
         if let Some(node) = self.read_type_node(read, r)? { return Ok(Some(node)); }
         let at = read.site(r);
-        let name = read.raw.rsplit('.').next().unwrap_or(&read.raw);
-        let file = self.ts_imported_type_file(&read.raw, &at)?.unwrap_or_else(|| read.file.clone());
-        if let Some(node) = self.ts_aliased_type(name, &file, &at)? { return Ok(Some(node)); }
+        let Some(alias) = self.named_alias(&read.raw, &at)? else { return Ok(None) };
+        Ok(Some(self.ts_aliased_type(&alias.name, &alias.file_path, &at)?.unwrap_or(alias)))
+    }
+
+    /// The type alias `written` names where `at` is: the one its import leads
+    /// to, whatever that file calls it, or one the file itself declares.
+    fn named_alias(&mut self, written: &str, at: &ResolveRefIn) -> Res<Option<Arc<KNode>>> {
+        let head = written.split('.').next().unwrap_or(written);
+        let (file, name) = if self.import_mappings(&at.file_path)?.iter().any(|i| i.local_name == head) {
+            let Some(hit) = self.resolve_via_import(&at.clone().naming(written, "references"))? else { return Ok(None) };
+            (hit.node.file_path.clone(), hit.node.name.clone())
+        } else {
+            (at.file_path.clone(), written.to_string())
+        };
         Ok(self.nodes_in_file(&file)?.iter().find(|n| n.name == name && n.kind == "type_alias").cloned())
     }
 
