@@ -271,7 +271,7 @@ impl KernelResolver {
     /// Whether the project declares a class's whole hierarchy, so a name its
     /// classes don't declare is not its member. The ancestors of an old-style
     /// object or of an interface aren't all read.
-    fn pascal_hierarchy_in_project(&mut self, cls: &KNode) -> Res<bool> {
+    pub(super) fn pascal_hierarchy_in_project(&mut self, cls: &KNode) -> Res<bool> {
         const ROOTS: &[&str] = &["tobject", "tinterfacedobject", "iinterface", "iunknown", "idispatch"];
         let root = |name: &str| ROOTS.contains(&name.to_lowercase().as_str());
         for c in self.pascal_ancestors(cls)? {
