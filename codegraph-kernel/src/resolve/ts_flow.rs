@@ -152,6 +152,26 @@ fn pattern_names(node: Node, text: &str, out: &mut Vec<String>) {
     }
 }
 
+/// `Name`, `ns.Name` or `Name<…>`, without the type arguments: they don't change
+/// which declaration a member call reaches. None for a union or any other type.
+fn one_named_type(written: &str) -> Option<&str> {
+    let written = written.trim();
+    let name = re!(r"^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*").find(written)?.as_str();
+    let arguments = written[name.len()..].trim_start();
+    let mut depth = 0usize;
+    let mut previous = ' ';
+    for (at, c) in arguments.char_indices() {
+        match c {
+            '<' => depth += 1,
+            '>' if previous != '=' => depth = depth.checked_sub(1)?,
+            _ => {}
+        }
+        if depth == 0 && at + c.len_utf8() < arguments.len() { return None; }
+        previous = c;
+    }
+    (depth == 0).then_some(name)
+}
+
 /// The value past `(…)`.
 fn bare(mut node: Node) -> Node {
     while node.kind() == "parenthesized_expression" {
@@ -264,7 +284,7 @@ impl FlowFile {
             "update_expression" => {
                 if let Some(argument) = node.child_by_field_name("argument") { self.assign(argument, function); }
             }
-            "if_statement" => self.guard(node, block),
+            "if_statement" => self.guard(node),
             _ => {}
         }
         (block, function)
@@ -283,7 +303,7 @@ impl FlowFile {
     }
 
     /// `if (x.m()) {…}`, `if (f(x)) {…}`, or either negated above a lone `return` or `throw`.
-    fn guard(&mut self, node: Node, block: Span) {
+    fn guard(&mut self, node: Node) {
         let source = self.source.clone();
         let text = source.text();
         let (Some(condition), Some(then)) = (node.child_by_field_name("condition"), node.child_by_field_name("consequence")) else { return };
@@ -315,7 +335,10 @@ impl FlowFile {
             if !exits || node.child_by_field_name("alternative").is_some() {
                 return;
             }
-            (node.end_byte(), block.1)
+            // What follows in the same list of statements has passed it; after an `else if`,
+            // another statement's body without braces or another `case`, nothing has.
+            let Some(list) = node.parent().filter(|p| matches!(p.kind(), "statement_block" | "program" | "switch_case" | "switch_default")) else { return };
+            (node.end_byte(), list.end_byte())
         } else {
             span(then)
         };
@@ -567,22 +590,45 @@ impl KernelResolver {
         })
     }
 
-    /// The type a guard before the call narrows the receiver to: the one its
-    /// predicate names, when that is narrower than the type it had.
+    /// The type the guards before the call narrow the receiver to, each from
+    /// the type the ones before it leave: the one its predicate names, when
+    /// that is narrower. Any other test of the receiver changes nothing.
     fn narrowed_type(&mut self, file: &Rc<FlowFile>, name: &str, bind: Bind, at: usize, held: Option<&TsRead>, r: &ResolveRefIn) -> Res<Option<TsRead>> {
         let Some(guards) = file.guards.get(name) else { return Ok(None) };
-        let Some(guard) = guards.iter().filter(|g| holds(g.holds, at)).max_by_key(|g| g.at) else { return Ok(None) };
-        let same_binding = file.bind_at(name, guard.at).is_some_and(|b| b.node == bind.node);
-        if !same_binding || file.function_at(guard.at) != file.function_at(at) || file.given_between(name, bind, guard.at, at) {
-            return Ok(None);
-        }
-        let held_node = match held {
+        let mut held_node = match held {
             Some(read) => match self.read_type_node(read, r)? { Some(node) => Some(node), None => return Ok(None) },
             None => None,
         };
+        let mut from = held.map(|h| h.from.clone()).unwrap_or_default();
+        let mut narrowed = None;
+        // What a guard says of one type is asked once.
+        let mut asked: HashSet<(bool, &str)> = HashSet::new();
+        for guard in guards.iter().filter(|g| holds(g.holds, at)) {
+            if asked.contains(&(guard.method, guard.callee.as_str())) { continue; }
+            let same_binding = file.bind_at(name, guard.at).is_some_and(|b| b.node == bind.node);
+            if !same_binding || file.function_at(guard.at) != file.function_at(at) || file.given_between(name, bind, guard.at, at) { continue; }
+            asked.insert((guard.method, guard.callee.as_str()));
+            let Some(read) = self.guard_type(file, guard, held_node.as_ref(), r)? else { continue };
+            let Some(node) = self.read_type_node(&read, r)? else { continue };
+            if let Some(held_node) = &held_node {
+                if held_node.id == node.id { continue; }
+                let Some(files) = self.subtype_files(&node, held_node, r)? else { continue };
+                from.extend(files);
+            }
+            // The type's own file too: an edit there can change what it extends.
+            from.extend(read.from.iter().cloned().chain([node.file_path.clone()]));
+            held_node = Some(node);
+            narrowed = Some(read);
+            asked.clear();
+        }
+        Ok(narrowed.map(|read| TsRead { from, ..read }))
+    }
+
+    /// The type the predicate of a guard's function, or of a method of `held`, names.
+    fn guard_type(&mut self, file: &Rc<FlowFile>, guard: &Guard, held: Option<&Arc<KNode>>, r: &ResolveRefIn) -> Res<Option<TsRead>> {
         // The guard's signature past its parameters, and the word its predicate is about.
         let (path, language, line, predicate) = if guard.method {
-            let Some(owner) = &held_node else { return Ok(None) };
+            let Some(owner) = held else { return Ok(None) };
             let Some(method) = self.ts_method_up_chain(owner, &guard.callee, &r.clone().at(owner), 0)?.0 else { return Ok(None) };
             let signature = strip_ts_comments(method.signature.as_deref().unwrap_or(""));
             let named = re!(r"^\s*\(\s*\)\s*:\s*this\s+is\s+([\s\S]+)$").captures(&signature).map(|m| m[1].to_string());
@@ -601,30 +647,25 @@ impl KernelResolver {
             };
             (target.path.clone(), target.language.clone(), node.start_position().row as i64 + 1, named)
         };
-        // The type arguments don't change which declaration a member call reaches.
-        let Some(raw) = predicate.and_then(|p| re!(r"^([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\s*(?:<[\s\S]*>)?\s*$").captures(&p).map(|m| m[1].to_string())) else { return Ok(None) };
-        if UTILITY_TYPES.contains(&raw.as_str()) { return Ok(None); }
-        let mut read = TsRead { raw, file: path.clone(), language, line, from: vec![path] };
-        let Some(narrowed) = self.read_type_node(&read, r)? else { return Ok(None) };
-        if let Some(held_node) = held_node {
-            if held_node.id == narrowed.id || !self.is_subtype(&narrowed, &held_node, r)? { return Ok(None); }
-        }
-        read.from.extend(held.map(|h| h.from.clone()).unwrap_or_default());
-        Ok(Some(read))
+        let Some(raw) = predicate.as_deref().and_then(one_named_type).filter(|n| !UTILITY_TYPES.contains(n)) else { return Ok(None) };
+        Ok(Some(TsRead { raw: raw.to_string(), file: path.clone(), language, line, from: vec![path] }))
     }
 
-    /// Whether `sub` extends or implements `sup`, through what each head names.
-    fn is_subtype(&mut self, sub: &Arc<KNode>, sup: &KNode, r: &ResolveRefIn) -> Res<bool> {
+    /// The files of the types passed on the way from `sub` up to `sup`, through
+    /// what each head names; none when `sub` doesn't extend or implement it.
+    fn subtype_files(&mut self, sub: &Arc<KNode>, sup: &KNode, r: &ResolveRefIn) -> Res<Option<Vec<String>>> {
         let mut seen: HashSet<String> = HashSet::new();
+        let mut files = Vec::new();
         let mut todo = vec![sub.clone()];
         while let Some(next) = todo.pop() {
-            if next.id == sup.id { return Ok(true); }
+            files.push(next.file_path.clone());
+            if next.id == sup.id { return Ok(Some(files)); }
             if seen.len() >= 64 || !seen.insert(next.id.clone()) { continue; }
             for written in self.ts_head_supertypes(&next).unwrap_or_default() {
                 if let TsNamedType::Node(base) = self.ts_named_type(&written, &next, r)? { todo.push(base); }
             }
         }
-        Ok(false)
+        Ok(None)
     }
 
     /// `receiver.method()` where the receiver's type is known only through
