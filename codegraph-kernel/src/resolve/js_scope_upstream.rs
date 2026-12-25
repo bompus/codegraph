@@ -534,7 +534,7 @@ impl KernelResolver {
     }
 
     pub(super) fn js_loop_binding(&mut self, r: &ResolveRefIn, name: &str) -> bool {
-        if !self.js_head_may_bind(r, name) { return false; }
+        if !self.js_loop_may_bind(&r.file_path, name) || !self.js_head_may_bind(r, name) { return false; }
         let Some(source) = self.read_file(&r.file_path) else { return false };
         let Some(tree) = self.js_binding_tree(&source, r) else { return false };
         let row = (r.line - 1).max(0) as usize;
