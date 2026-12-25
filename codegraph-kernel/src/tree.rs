@@ -57,10 +57,7 @@
 //! offsets), and the child table is built by a counting pass over the parent
 //! array rather than one Vec per node.
 
-#[cfg(feature = "addon")]
-use napi::bindgen_prelude::*;
-#[cfg(not(feature = "addon"))]
-use crate::native::{Buffer, Error, Result};
+use crate::boundary::{Buffer, Error, Result};
 #[cfg(feature = "addon")]
 use napi_derive::napi;
 use std::time::Duration;
@@ -80,7 +77,7 @@ const FLAG_HAS_ERROR: u8 = 2;
 const FLAG_MISSING: u8 = 4;
 
 /// Whole-tree buffers for one parse. `src/extraction/kernel/tree.ts` mirrors.
-#[cfg_attr(feature = "addon", napi(object))]
+#[cfg_attr(feature = "addon", napi(object, object_from_js = false))]
 pub struct TreeBuffers {
     /// u32 LE: [abi, node_count, root_has_error]
     pub meta: Buffer,
@@ -93,7 +90,7 @@ pub struct TreeBuffers {
 
 /// Kind and field names for one grammar (NUL-joined; kinds then fields), with
 /// the two counts. Fetched once per language by the TS facade.
-#[cfg_attr(feature = "addon", napi(object))]
+#[cfg_attr(feature = "addon", napi(object, object_from_js = false))]
 pub struct TreeNames {
     pub kind_count: u32,
     pub field_count: u32,
