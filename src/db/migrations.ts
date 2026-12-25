@@ -516,8 +516,9 @@ CREATE TABLE synth_skips (
         DROP INDEX IF EXISTS idx_nodes_file_path;
         DROP INDEX IF EXISTS idx_unresolved_from_node;
         DROP INDEX IF EXISTS idx_unresolved_status;
-        CREATE INDEX IF NOT EXISTS idx_unresolved_pending ON unresolved_refs(status) WHERE status = 'pending';
       `);
+      if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'unresolved_refs'").get()) return;
+      db.exec("CREATE INDEX IF NOT EXISTS idx_unresolved_pending ON unresolved_refs(status) WHERE status = 'pending'");
     },
   },
 ];

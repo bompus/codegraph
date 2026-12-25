@@ -517,3 +517,31 @@ describe('edge traversal order', () => {
     }
   });
 });
+
+describe('migration 26: indexes other indexes already answer for', () => {
+  it('drops the three, and lookups by file and by source node still use an index', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-fewer-indexes-'));
+    const db = DatabaseConnection.initialize(path.join(dir, 'codegraph.db'));
+    try {
+      const raw = db.getDb();
+      raw.exec(`CREATE INDEX idx_nodes_file_path ON nodes(file_path);
+        CREATE INDEX idx_unresolved_from_node ON unresolved_refs(from_node_id);
+        CREATE INDEX idx_unresolved_status ON unresolved_refs(status);
+        DROP INDEX idx_unresolved_pending;`);
+      raw.exec('DELETE FROM schema_versions WHERE version >= 26');
+      runMigrations(raw, 25);
+      const names = (raw.prepare("SELECT name FROM sqlite_master WHERE type = 'index'").all() as Array<{ name: string }>).map((r) => r.name);
+      expect(names).not.toEqual(expect.arrayContaining(['idx_nodes_file_path']));
+      expect(names).not.toEqual(expect.arrayContaining(['idx_unresolved_from_node']));
+      expect(names).not.toEqual(expect.arrayContaining(['idx_unresolved_status']));
+      const plan = (sql: string): string =>
+        (raw.prepare(`EXPLAIN QUERY PLAN ${sql}`).all() as Array<{ detail: string }>).map((r) => r.detail).join('; ');
+      expect(plan("SELECT * FROM nodes WHERE file_path = 'a'")).toContain('idx_nodes_file_line');
+      expect(plan("SELECT * FROM unresolved_refs WHERE from_node_id = 'a'")).toContain('idx_unresolved_from_name');
+      expect(plan("SELECT * FROM unresolved_refs WHERE status = 'pending' AND id > 1 ORDER BY id LIMIT 5")).toContain('idx_unresolved_pending');
+    } finally {
+      db.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
