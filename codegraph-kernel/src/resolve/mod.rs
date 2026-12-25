@@ -998,7 +998,7 @@ pub struct KernelResolver {
     pkg_folder_memo: HashMap<String, String>,
     /// tsAliasedType, by (file, type name).
     ts_aliased_memo: HashMap<(String, String), Option<Arc<KNode>>>,
-    /// Declarations and assignments of the TS/JS files read last.
+    /// Declarations, assignments and type guards of the TS/JS files read last.
     ts_flow_files: Lru<(Rc<SourceFile>, Option<Rc<ts_flow::FlowFile>>)>,
     /// What a binding with no type of its own holds, by file and offset.
     ts_flow_reads: HashMap<(String, usize), Option<ts_flow::TsRead>>,

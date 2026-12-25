@@ -116,7 +116,7 @@ impl KernelResolver {
     /// as written (`Disposable`, `lsp.Emitter`): what it extends (an interface
     /// may extend several), then what it implements. None when the head
     /// extends something that isn't a name, like a mixin call.
-    fn ts_head_supertypes(&mut self, cls: &KNode) -> Option<Vec<String>> {
+    pub(super) fn ts_head_supertypes(&mut self, cls: &KNode) -> Option<Vec<String>> {
         let source = self.read_file(&cls.file_path)?;
         // Multiline interface heads can exceed the shared class-head scan's
         // eight-line budget; bound this read by the declaration's own extent.
