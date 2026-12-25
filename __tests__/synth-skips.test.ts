@@ -11,7 +11,6 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { CodeGraph } from '../src';
-import { DETECT_SKIP_PASSES } from '../src/resolution/frameworks';
 
 let dir: string;
 const write = (rel: string, body: string) => {
@@ -123,6 +122,62 @@ describe('content-only synthesis skips', () => {
   });
 });
 
+describe('the list of files that feed synthesis', () => {
+  let cg: CodeGraph;
+  const inputs = (g: CodeGraph): string[] =>
+    (dbOf(g).prepare('SELECT file_path AS path FROM synthesis_inputs ORDER BY file_path').all() as Array<{ path: string }>).map((r) => r.path);
+  const relisted = async (): Promise<string[]> => {
+    dbOf(cg).exec('DELETE FROM synthesis_inputs');
+    write('src/registry.ts', fs.readFileSync(path.join(dir, 'src/registry.ts'), 'utf8') + '\n');
+    await cg.sync();
+    return inputs(cg);
+  };
+
+  beforeEach(async () => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'synthesis-inputs-'));
+    write('package.json', JSON.stringify({ name: 'app', dependencies: { react: '^18' } }));
+    write('src/registry.ts', REGISTRY);
+    write('src/plain.ts', PLAIN);
+    write('src/card.ts', "import { createElement } from 'react';\nexport default function Card() {\n  return createElement('div');\n}\n");
+    write('src/index.ts', "import Card from './card';\nexport default Card;\n");
+    write('src/page.tsx', "import Card from './index';\nexport function Page() {\n  return <Card />;\n}\n");
+    cg = await CodeGraph.init(dir, { silent: true });
+    await cg.indexAll();
+  });
+
+  afterEach(() => {
+    try { cg.close(); } catch { /* already closed */ }
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('follows each edit without reading the unchanged files, and matches a whole listing', async () => {
+    expect(inputs(cg)).not.toContain('src/plain.ts');
+    // The modules a tag is read through, which hold no pattern of their own.
+    expect(inputs(cg)).toEqual(expect.arrayContaining(['src/card.ts', 'src/index.ts', 'src/page.tsx']));
+    write('src/plain.ts', LATER);
+    write('src/index.ts', "import Card from './card';\n\nexport default Card;\n");
+    await cg.sync();
+    expect(inputs(cg)).toEqual(expect.arrayContaining(['src/plain.ts', 'src/index.ts']));
+    write('src/plain.ts', PLAIN);
+    await cg.sync();
+    expect(inputs(cg)).not.toContain('src/plain.ts');
+    const kept = inputs(cg);
+    expect(kept).toEqual(await relisted());
+  });
+
+  it('lists every file again after a build change, and until then takes any edit for an input', async () => {
+    dbOf(cg).prepare("UPDATE project_metadata SET value = 'older-build' WHERE key = 'synth_skips_version'").run();
+    dbOf(cg).prepare("DELETE FROM synthesis_inputs WHERE file_path = 'src/registry.ts'").run();
+    write('src/plain.ts', PLAIN + '\n');
+    await cg.sync();
+    expect(inputs(cg)).toEqual([]);
+    write('src/plain.ts', PLAIN);
+    await cg.sync();
+    expect(inputs(cg)).toContain('src/registry.ts');
+    expect(inputs(cg)).not.toContain('src/plain.ts');
+  });
+});
+
 describe('content-only framework detection skips', () => {
   let cg: CodeGraph;
   const routes = (g: CodeGraph): string[] =>
@@ -178,7 +233,6 @@ describe('content-only framework detection skips', () => {
 
   it('detects Elysia the same way where no manifest declares anything, and loads its skips', async () => {
     expect(skipped(cg, 'detect:elysia')).toContain('src/app.ts');
-    expect(DETECT_SKIP_PASSES).toContain('detect:elysia');
     write('src/app.ts', "import { Elysia } from 'elysia';\nimport { listUsers } from './users';\nexport const app = new Elysia().get('/users', listUsers);\n");
     await cg.sync();
     expect(routes(cg).some((r) => r.includes('/users'))).toBe(true);

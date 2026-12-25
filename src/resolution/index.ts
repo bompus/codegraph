@@ -41,7 +41,7 @@ import { resolveAliasBinding } from './alias-binding';
 import { cargoManifestFields, readCargoWorkspaceCrateMap } from './frameworks/cargo-workspace';
 import { detectFrameworksWithSkips, getAllFrameworkResolvers, getResolvingFrameworks } from './frameworks';
 import { clearDeclaredDependencies } from './frameworks/package-deps';
-import { collectSynthesisInputs, synthesizeCallbackEdges } from './callback-synthesizer';
+import { collectSynthesisInputs, synthesizeCallbackEdges, type SynthesisOutput } from './callback-synthesizer';
 import { createYielder, type MaybeYield } from './cooperative-yield';
 import { FlowChange, planParameterFlows } from './parameter-flow';
 import { MAX_SOURCE_FILE_SIZE_BYTES, readRegularFileSync, readSourceText, withoutLongRuns } from '../file-limits';
@@ -448,12 +448,7 @@ export class ReferenceResolver {
     const kernelWasOpen = !!this.kernelResolver;
     // Content-only skips let a pass that scans every file for a registration
     // re-read only the files that changed since it last found none there.
-    let skips: SynthSkips;
-    try {
-      skips = new SynthSkips(this.queries.loadSynthSkips(SYNTH_SKIPS_VERSION));
-    } catch {
-      skips = new SynthSkips(new Map());
-    }
+    const skips = new SynthSkips(() => this.queries.loadSynthSkips(SYNTH_SKIPS_VERSION));
     const context = { ...this.context, synthSkips: skips };
     for (const fw of this.frameworks) {
       if (!fw.postExtract) continue;
@@ -605,11 +600,15 @@ export class ReferenceResolver {
   async resynthesize(onProgress?: (done: number, total: number) => void, backpressure?: () => void): Promise<number> {
     backpressure?.();
     this.clearCaches();
-    const emitted: { edges?: Edge[] } = {};
+    const tagReads = new Set<string>();
+    const emitted: SynthesisOutput = { tagReads };
     const edges = await synthesizeCallbackEdges(this.queries, this.context, onProgress, undefined, undefined, emitted);
     this.synthesisRuns++;
     this.lastSynthesizedEdges = emitted.edges ?? [];
-    this.queries.replaceSynthesisInputs(collectSynthesisInputs(this.context));
+    // Each sync lists the changed files that feed a pass, so only the files
+    // tags are read through can be new here.
+    if (this.queries.hasSynthesisInputs()) this.queries.addSynthesisInputs([...tagReads]);
+    else this.queries.replaceSynthesisInputs(collectSynthesisInputs(this.context));
     this.queries.setSynthesisPending(false);
     return edges;
   }

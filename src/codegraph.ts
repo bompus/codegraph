@@ -1358,6 +1358,7 @@ export class CodeGraph {
             ? this.queries.hasSynthesizedEdgesTouchingFile(p)
             : (touchedBySynthesis ??= this.queries.filesTouchingSynthesizedEdges()).has(p);
         const flowChange = this.resolver.trackParameterFlows();
+        const synthesisInputs: string[] = [];
         const result = await this.orchestrator.sync(options.onProgress, options.paths, backpressure, (filePath, content) => {
           flowChange.before(filePath);
           if (watchRoutes && routesBefore === null) routesBefore = this.queries.getNodesByKind('route');
@@ -1367,13 +1368,15 @@ export class CodeGraph {
           // may already be gone, e.g. a channel dropped over the fan-out cap),
           // or its new content still feeds a pass — the unconditional mark cost
           // a full resynthesis on every save. Removed files get the same check.
+          const feeds = content !== undefined && resolution().mayFeedSynthesis(filePath, content);
+          if (feeds) synthesisInputs.push(filePath);
           if (process.env.CODEGRAPH_SYNC_RESYNTHESIS !== '0' &&
-            (touchesSynthesis(filePath) ||
-              this.queries.wasSynthesisInput(filePath) ||
-              (content !== undefined && resolution().mayFeedSynthesis(filePath, content)))) {
+            (feeds || touchesSynthesis(filePath) || this.queries.wasSynthesisInput(filePath))) {
             this.synthesisDirty.add(filePath);
           }
         });
+        // Replacing a file dropped its input row.
+        if (this.queries.hasSynthesisInputs()) this.queries.addSynthesisInputs(synthesisInputs);
 
         // Frameworks detected again because what detection read changed: the
         // passes below use the new set (#2516).

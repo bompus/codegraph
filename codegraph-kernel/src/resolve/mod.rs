@@ -454,6 +454,9 @@ pub(super) struct SourceFile {
     js_braces: OnceCell<object_literal::BraceScopes>,
     /// The names a JS file hangs on the global object, `window.btoa = …`.
     js_global_assignments: OnceCell<HashSet<String>>,
+    /// Where a `for … of` or `for … in` that declares its variable may open, by
+    /// line, with the one name it binds when that is all it can bind.
+    js_loop_heads: OnceCell<Vec<(usize, Option<String>)>>,
     /// The `using`s of a C# scope.
     csharp_directives: RefCell<HashMap<NodeSpan, Rc<language_type_scope::CsharpDirectives>>>,
     /// By name and scope, `scala_closed_binder`'s answer, and by name and node, the
@@ -492,6 +495,7 @@ impl SourceFile {
             line_units: OnceCell::new(),
             js_braces: OnceCell::new(),
             js_global_assignments: OnceCell::new(),
+            js_loop_heads: OnceCell::new(),
             csharp_directives: RefCell::default(),
             scala_closed_binders: RefCell::default(),
             scala_binders: RefCell::default(),
@@ -504,6 +508,29 @@ impl SourceFile {
     /// The lines rejoined with `\n` (CRLF already normalized).
     pub(super) fn text(&self) -> &str {
         self.text.get_or_init(|| self.lines.join("\n"))
+    }
+
+    /// Every loop head the grammar can read as a declaring `for … of`/`in`,
+    /// and some it can't: a head in a comment or a string counts too.
+    pub(super) fn js_loop_heads(&self) -> &[(usize, Option<String>)] {
+        self.js_loop_heads.get_or_init(|| {
+            let text = self.text();
+            let (mut line, mut at) = (0, 0);
+            re!(r"(?-u:\b)for(?:[\s(]|await(?-u:\b)|/\*[\s\S]*?\*/|//[^\n]*)*(const|let|var|using)(?-u:\b)(?:\s+([\w$]+)\s*(=|,|;|(?:of|in)(?-u:\b))?)?")
+                .captures_iter(text)
+                .filter_map(|m| {
+                    let start = m.get(0)?.start();
+                    line += text[at..start].matches('\n').count();
+                    at = start;
+                    match m.get(3).map(|next| next.as_str()) {
+                        Some("of" | "in") => Some((line, Some(m[2].to_string()))),
+                        // `for (let i = 0;`. Only a `var` may have a value before its `in`.
+                        Some(_) if &m[1] != "var" => None,
+                        _ => Some((line, None)),
+                    }
+                })
+                .collect()
+        })
     }
 
     /// The 0-based line, or None past the file's end.
