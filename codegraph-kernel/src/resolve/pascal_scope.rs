@@ -167,6 +167,8 @@ pub(super) struct PasMemo {
     inherited_chains: HashMap<String, Rc<Vec<Arc<KNode>>>>,
     /// By unit file, the routines its interface declares; None without an implementation section.
     interface_names: HashMap<String, Option<HashSet<String>>>,
+    /// By helper and file, whether the helper is in scope there.
+    helper_visible: HashMap<(String, String), bool>,
     /// By file, `with` statement and subject.
     subject_types: HashMap<(String, usize, usize), Option<Arc<KNode>>>,
 }

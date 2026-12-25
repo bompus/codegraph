@@ -270,7 +270,7 @@ impl KernelResolver {
     /// The types of `kinds` a written name means in `from_file`: `Unit.TFoo` is
     /// that unit's, whose name may leave out a namespace (`Vcl.Forms`), and
     /// `TOuter.TInner` the one nested in that class. None for another unit's.
-    fn pascal_types_written(&mut self, name: &str, kinds: &[&str], from_file: &str) -> Res<Vec<Arc<KNode>>> {
+    pub(super) fn pascal_types_written(&mut self, name: &str, kinds: &[&str], from_file: &str) -> Res<Vec<Arc<KNode>>> {
         let parts: Vec<&str> = name.split('.').collect();
         let named = self.pascal_named(&parts[parts.len() - 1].to_lowercase())?;
         let called = |qn: String| named.iter().filter(move |n| n.qualified_name.eq_ignore_ascii_case(&qn)).cloned().collect::<Vec<_>>();
