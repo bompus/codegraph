@@ -59,7 +59,7 @@ import {
   getMcpServerConfig,
   jsonDeepEqual,
 } from './shared';
-import { assertEditable, hasSyntaxError, leftInPlaceNotes, removeInPlace, setInPlace } from './in-place-config';
+import { assertEditable, brokenButConfigured, hasSyntaxError, leftInPlaceNotes, removeInPlace, setInPlace } from './in-place-config';
 
 function vscodeUserDir(): string {
   const home = os.homedir();
@@ -126,8 +126,9 @@ class CopilotVscodeTarget implements AgentTarget {
 
   detect(loc: Location): DetectionResult {
     const file = mcpJsonPath(loc);
-    const config = parseConfig(readConfigText(file));
-    const alreadyConfigured = !!config.servers?.codegraph;
+    const text = readConfigText(file);
+    const config = parseConfig(text);
+    const alreadyConfigured = !!config.servers?.codegraph || brokenButConfigured(text, 'servers');
     // "Installed" heuristic: the VS Code User dir (created on first
     // launch) or ~/.vscode (extensions dir) for global; an existing
     // .vscode/ dir in the project for local.

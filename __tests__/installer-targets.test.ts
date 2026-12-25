@@ -4610,8 +4610,12 @@ describe('Installer targets — a config edited in place is never written while 
         expect(Object.keys((repaired.mcp ?? repaired).servers)).toEqual(['other', 'third', 'codegraph']);
       });
 
-      it('a refresh leaves an out-of-date entry in such a file alone, and reports it', () => {
-        const broken = c.wrap('      "codegraph": { "command": "old" }\n      "other": { "command": "x" }');
+      it.each([
+        ['after our server', '      "codegraph": { "command": "old" }\n      "other": { "command": "x" }'],
+        // The parser reads ours inside the server before it.
+        ['before our server', '      "other": { "command": "x",\n      "codegraph": { "command": "old" }'],
+      ])('a refresh leaves an out-of-date entry in such a file alone, and reports it: error %s', (_where, servers) => {
+        const broken = c.wrap(servers);
         plant(broken);
 
         const [report] = refreshTargets([target], c.location);

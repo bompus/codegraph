@@ -62,7 +62,7 @@ import {
   removeMarkedSection,
   upsertInstructionsEntry,
 } from './shared';
-import { assertEditable, hasSyntaxError, leftInPlaceNotes, removeInPlace, setInPlace } from './in-place-config';
+import { assertEditable, brokenButConfigured, hasSyntaxError, leftInPlaceNotes, removeInPlace, setInPlace } from './in-place-config';
 import {
   CODEGRAPH_SECTION_END,
   CODEGRAPH_SECTION_START,
@@ -162,8 +162,9 @@ class OpencodeTarget implements AgentTarget {
 
   detect(loc: Location): DetectionResult {
     const file = configPath(loc);
-    const config = parseConfig(readConfigText(file));
-    const alreadyConfigured = hasCodegraphEntry(config);
+    const text = readConfigText(file);
+    const config = parseConfig(text);
+    const alreadyConfigured = hasCodegraphEntry(config) || brokenButConfigured(text, 'mcp');
     // Global: the XDG dir is what current opencode creates on first run; the
     // legacy %APPDATA% dir still counts as "opencode present" so a re-install
     // can sweep the stale pre-#535 entry out of it.

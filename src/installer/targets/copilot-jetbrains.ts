@@ -54,7 +54,7 @@ import {
   getMcpServerConfig,
   jsonDeepEqual,
 } from './shared';
-import { assertEditable, hasSyntaxError, leftInPlaceNotes, removeInPlace, setInPlace } from './in-place-config';
+import { assertEditable, brokenButConfigured, hasSyntaxError, leftInPlaceNotes, removeInPlace, setInPlace } from './in-place-config';
 
 /**
  * The `github-copilot` config root, resolved the way the Copilot
@@ -137,8 +137,9 @@ class CopilotJetbrainsTarget implements AgentTarget {
       return { installed: false, alreadyConfigured: false };
     }
     const file = mcpJsonPath();
-    const config = parseConfig(readConfigText(file));
-    const alreadyConfigured = !!config.servers?.codegraph;
+    const text = readConfigText(file);
+    const config = parseConfig(text);
+    const alreadyConfigured = !!config.servers?.codegraph || brokenButConfigured(text, 'servers');
     // The `intellij/` subdir is created by the Copilot plugin itself;
     // fall back to "some JetBrains IDE is installed" for first-time
     // plugin users.

@@ -104,6 +104,15 @@ export function withoutStrayComma(before: string, after: string): string {
 }
 
 /**
+ * Whether a text with a syntax error still has CodeGraph's server in it. The
+ * parser can place it under another key there, so a look at the parsed config
+ * misses it, and a refresh would pass over the file without a word.
+ */
+export function brokenButConfigured(text: string, list: string): boolean {
+  return hasSyntaxError(text) && namesCodegraphServer(text, list);
+}
+
+/**
  * What uninstall tells the user about a file with a syntax error that still
  * has CodeGraph's server in it. No notes for any other file. `list` is the key
  * the agent keeps its servers under.
