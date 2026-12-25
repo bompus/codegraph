@@ -175,41 +175,65 @@ const endOf = (n: Node): number => n.endLine ?? n.startLine;
 const isOwnHead = (args: readonly string[], head: readonly CppTemplateParameter[]): boolean =>
   args.length === head.length && args.every((a, k) => a.replace(/\s*\.\.\.$/, '') === head[k]!.name);
 
+/** An argument without what may stand in front of a type's name and names no other: `typename`, `struct`, a leading `::`. */
+const plainArgument = (text: string): string => text.replace(/^(?:(?:typename|class|struct|union|enum)\s+)*(?:::)?/, '');
+/** Do two arguments name one type, for all that is written? (One side may spell a scope the other leaves out: `ns::Foo` and `Foo`.) */
+const sameArgument = (a: string, b: string): boolean => a === b || a.endsWith(`::${b}`) || b.endsWith(`::${a}`);
+
 /** A specialization, from the arguments it writes and its head. */
 function specializationOf(args: readonly string[], parameters: readonly CppTemplateParameter[]): Specialization {
   const own = new Set(parameters.flatMap((p) => (p.name ? [p.name] : [])));
-  const items = args.map((text) => {
+  const items = args.map(plainArgument).map((text) => {
     const bare = text.replace(/\.\.\.$/, '');
     if (own.has(bare)) return { text, names: [bare], pack: bare !== text, shape: null };
     const names = (text.match(/[A-Za-z_]\w*/g) ?? []).filter((w) => own.has(w));
     if (names.length > 0 && CONDITION.test(text)) return { text, names: [], pack: false, shape: null };
-    return { text, names, pack: false, shape: new RegExp(`^${text.split(/([A-Za-z_]\w*)/).map((part) => (own.has(part) ? '(.+)' : escapeRegExp(part))).join('')}$`) };
+    // (`Box<T>` written in `ns` takes `ns::Box<Foo>`.)
+    const scope = /^[A-Za-z_]/.test(text) && !own.has(/^\w+/.exec(text)![0]) ? String.raw`(?:[\w:]+::)?` : '';
+    return { text, names, pack: false, shape: new RegExp(`^${scope}${text.split(/([A-Za-z_]\w*)/).map((part) => (own.has(part) ? '(.+)' : escapeRegExp(part))).join('')}$`) };
   });
   return { written: args.join(), items };
 }
 
 /**
  * What a specialization binds its parameters to, when `args` can be taken by
- * it: `Foo` for `T` of `Name<T*>` given `Name<Foo*>`. Null when what each side
- * writes tells it isn't taken; what can't be told counts as taken.
+ * it: `Foo` for `T` of `Name<T*>` given `Name<Foo*>`, and which of them come
+ * from the template's defaults. Null when what each side writes tells it isn't
+ * taken; what can't be told counts as taken.
  */
-function bindings({ items }: Specialization, primary: readonly CppTemplateParameter[], args: readonly string[]): Map<string, string[]> | null {
+function bindings({ items }: Specialization, primary: readonly CppTemplateParameter[], args: readonly string[]): { bound: Map<string, string[]>; defaults: Set<string> } | null {
   const bound = new Map<string, string[]>();
+  const defaults = new Set<string>();
+  const defaultOf = (i: number): string | null => (primary[i]?.fallback ? plainArgument(cppTemplateArgumentKey(primary[i]!.fallback!)) : null);
   for (const [i, { shape, text, names, pack }] of items.entries()) {
-    const fallback = primary[i]?.fallback;
-    const given = args[i] ?? (fallback ? cppTemplateArgumentKey(fallback) : null);
-    if (!shape) {
-      if (names[0]) bound.set(names[0], [...(bound.get(names[0]) ?? []), ...(pack ? args.slice(i) : given === null ? [] : [given])]);
-      continue;
+    const given = args[i] ?? defaultOf(i);
+    let values: string[][];
+    if (!shape) values = names[0] && (pack || given !== null) ? [pack ? args.slice(i) : [given!]] : [];
+    else {
+      if (given === null) return null;
+      if (names.length === 0 && sameArgument(given, text)) continue;
+      const m = shape.exec(given);
+      if (!m) return null;
+      values = names.map((_, k) => [m[k + 1]!]);
     }
-    // (One side may spell a scope the other leaves out: `ns::Foo` and `Foo`.)
-    if (given === null) return null;
-    if (names.length === 0 && (given.endsWith(`::${text}`) || text.endsWith(`::${given}`))) continue;
-    const m = shape.exec(given);
-    if (!m) return null;
-    names.forEach((name, k) => bound.set(name, [m[k + 1]!]));
+    for (const [k, value] of values.entries()) {
+      const before = bound.get(names[k]!);
+      // (`Pair<T, T>` takes two of one type only.)
+      if (before && !(before.length === value.length && before.every((b, n) => sameArgument(b, value[n]!)))) return null;
+      if (before) continue;
+      bound.set(names[k]!, value);
+      if (args[i] === undefined) defaults.add(names[k]!);
+    }
   }
-  return bound;
+  // An argument past those it writes has to be the template's default for it.
+  if (primary.length > 0 && !items[items.length - 1]?.pack) {
+    for (let i = items.length; i < args.length; i++) {
+      const fallback = defaultOf(i);
+      const depends = fallback !== null && primary.some((p) => p.name && new RegExp(String.raw`\b${p.name}\b`).test(fallback));
+      if (fallback === null || (!depends && !sameArgument(fallback, args[i]!))) return null;
+    }
+  }
+  return { bound, defaults };
 }
 
 class TemplateInstantiations {
@@ -544,8 +568,11 @@ class TemplateInstantiations {
         const keyword = CLASS_HEAD.exec(before);
         const head = keyword && /^\s*(?:[{;]|:(?!:)|final\b)/.test(text.slice(close + 1, close + 8)) ? HEAD_BEFORE_CLASS.exec(before.slice(0, keyword.index)) : null;
         const args = argumentsBetween(text, open, close);
-        if (head) out.specializations.push(specializationOf(args.map((a) => cppTemplateArgumentKey(a.text)), cppTemplateParametersIn(head[1]!)));
-        else out.instantiations.push(args.map((a) => ({ text: a.text, place: { ...place, line: source.lineAt(a.offset) } })));
+        if (head) {
+          // (Declared and then defined, it is one.)
+          const spec = specializationOf(args.map((a) => cppTemplateArgumentKey(a.text)), cppTemplateParametersIn(head[1]!));
+          if (!out.specializations.some((other) => other.written === spec.written)) out.specializations.push(spec);
+        } else out.instantiations.push(args.map((a) => ({ text: a.text, place: { ...place, line: source.lineAt(a.offset) } })));
       }
     }
     return out;
@@ -614,19 +641,22 @@ class TemplateInstantiations {
     if ((this.filesNaming.get(template.node.name)?.length ?? 0) > CPP_TEMPLATE_SITE_CAP) return null;
     const parameter = template.parameters[index]!;
     const decl = template.node;
-    const fallback: Argument[] = parameter.fallback === null ? [] : [{ text: parameter.fallback, place: this.placeIn(decl, decl.startLine) }];
+    const declared = this.placeIn(decl, decl.startLine);
+    const fallback: Argument[] = parameter.fallback === null ? [] : [{ text: parameter.fallback, place: declared }];
     const { instantiations, specializations } = await this.writtenAs(template);
     const primary = this.primaryParameters(template);
     return instantiations.flatMap((args) => {
-      const given = specializations.length > 0 ? args.map((a) => cppTemplateArgumentKey(a.text)) : [];
+      const given = specializations.length > 0 ? args.map((a) => plainArgument(cppTemplateArgumentKey(a.text))) : [];
       const taken = specializations.flatMap((spec) => {
-        const bound = bindings(spec, primary, given);
-        return bound ? [{ spec, bound }] : [];
+        const match = bindings(spec, primary, given);
+        return match ? [{ spec, ...match }] : [];
       });
       if (template.pattern !== null) {
         // A specialization's own members, from the instantiations only it takes.
         if (taken.length !== 1 || taken[0]!.spec.written !== template.pattern || !args[0]) return [];
-        return (taken[0]!.bound.get(parameter.name ?? '') ?? []).map((text) => ({ text, place: args[0]!.place }));
+        const { bound, defaults } = taken[0]!;
+        const name = parameter.name ?? '';
+        return (bound.get(name) ?? []).map((text) => ({ text, place: defaults.has(name) ? declared : args[0]!.place }));
       }
       if (taken.length > 0) return [];
       if (parameter.pack) return args.slice(index);
