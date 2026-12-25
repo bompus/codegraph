@@ -88,14 +88,15 @@ fn loop_head_names(text: &str) -> Option<HashSet<Box<str>>> {
     let mut names = HashSet::new();
     for (start, _) in text.match_indices("for") {
         let mut at = start + 3;
-        // A no-break space is a space to the grammar.
-        if bytes.get(at).is_some_and(|b| *b >= 0x80) || (start > 0 && bytes[start - 1] >= 0x80) { return None; }
-        if bytes.get(at).is_some_and(|b| is_name_byte(*b)) || (start > 0 && is_name_byte(bytes[start - 1])) { continue; }
+        // A no-break space is a space to the grammar, and no part of the word.
+        if start > 0 && bytes[start - 1] >= 0x80 { return None; }
+        if bytes.get(at).is_some_and(|b| b.is_ascii() && is_name_byte(*b)) || (start > 0 && is_name_byte(bytes[start - 1])) { continue; }
         at = space(at);
         if text[at..].starts_with("await") { at = space(at + 5); }
         match bytes.get(at) {
             Some(b'(') => at += 1,
-            Some(b'/') if matches!(bytes.get(at + 1), Some(b'/' | b'*')) => return None,
+            // A comment, or a space only the grammar knows.
+            Some(b'/' | b'<' | 0x0b | 0x80..) => return None,
             _ => continue,
         }
         let (mut depth, mut head) = (0usize, Vec::new());
@@ -188,6 +189,7 @@ mod tests {
         for text in [
             "for (const { a = ')', x } of y) {}", "for (/* ) */ const x of y) {}", "for // c\n(const x of y) {}", "for /* c */ (const x of y) {}",
             "for (const { a = `)`, x } of y) {}", "for\u{a0}(const x of y) {}", "for (const\u{a0}x of y) {}",
+            "for \u{a0}(const x of y) {}", "for await\u{a0}(const x of y) {}", "for \u{a0}await (const x of y) {}", "for\x0b(const x of y) {}", "for await \x0b(const x of y) {}",
         ] {
             assert!(loop_head_names(text).is_none(), "{text}");
         }
