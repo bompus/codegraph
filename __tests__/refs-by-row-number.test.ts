@@ -8,6 +8,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { DatabaseConnection } from '../src/db';
+import { createDatabase } from '../src/db/sqlite-adapter';
 import { QueryBuilder } from '../src/db/queries';
 import type { Node, UnresolvedReference } from '../src/types';
 import { toSchema26 } from './helpers/schema-26';
@@ -78,5 +79,31 @@ describe('references by symbol row number', () => {
     expect(byName(queries).map((r) => r.referenceName)).toEqual(['util.missing']);
     expect(queries.getOutgoingEdges('alpha')).toEqual([]);
     expect(conn.getDb().prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  });
+
+  it('leaves a reader that was open during the conversion reading the same symbols', () => {
+    toSchema26(conn.getDb());
+    const reader = createDatabase(file, { readOnly: true });
+    try {
+      const q = new QueryBuilder(reader.db);
+      const before = q.getNodesByFile('src/a.ts');
+      conn.close();
+      conn = DatabaseConnection.open(file);
+      expect(q.getNodesByFile('src/a.ts')).toEqual(before);
+      expect(before[0]).toMatchObject({ id: 'alpha', kind: 'function', filePath: 'src/a.ts' });
+    } finally {
+      reader.db.close();
+    }
+  });
+
+  it('still rebuilds search that an interrupted bulk load left stale', () => {
+    toSchema26(conn.getDb());
+    conn.beginBulkNodeLoad();
+    conn.getDb().exec("UPDATE nodes SET name = 'renamed' WHERE id = 'beta'");
+    conn.close();
+    conn = DatabaseConnection.open(file);
+    const found = conn.getDb().prepare("SELECT n.id FROM nodes_fts JOIN nodes n ON n.seq = nodes_fts.rowid WHERE nodes_fts MATCH 'renamed'").all();
+    expect(found).toEqual([{ id: 'beta' }]);
+    expect(conn.getDb().prepare("SELECT count(*) AS n FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'nodes'").get()).toEqual({ n: 3 });
   });
 });

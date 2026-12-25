@@ -156,7 +156,8 @@ describe('opening an index with a pending migration from several processes (#298
 
   it('waits for a process already migrating, then skips the migration it applied', async () => {
     pendingV22();
-    const migrating = run(['-e', MIGRATING, dbPath, '1500']);
+    // Longer than an open waits for an ordinary write (5 s).
+    const migrating = run(['-e', MIGRATING, dbPath, '6500']);
     await says(migrating, 'HOLDING');
 
     // Version 22 is not committed yet: this open reads 21, so it has a migration to run.
@@ -169,7 +170,7 @@ describe('opening an index with a pending migration from several processes (#298
       conn.close();
     }
     await says(migrating, 'COMMITTED');
-    expect(waited).toBeGreaterThanOrEqual(500);
+    expect(waited).toBeGreaterThanOrEqual(5_000);
     // Recorded once, by the other process: applying it again here would have
     // failed the open. (Version 27 builds the index anew with its table.)
     expect(state()).toEqual({ version: CURRENT_SCHEMA_VERSION, v22Records: 1, index: true });

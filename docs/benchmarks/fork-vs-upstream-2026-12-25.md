@@ -57,7 +57,7 @@ Every fresh index of a build had the same node and edge counts.
 | supabase | 126,755 / 332,768 | 136,141 / 312,190 | +9% |
 | n8n | 316,317 / 1,239,576 | 325,276 / 1,244,191 | +9% |
 
-Later that day the fork changed how it stores references that found no target. Indexed again with that build, same node and edge counts, against the same upstream databases:
+Later that day the fork changed how it stores references that found no target (schema 27). Indexed again with that build (`84d3987ca`, and `84ea7b55a` for "before"), same node and edge counts, against the same upstream databases:
 
 | Corpus | Upstream database | Fork database before | Fork database after | After against upstream |
 |---|---:|---:|---:|---:|

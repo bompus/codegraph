@@ -14,6 +14,9 @@ import { referenceNameTail, MEMBER_TAIL_SQL, MODULE_PARKED_SQL } from './referen
  */
 export const CURRENT_SCHEMA_VERSION = 27;
 
+/** How long an open waits for a process that is migrating the same index. */
+const MIGRATION_WAIT_MS = 45_000;
+
 /**
  * Migration definition
  */
@@ -533,7 +536,10 @@ CREATE TABLE synth_skips (
       const ddl = (pattern: RegExp): string => (schema.match(pattern) ?? []).join('\n');
       // SQLite cannot give a table a primary key, so nodes is copied, with the
       // row numbers nodes_fts knows its rows by. Dropping a table drops its
-      // indexes and triggers: schema.sql has them.
+      // indexes, which schema.sql has, and its triggers. Those come back only if
+      // they were there: without them, an interrupted bulk load left nodes_fts
+      // stale, and the open that called this rebuilds it.
+      const triggers = (db.prepare("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'nodes'").all() as Array<{ sql: string }>).map((t) => `${t.sql};`).join('\n');
       const columns = (db.prepare('PRAGMA table_info(nodes)').all() as Array<{ name: string }>).map((c) => c.name).join(', ');
       db.exec(`
         ${ddl(/CREATE TABLE IF NOT EXISTS nodes \([\s\S]*?\n\);/).replace('nodes (', 'nodes_by_seq (')}
@@ -548,10 +554,8 @@ CREATE TABLE synth_skips (
         ALTER TABLE nodes_by_seq RENAME TO nodes;
         ${ddl(/CREATE VIEW IF NOT EXISTS unresolved_refs\b[^;]*;/)}
         ${ddl(/CREATE INDEX IF NOT EXISTS \w+ ON (nodes|refs)\([^;]*;/g)}
+        ${triggers}
       `);
-      if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'nodes_fts'").get()) {
-        db.exec(ddl(/CREATE TRIGGER IF NOT EXISTS nodes_[\s\S]*?\nEND;/g));
-      }
     },
   },
 ];
@@ -608,6 +612,10 @@ export function runMigrations(db: SqliteDatabase, fromVersion: number): void {
   // inside a transaction.
   const foreignKeys = db.pragma('foreign_keys', { simple: true });
   db.pragma('foreign_keys = OFF');
+  // Another process may be migrating a large index, which takes longer than a
+  // connection waits for an ordinary write. Below the liveness watchdog's minute.
+  const busyTimeout = db.prepare('PRAGMA busy_timeout').get() as { timeout: number };
+  db.pragma(`busy_timeout = ${Math.max(busyTimeout.timeout, MIGRATION_WAIT_MS)}`);
   try {
     // Run each migration in a transaction
     for (const migration of pending) {
@@ -618,6 +626,7 @@ export function runMigrations(db: SqliteDatabase, fromVersion: number): void {
       }, { immediate: true })();
     }
   } finally {
+    db.pragma(`busy_timeout = ${busyTimeout.timeout}`);
     db.pragma(`foreign_keys = ${foreignKeys}`);
   }
 }

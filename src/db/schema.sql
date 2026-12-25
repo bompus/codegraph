@@ -17,9 +17,9 @@ VALUES (1, strftime('%s', 'now') * 1000, 'Initial schema');
 -- =============================================================================
 
 -- Nodes: Code symbols (functions, classes, variables, etc.)
--- `seq` is the row number nodes_fts and refs point at.
+-- `seq` is the row number nodes_fts and refs point at. New columns go last: a
+-- statement prepared before a migration keeps reading the others by position.
 CREATE TABLE IF NOT EXISTS nodes (
-    seq INTEGER PRIMARY KEY,
     id TEXT NOT NULL UNIQUE,
     kind TEXT NOT NULL,
     name TEXT NOT NULL,
@@ -41,7 +41,8 @@ CREATE TABLE IF NOT EXISTS nodes (
     decorators TEXT, -- JSON array
     type_parameters TEXT, -- JSON array
     return_type TEXT, -- normalized return/result type name (e.g. C++ method return, for receiver-type inference)
-    updated_at INTEGER NOT NULL
+    updated_at INTEGER NOT NULL,
+    seq INTEGER PRIMARY KEY
 );
 
 -- Edges: Relationships between nodes
