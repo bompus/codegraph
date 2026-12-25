@@ -197,8 +197,9 @@ function literalArg(safe: string, at: number, structure: string): string | null 
 
 /**
  * `new Elysia({ prefix: '/v1' })`'s prefix: the literal `prefix` of the options
- * object, '' when it has none, null when it can't be read: a computed value, or
- * options that are a variable, spread another object or compute a key.
+ * object, '' when it has none, null when it can't be read: a computed value,
+ * options that are a variable, or a spread or a computed key with no literal
+ * `prefix` after it.
  */
 function constructorPrefix(safe: string, open: number, structure: string): string | null {
   const inner = structure.slice(1, -1);
@@ -206,9 +207,9 @@ function constructorPrefix(safe: string, open: number, structure: string): strin
   if (objectAt < 0) return '';
   if (inner[objectAt] !== '{') return null;
   const key = /(?<![\w$.])prefix\s*(?::\s*|(?=[,}]))|(?<=[{,]\s*)(['"])\s*\1\s*:\s*|\.\.\.|(?<=[{,]\s*)\[/g;
-  let prefix = '';
+  let prefix: string | null = '';
   let m: RegExpExecArray | null;
-  // Every entry counts: a spread after the prefix can hold another.
+  // The entry written last decides: a spread can hold another prefix, one after it replaces that.
   while ((m = key.exec(inner)) !== null) {
     let depth = 0;
     for (let k = objectAt; k < m.index; k++) {
@@ -219,12 +220,11 @@ function constructorPrefix(safe: string, open: number, structure: string): strin
     if (depth !== 1) continue;
     // A quoted key's text is blank in `structure`.
     if (m[1] && !safe.startsWith(`${m[1]}prefix${m[1]}`, open + 1 + m.index)) continue;
-    if (!m[0].endsWith(':') && !/:\s*$/.test(m[0])) return null;
+    prefix = null;
+    if (!/:\s*$/.test(m[0])) continue;
     const valueAt = m.index + m[0].length;
     const value = /^(['"`])[^'"`]*\1(?=\s*[,}])/.exec(inner.slice(valueAt));
-    const literal = value ? literalArg(safe, open + 1 + valueAt, value[0]) : null;
-    if (literal === null) return null;
-    prefix = literal;
+    if (value) prefix = literalArg(safe, open + 1 + valueAt, value[0]);
   }
   return prefix;
 }
