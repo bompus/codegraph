@@ -1,7 +1,7 @@
 //! C++ name lookups for the template-instantiation synthesizer
 //! (src/resolution/cpp-template-instantiations.ts), which reads where templates
 //! are written and asks here what the names there mean.
-use super::cpp_aliases::type_segments;
+use super::cpp_aliases::{type_segments, CppReceiverDeclared};
 use super::cpp_construction::{scopes_outwards, Lookup};
 use super::cpp_overloads::CppArgument;
 use super::*;
@@ -125,8 +125,10 @@ impl KernelResolver {
     #[cfg_attr(feature = "addon", napi)]
     pub fn cpp_value_type(&mut self, name: String, r: ResolveRefIn) -> Result<Option<CppWrittenAlias>> {
         per_ref(&r, None, || match self.cpp_owned_receiver_declared(&name, &r)? {
-            Some((text, node_id)) => Ok(Some(CppWrittenAlias { text, node_id })),
-            None => Ok(self.cpp_caller_member(&name, &r)?.map(|written| CppWrittenAlias { text: written.text, node_id: written.site.from_node_id })),
+            CppReceiverDeclared::As(text, node_id) => Ok(Some(CppWrittenAlias { text, node_id })),
+            // (It hides a member of its name.)
+            CppReceiverDeclared::Untyped => Ok(None),
+            CppReceiverDeclared::Elsewhere => Ok(self.cpp_caller_member(&name, &r)?.map(|written| CppWrittenAlias { text: written.text, node_id: written.site.from_node_id })),
         }).or_else(settle)
     }
 
