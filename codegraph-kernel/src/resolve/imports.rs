@@ -88,7 +88,7 @@ impl KernelResolver {
     fn longest_package_name<'a>(import_path: &str, names: impl Iterator<Item = &'a String>) -> Option<&'a str> {
         let mut best = None;
         for name in names {
-            if (import_path == name.as_str() || import_path.starts_with(&format!("{}/", name)))
+            if import_path.strip_prefix(name.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
                 && best.is_none_or(|b: &str| name.len() > b.len())
             {
                 best = Some(name.as_str());
@@ -740,7 +740,8 @@ impl KernelResolver {
             let matches_bare = imp.local_name == r.reference_name;
             let matches_qualified = r
                 .reference_name
-                .starts_with(&format!("{}.", imp.local_name));
+                .strip_prefix(imp.local_name.as_str())
+                .is_some_and(|rest| rest.starts_with('.'));
             if !matches_bare && !matches_qualified {
                 continue;
             }
@@ -1378,7 +1379,8 @@ impl KernelResolver {
         for imp in imports.iter() {
             let is_member = r
                 .reference_name
-                .starts_with(&format!("{}.", imp.local_name));
+                .strip_prefix(imp.local_name.as_str())
+                .is_some_and(|rest| rest.starts_with('.'));
             if imp.local_name != r.reference_name && !is_member || scoped.as_ref().is_some_and(|(source, name)| *source != imp.source || *name != imp.exported_name) {
                 continue;
             }
