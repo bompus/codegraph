@@ -30,6 +30,7 @@ function read(file: string, source: string): string[] {
 
 function differences(file: string, source: string): string[] {
   const lf = read(file, toLf(source));
+  expect(lf.length, `${file} was not parsed`).toBeGreaterThan(1);
   const crlf = read(file, toCrlf(source));
   return [
     ...lf.filter((l) => !crlf.includes(l)).map((l) => `${file}: only with LF: ${l}`),
@@ -99,7 +100,7 @@ describe('C and C++ with CRLF line endings', () => {
       const source = fs.readFileSync(path.join(FIXTURES, file), 'utf8');
       // A line that ends in \ stays as it is.
       const commented = toLf(source).replace(/^.*[^\\\n]$/gm, '$& // see conf/*.ini, x');
-      return [...differences(file, source), ...differences(`${file} (commented)`, commented)];
+      return [...differences(file, source), ...differences(`commented/${file}`, commented)];
     });
     expect(found).toEqual([]);
   });
