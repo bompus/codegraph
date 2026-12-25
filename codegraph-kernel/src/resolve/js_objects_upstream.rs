@@ -424,6 +424,8 @@ impl KernelResolver {
     /// A scoped destructure can call an object member declared outside its caller.
     pub(super) fn js_destructured_object_member(&mut self, n: &KNode, r: &ResolveRefIn) -> Res<bool> {
         let Some(owner) = self.js_member_owner(n)? else { return Ok(false) };
+        // A destructure that takes the member binds its name in this file.
+        if !self.js_may_bind(&r.file_path, &n.name) { return Ok(false); }
         let Some(source) = self.read_file(&r.file_path) else { return Ok(false) };
         let Some(tree) = self.js_binding_tree(&source, r) else { return Ok(false) };
         let Some(facts) = self.js_object_facts(&r.file_path) else { return Ok(false) };

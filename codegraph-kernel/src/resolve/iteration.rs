@@ -306,7 +306,7 @@ impl KernelResolver {
         }
         // C++ is parsed as extraction parses it, with its declarations' annotation macros blanked.
         let text = if r.language == "cpp" { super::cpp_annotations::cpp_without_annotations(file.text()) } else { std::borrow::Cow::Borrowed(file.text()) };
-        let tree = crate::tree::parse_with_cached_parser(&text, &r.language).ok().map(Rc::new);
+        let tree = self.shared_trees.get_or_insert_with(super::shared_trees::SharedTrees::open).parse(&text, &r.language).map(Rc::new);
         self.tree_cache.put(key, (file.clone(), tree.clone()));
         tree
     }

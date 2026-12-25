@@ -5,6 +5,7 @@
 
 use super::awaited::strip_ts_comments;
 use super::fields::TS_BASE_WALK_DEPTH;
+use super::js_may_bind::may_be_type_parameter;
 use super::*;
 
 /// What a type name written in a file names.
@@ -1515,6 +1516,7 @@ impl KernelResolver {
     }
 
     fn ts_lexical_type(&mut self, name: &str, r: &ResolveRefIn) -> Res<Option<Option<KCand>>> {
+        if !self.js_may_bind(&r.file_path, name) { return Ok(None); }
         let Some(source) = self.read_file(&r.file_path) else { return Ok(None) };
         let Some(tree) = self.js_binding_tree(&source, r) else { return Ok(None) };
         let mut scope = Some(super::iteration::descendant_for_position(tree.root_node(), source.text(),
@@ -1566,15 +1568,12 @@ impl KernelResolver {
                         written = format!("{}.{}", qualifier[1].split_whitespace().collect::<String>(), written);
                     }
                 }
-                if let Some(tree) = self.js_binding_tree(&source, r) {
+                let tree = may_be_type_parameter(source.text(), &r.reference_name).then(|| self.js_binding_tree(&source, r)).flatten();
+                if let Some(tree) = tree {
                     let mut node = super::iteration::descendant_for_position(tree.root_node(), source.text(), ((r.line - 1).max(0) as usize, r.column.max(0) as usize));
                     loop {
-                        if let Some(parameters) = node.child_by_field_name("type_parameters")
-                            .filter(|parameters| source.text()[parameters.byte_range()].contains(r.reference_name.as_str()))
-                        {
-                            let pattern = Self::cached_regex(&format!(r"(?:<|,)\s*{}\s*(?:[,>=]|extends\b)", regex::escape(&r.reference_name)))?;
-                            if pattern.is_match(&source.text()[parameters.byte_range()]) { return Ok(Some(None)); }
-                        }
+                        if node.child_by_field_name("type_parameters")
+                            .is_some_and(|parameters| may_be_type_parameter(&source.text()[parameters.byte_range()], &r.reference_name)) { return Ok(Some(None)); }
                         let Some(parent) = node.parent() else { break }; node = parent;
                     }
                 }
