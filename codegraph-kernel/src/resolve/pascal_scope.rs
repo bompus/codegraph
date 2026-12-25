@@ -45,6 +45,10 @@ use tables::{PASCAL_SYSTEM_NAMES, RTL_PROCEDURAL_TYPES};
 mod pascal_locals;
 #[path = "pascal_helpers.rs"]
 mod pascal_helpers;
+#[path = "pascal_inherited.rs"]
+mod pascal_inherited;
+#[path = "pascal_interface.rs"]
+mod pascal_interface;
 #[path = "pascal_types.rs"]
 mod pascal_types;
 #[path = "pascal_with.rs"]
@@ -160,6 +164,9 @@ pub(super) struct PasMemo {
     locals: Option<Rc<pascal_locals::PascalLocals>>,
     with_outlines: HashMap<String, Rc<pascal_with::WithOutline>>,
     helpers: Option<Rc<pascal_helpers::PascalHelpers>>,
+    inherited_chains: HashMap<String, Rc<Vec<Arc<KNode>>>>,
+    /// By unit file, the routines its interface declares; None without an implementation section.
+    interface_names: HashMap<String, Option<HashSet<String>>>,
     /// By helper and file, whether the helper is in scope there.
     helper_visible: HashMap<(String, String), bool>,
     /// By file, `with` statement and subject.
@@ -426,6 +433,10 @@ impl KernelResolver {
         let Some(target) = self.node_by_id(tid)? else {
             return Ok(out);
         };
+        // (An `inherited` call is settled where it is matched, its overload too.)
+        if self.is_pascal_inherited_call(r) {
+            return Ok(out);
+        }
         let bare = self.pascal_is_bare_call(r)?;
         if bare {
             if let Some(member) = self.pascal_with_member(&r.reference_name.to_lowercase(), r)? {
@@ -442,36 +453,45 @@ impl KernelResolver {
             }
         }
         if DATA_KINDS.contains(&target.kind.as_str()) {
-            return self.gate_pascal_data_call(&target, out, r);
-        }
-        if self.pascal_is_nested_routine(&target)? {
-            out = self.gate_pascal_nested_target(out, r)?;
+            out = self.gate_pascal_data_call(&target, out, r)?;
+        } else if self.pascal_is_nested_routine(&target)? {
+            out = self.gate_pascal_nested_target(&target, out, r)?;
         } else if pascal_is_routine(&target) {
             // `Canvas.FillRect(R)` on the VCL's canvas is no FireMonkey helper's.
-            if let Some(helper) = self.pascal_helper_owned(&target)? {
-                if self.pascal_helper_hidden(&helper, r)? {
+            let hidden = |this: &mut Self| match this.pascal_helper_owned(&target)? {
+                Some(helper) => this.pascal_helper_hidden(&helper, r),
+                None => Ok(false),
+            };
+            if !bare {
+                if hidden(self)? {
                     return Ok(ResolveOutcome::unresolved());
                 }
-            }
-            if bare {
+            } else {
                 let class = self.pascal_class_of_call(r)?;
-                match self.pascal_declaration_in_scope(&r.reference_name.to_lowercase(), class.as_deref(), r)? {
-                    None if self.pascal_scope_known(&r.file_path)? => return Ok(ResolveOutcome::unresolved()),
-                    // A method a helper adds to the calling class, which a guess by name can't tell from a namesake.
-                    Some(decl) if pascal_is_routine(&decl.node)
-                        && (&decl.node.qualified_name, &decl.node.file_path) != (&target.qualified_name, &target.file_path)
-                        && self.pascal_helper_owned(&decl.node)?.is_some() => out = retarget(out, &decl),
-                    _ => {}
-                }
+                let Some(decl) = self.pascal_declaration_in_scope(&r.reference_name.to_lowercase(), class.as_deref(), r)? else {
+                    return if self.pascal_scope_known(&r.file_path)? || hidden(self)? { Ok(ResolveOutcome::unresolved()) } else { self.fit_pascal_overload(out, r) };
+                };
+                out = self.retarget_in_scope(decl, &target, out, r)?;
             }
         }
         self.fit_pascal_overload(out, r)
     }
 
+    /// The outcome of a bare call whose scope declares the name: what is
+    /// declared first is what the name means, whatever namesake was chosen.
+    fn retarget_in_scope(&mut self, mut decl: PasFound, target: &Arc<KNode>, out: ResolveOutcome, r: &ResolveRefIn) -> Res<ResolveOutcome> {
+        let Some(called) = self.pascal_called_in_scope(&decl, target, r)? else { return Ok(ResolveOutcome::unresolved()) };
+        if called.id == target.id {
+            return Ok(out);
+        }
+        decl.node = called;
+        Ok(retarget(out, &decl))
+    }
+
     /// See gate_pascal_call: a call resolved to data.
     fn gate_pascal_data_call(
         &mut self,
-        target: &KNode,
+        target: &Arc<KNode>,
         out: ResolveOutcome,
         r: &ResolveRefIn,
     ) -> Res<ResolveOutcome> {
@@ -504,16 +524,7 @@ impl KernelResolver {
                 },
             );
         };
-        if !pascal_is_routine(&decl.node)
-            && !(DATA_KINDS.contains(&decl.node.kind.as_str())
-                && self.pascal_is_procedural_data(&decl.node)?)
-        {
-            return Ok(ResolveOutcome::unresolved());
-        }
-        if Some(decl.node.id.as_str()) == out.target_node_id.as_deref() {
-            return Ok(out);
-        }
-        Ok(retarget(out, &decl))
+        self.retarget_in_scope(decl, target, out, r)
     }
 
     /// A Pascal call another strategy resolved to a routine nested in some
@@ -523,6 +534,7 @@ impl KernelResolver {
     /// nothing.
     fn gate_pascal_nested_target(
         &mut self,
+        target: &Arc<KNode>,
         out: ResolveOutcome,
         r: &ResolveRefIn,
     ) -> Res<ResolveOutcome> {
@@ -535,16 +547,7 @@ impl KernelResolver {
         else {
             return Ok(ResolveOutcome::unresolved());
         };
-        if !pascal_is_routine(&decl.node)
-            && !(DATA_KINDS.contains(&decl.node.kind.as_str())
-                && self.pascal_is_procedural_data(&decl.node)?)
-        {
-            return Ok(ResolveOutcome::unresolved());
-        }
-        if Some(decl.node.id.as_str()) == out.target_node_id.as_deref() {
-            return Ok(out);
-        }
-        Ok(retarget(out, &decl))
+        self.retarget_in_scope(decl, target, out, r)
     }
 
     /// isBareCall — whether a Pascal call named by a bare name is written
@@ -1516,7 +1519,7 @@ impl KernelResolver {
         } else {
             i64::MAX
         };
-        let decls: Vec<Arc<KNode>> = self
+        let mut decls: Vec<Arc<KNode>> = self
             .pascal_named(lower)?
             .into_iter()
             .filter(|n| {
@@ -1529,6 +1532,16 @@ impl KernelResolver {
                         && n.start_column > routine_column)
             })
             .collect();
+        // Another unit sees only the routines this one's interface declares.
+        if from_file != file_path && !decls.is_empty() && !self.pascal_own_unit_files(from_file)?.iter().any(|own| own == file_path) {
+            let mut seen = Vec::new();
+            for n in decls {
+                if n.kind != "function" || self.pascal_exported_routine(&n)? {
+                    seen.push(n);
+                }
+            }
+            decls = seen;
+        }
         // A routine declared in the interface and defined in the
         // implementation is one name; of overloads, one called without
         // arguments first.
@@ -1920,17 +1933,7 @@ impl KernelResolver {
             return Ok(cls);
         }
         for alias in self.pascal_visible_named(&named, &["type_alias"], from_file)? {
-            let line = self
-                .read_file(&alias.file_path)
-                .and_then(|s| s.get((alias.start_line - 1).max(0) as usize).cloned())
-                .unwrap_or_default();
-            let stripped = re!(r"//.*$|\{[^}]*\}").replace_all(&line, "").into_owned();
-            let Some(target) = re!(r"(?i)=\s*(?:\^|class\s+of\b)?\s*([A-Za-z_][\w.]*)\s*;")
-                .captures(&stripped)
-                .map(|m| m[1].rsplit('.').next().unwrap_or(&m[1]).to_lowercase())
-            else {
-                continue;
-            };
+            let Some(target) = self.pascal_alias_target(&alias) else { continue };
             let key = format!("{}|{target}", alias.file_path);
             if seen.contains(&key) {
                 continue;
@@ -1944,6 +1947,18 @@ impl KernelResolver {
             }
         }
         Ok(None)
+    }
+
+    /// The type a type alias names, lowercased and without its unit.
+    fn pascal_alias_target(&mut self, alias: &KNode) -> Option<String> {
+        self.pascal_alias_written(alias).map(|written| written.rsplit('.').next().unwrap_or(&written).to_lowercase())
+    }
+
+    /// The type a type alias names, as written: `Classes.TComponent`.
+    fn pascal_alias_written(&mut self, alias: &KNode) -> Option<String> {
+        let line = self.read_file(&alias.file_path)?.get((alias.start_line - 1).max(0) as usize).cloned()?;
+        let stripped = re!(r"//.*$|\{[^}]*\}").replace_all(&line, "").into_owned();
+        re!(r"(?i)=\s*(?:\^|class\s+of\b)?\s*([A-Za-z_][\w.]*)\s*;").captures(&stripped).map(|m| m[1].to_string())
     }
 
     /// The candidates of `kinds` Delphi sees from `from_file`: in the

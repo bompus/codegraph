@@ -60,30 +60,58 @@ impl KernelResolver {
         Ok(supers)
     }
 
+    /// The type a helper helps, one its unit sees. None for any other class.
+    pub(super) fn pascal_helped_type(&mut self, cls: &KNode) -> Res<Option<Arc<KNode>>> {
+        helper_head(cls).map_or(Ok(None), |(_, helped)| self.pascal_visible_class_named(&helped, &cls.file_path))
+    }
+
     /// Whether a helper's unit sees all of the types its head names.
     pub(super) fn pascal_helper_whole(&mut self, helper: &KNode) -> Res<bool> {
         let named = helper_head(helper).map_or(0, |(parent, _)| 1 + usize::from(parent.is_some()));
         Ok(self.pascal_supertypes_of(helper)?.len() == named)
     }
 
-    /// The class a name means in a file, when the file's unit declares it or a
-    /// unit it uses does: not a project namesake of an outside type.
-    fn pascal_visible_class_named(&mut self, name: &str, from_file: &str) -> Res<Option<Arc<KNode>>> {
+    /// The class a name means in a file: one the file's unit declares or a unit it
+    /// uses, itself or through aliases, each seen from the unit that writes it.
+    /// Not a project namesake of an outside type.
+    pub(super) fn pascal_visible_class_named(&mut self, name: &str, from_file: &str) -> Res<Option<Arc<KNode>>> {
+        self.pascal_visible_class(name, from_file, &mut HashSet::new())
+    }
+
+    fn pascal_visible_class(&mut self, name: &str, from_file: &str, seen: &mut HashSet<String>) -> Res<Option<Arc<KNode>>> {
+        if seen.len() >= MAX_ALIAS_WALK || !seen.insert(format!("{from_file}|{}", name.to_lowercase())) {
+            return Ok(None);
+        }
         // (`System.JSON.TJSONObject` is no other unit's.)
-        if name.contains('.') {
+        let (class, aliases) = if name.contains('.') {
             let types = self.pascal_types_written(name, &["class", "struct", "interface", "type_alias"], from_file)?;
             let (aliases, classes): (Vec<_>, Vec<_>) = types.into_iter().partition(|ty| ty.kind == "type_alias");
-            return match (pascal_declaration_of(classes), aliases.first()) {
-                (None, Some(alias)) => self.pascal_class_named(&alias.name, &alias.file_path),
-                (class, _) => Ok(class),
+            (pascal_declaration_of(classes), aliases)
+        } else {
+            let named = self.pascal_named(&name.to_lowercase())?;
+            let class = pascal_declaration_of(self.pascal_visible_named(&named, CLASS_KINDS, from_file)?);
+            let class = match class {
+                Some(class) if self.pascal_unit_rank(&class.file_path, from_file)?.is_some() => Some(class),
+                _ => None,
             };
+            let mut aliases = Vec::new();
+            for alias in self.pascal_visible_named(&named, &["type_alias"], from_file)? {
+                if self.pascal_unit_rank(&alias.file_path, from_file)?.is_some() {
+                    aliases.push(alias);
+                }
+            }
+            (class, aliases)
+        };
+        if class.is_some() {
+            return Ok(class);
         }
-        let cls = self.pascal_class_named(name, from_file)?;
-        let rank = |this: &mut Self, file: &str| this.pascal_unit_rank(file, from_file);
-        Ok(match cls {
-            Some(cls) if rank(self, &cls.file_path)?.is_some() => Some(cls),
-            _ => None,
-        })
+        for alias in aliases {
+            let Some(target) = self.pascal_alias_written(&alias) else { continue };
+            if let Some(class) = self.pascal_visible_class(&target, &alias.file_path, seen)? {
+                return Ok(Some(class));
+            }
+        }
+        Ok(None)
     }
 
     /// The file of the unit a file belongs to.
@@ -96,7 +124,7 @@ impl KernelResolver {
 
     /// How near a file's unit is to code in `from_file`: greatest for its own,
     /// then by the order of its `uses`. None when it doesn't see the unit.
-    fn pascal_unit_rank(&mut self, file: &str, from_file: &str) -> Res<Option<usize>> {
+    pub(super) fn pascal_unit_rank(&mut self, file: &str, from_file: &str) -> Res<Option<usize>> {
         if self.pascal_own_unit_files(from_file)?.iter().any(|own| own == file) {
             return Ok(Some(usize::MAX));
         }
@@ -118,7 +146,7 @@ impl KernelResolver {
     }
 
     /// The helpers `helper` descends from, itself first.
-    fn pascal_helper_chain(&mut self, helper: Option<Arc<KNode>>) -> Res<Vec<Arc<KNode>>> {
+    pub(super) fn pascal_helper_chain(&mut self, helper: Option<Arc<KNode>>) -> Res<Vec<Arc<KNode>>> {
         let mut chain = Vec::new();
         let mut next = helper;
         while let Some(helper) = next.filter(|h| chain.len() < MAX_HIERARCHY_DEPTH && !chain.iter().any(|c: &Arc<KNode>| c.id == h.id)) {

@@ -300,7 +300,7 @@
 {"source":"struct:00b863e6b6e7bd6569a36e94f72d3aaa","target":"property:81982deaee358e155a33af725d85bd97","kind":"contains","metadata":null,"line":null,"col":null,"provenance":null}
 {"source":"struct:8050a2eb89168a19b5ac70b577047b96","target":"field:e2c04abad409b6092124d38ce58616bb","kind":"contains","metadata":null,"line":null,"col":null,"provenance":null}
 {"source":"variable:62c285bb0e5c30272251db2b4966175f","target":"class:8da3dc4378a8ad4becad38a01a3d4d63","kind":"references","metadata":"{\"framework\":\"terraform\",\"confidence\":0.95,\"resolvedBy\":\"framework\",\"refName\":\"aws_instance.web\"}","line":14,"col":26,"provenance":null}
-== refs (55)
+== refs (56)
 {"from_node_id":"class:85e303095ea33303cdff1b72c25fb6db","reference_name":"IGreeter","reference_kind":"implements","line":1,"col":43,"candidates":null,"file_path":"cfml/Greeter.cfc","language":"cfml","status":"failed","name_tail":"IGreeter"}
 {"from_node_id":"class:8da3dc4378a8ad4becad38a01a3d4d63","reference_name":"module.network:output.subnet_id","reference_kind":"references","line":10,"col":18,"candidates":null,"file_path":"terraform/main.tf","language":"terraform","status":"failed","name_tail":"subnet_id"}
 {"from_node_id":"class:aa6851d523fe7c352fff4cc32fdcb79f","reference_name":"NSObject","reference_kind":"extends","line":5,"col":21,"candidates":null,"file_path":"objc/Greeter.h","language":"objc","status":"failed","name_tail":"NSObject"}
@@ -344,6 +344,7 @@
 {"from_node_id":"method:ac7ce23ee356cec11233e5ce61ca26b5","reference_name":"s.Substring","reference_kind":"calls","line":20,"col":19,"candidates":null,"file_path":"vbnet/Greeter.vb","language":"vbnet","status":"failed","name_tail":"Substring"}
 {"from_node_id":"method:ac7ce23ee356cec11233e5ce61ca26b5","reference_name":"s.Substring","reference_kind":"calls","line":20,"col":49,"candidates":null,"file_path":"vbnet/Greeter.vb","language":"vbnet","status":"failed","name_tail":"Substring"}
 {"from_node_id":"method:bab15b615c718a99979e32483e78a2bd","reference_name":"Greeter.alloc","reference_kind":"calls","line":14,"col":38,"candidates":null,"file_path":"objc/Greeter.m","language":"objc","status":"failed","name_tail":"alloc"}
+{"from_node_id":"method:c42f06b12a14f4ba7354a378722de65d","reference_name":"{inherited@TGreeter}.Create","reference_kind":"calls","line":18,"col":2,"candidates":null,"file_path":"pascal/Greeter.pas","language":"pascal","status":"failed","name_tail":"Create"}
 {"from_node_id":"method:db2b65f7061699b4ade4a231f461201a","reference_name":".fontSize","reference_kind":"calls","line":8,"col":28,"candidates":null,"file_path":"arkts/Greeter.ets","language":"arkts","status":"failed","name_tail":"fontSize"}
 {"from_node_id":"method:db2b65f7061699b4ade4a231f461201a","reference_name":".onClick","reference_kind":"calls","line":9,"col":22,"candidates":null,"file_path":"arkts/Greeter.ets","language":"arkts","status":"failed","name_tail":"onClick"}
 {"from_node_id":"method:db2b65f7061699b4ade4a231f461201a","reference_name":"Button","reference_kind":"calls","line":9,"col":6,"candidates":null,"file_path":"arkts/Greeter.ets","language":"arkts","status":"failed","name_tail":"Button"}
