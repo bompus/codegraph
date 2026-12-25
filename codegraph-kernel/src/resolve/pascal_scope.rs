@@ -160,6 +160,8 @@ pub(super) struct PasMemo {
     locals: Option<Rc<pascal_locals::PascalLocals>>,
     with_outlines: HashMap<String, Rc<pascal_with::WithOutline>>,
     helpers: Option<Rc<pascal_helpers::PascalHelpers>>,
+    /// By helper and file, whether the helper is in scope there.
+    helper_visible: HashMap<(String, String), bool>,
     /// By file, `with` statement and subject.
     subject_types: HashMap<(String, usize, usize), Option<Arc<KNode>>>,
 }

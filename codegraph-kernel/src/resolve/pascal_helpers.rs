@@ -69,6 +69,15 @@ impl KernelResolver {
     /// The class a name means in a file, when the file's unit declares it or a
     /// unit it uses does: not a project namesake of an outside type.
     fn pascal_visible_class_named(&mut self, name: &str, from_file: &str) -> Res<Option<Arc<KNode>>> {
+        // (`System.JSON.TJSONObject` is no other unit's.)
+        if name.contains('.') {
+            let types = self.pascal_types_written(name, &["class", "struct", "interface", "type_alias"], from_file)?;
+            let (aliases, classes): (Vec<_>, Vec<_>) = types.into_iter().partition(|ty| ty.kind == "type_alias");
+            return match (pascal_declaration_of(classes), aliases.first()) {
+                (None, Some(alias)) => self.pascal_class_named(&alias.name, &alias.file_path),
+                (class, _) => Ok(class),
+            };
+        }
         let cls = self.pascal_class_named(name, from_file)?;
         let rank = |this: &mut Self, file: &str| this.pascal_unit_rank(file, from_file);
         Ok(match cls {
@@ -77,20 +86,29 @@ impl KernelResolver {
         })
     }
 
-    /// How near a file's declarations are to code in `from_file`: greatest for
-    /// its own unit's, then by the order of its `uses`. None when it sees none.
+    /// The file of the unit a file belongs to.
+    pub(super) fn pascal_unit_root(&mut self, file_path: &str) -> Res<String> {
+        if let Some(root) = self.pascal.unit_file_sets.get(file_path).and_then(|files| files.first()) {
+            return Ok(root.clone());
+        }
+        Ok(self.pascal_unit_files_of(file_path)?.swap_remove(0))
+    }
+
+    /// How near a file's unit is to code in `from_file`: greatest for its own,
+    /// then by the order of its `uses`. None when it doesn't see the unit.
     fn pascal_unit_rank(&mut self, file: &str, from_file: &str) -> Res<Option<usize>> {
         if self.pascal_own_unit_files(from_file)?.iter().any(|own| own == file) {
             return Ok(Some(usize::MAX));
         }
-        Ok(self.pascal_used_unit_files(from_file)?.iter().position(|used| used == file))
+        let unit = self.pascal_unit_root(file)?;
+        Ok(self.pascal_used_unit_files(from_file)?.iter().position(|used| *used == unit))
     }
 
     /// The helper for a class that applies in a file: its own unit's, else the
     /// one of the unit it uses last, the one declared last of them.
-    fn pascal_nearest_helper(&mut self, cls: &KNode, from_file: &str) -> Res<Option<Arc<KNode>>> {
+    fn pascal_nearest_helper(&mut self, class_id: &str, from_file: &str) -> Res<Option<Arc<KNode>>> {
         let mut nearest: Option<(usize, i64, Arc<KNode>)> = None;
-        for helper in self.pascal_helpers()?.by_type.get(&cls.id).into_iter().flatten() {
+        for helper in self.pascal_helpers()?.by_type.get(class_id).into_iter().flatten() {
             let Some(rank) = self.pascal_unit_rank(&helper.file_path, from_file)? else { continue };
             if nearest.as_ref().is_none_or(|(r, line, _)| (rank, helper.start_line) > (*r, *line)) {
                 nearest = Some((rank, helper.start_line, helper.clone()));
@@ -121,7 +139,7 @@ impl KernelResolver {
             return self.pascal_member_in_hierarchy(ty, lower);
         }
         for class in self.pascal_ancestors(ty)? {
-            let helper = self.pascal_nearest_helper(&class, from_file)?;
+            let helper = self.pascal_nearest_helper(&class.id, from_file)?;
             for owner in self.pascal_helper_chain(helper)?.into_iter().chain([class]) {
                 if let Some(member) = self.pascal_own_member(&owner, lower)? {
                     return Ok(Some(member));
@@ -148,18 +166,25 @@ impl KernelResolver {
         Ok(self.pascal_class_of_routine(routine)?.filter(|owner| is_helper(owner)))
     }
 
-    /// Whether a helper is in scope in a file: its unit is the file's or one it
-    /// uses, or a helper in scope there descends from it.
+    /// Whether a helper is in scope in a file: it is the nearest there for the
+    /// type it helps, or that one descends from it. Of helpers for a type the
+    /// project doesn't have, any the file sees may be.
     pub(super) fn pascal_helper_visible(&mut self, helper: &KNode, from_file: &str) -> Res<bool> {
-        if self.pascal_unit_rank(&helper.file_path, from_file)?.is_some() {
-            return Ok(true);
+        let key = (helper.id.clone(), from_file.to_string());
+        if let Some(hit) = self.pascal.helper_visible.get(&key) {
+            return Ok(*hit);
         }
-        for other in self.pascal_helpers()?.by_type.values().flatten() {
-            if self.pascal_unit_rank(&other.file_path, from_file)?.is_some() && self.pascal_helper_chain(Some(other.clone()))?.iter().any(|h| h.id == helper.id) {
-                return Ok(true);
-            }
+        let helpers = self.pascal_helpers()?;
+        let mut visible = false;
+        for class_id in helpers.by_type.keys() {
+            let nearest = self.pascal_nearest_helper(class_id, from_file)?;
+            visible |= self.pascal_helper_chain(nearest)?.iter().any(|h| h.id == helper.id);
         }
-        Ok(false)
+        if !visible && !helpers.by_type.values().flatten().any(|h| h.id == helper.id) {
+            visible = self.pascal_unit_rank(&helper.file_path, from_file)?.is_some();
+        }
+        self.pascal.helper_visible.insert(key, visible);
+        Ok(visible)
     }
 
     /// A call through a receiver (`R.Total(3)`) to a method of a name some
