@@ -105,8 +105,12 @@ impl KernelResolver {
             }
             let clauses: Vec<_> = children(node).into_iter().filter(|c| c.kind() == "for_in_clause").collect();
             // The first iterable is evaluated outside the comprehension, and
-            // another one where the clauses before it alone have bound a name.
-            let iterable = clauses.iter().position(|c| c.child_by_field_name("right").is_some_and(inside));
+            // another one, or a condition, where the clauses before it alone
+            // have bound a name.
+            let iterable = clauses.iter().position(|c| c.child_by_field_name("right").is_some_and(inside)).or_else(|| {
+                children(node).into_iter().any(|c| c.kind() == "if_clause" && inside(c))
+                    .then(|| clauses.iter().filter(|c| c.start_byte() < leaf.start_byte()).count())
+            });
             if iterable == Some(0) {
                 continue;
             }

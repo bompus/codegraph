@@ -116,7 +116,7 @@ impl KernelResolver {
         let visible = self.cpp_construction_visible_files(&r.file_path)?;
         if !global && self.cpp_alias_declaration(&written, &parts, r, 0, &visible)?.is_some_and(|(_, declared_in, _)| declared_in.id == caller.id) {
             let class = match self.cpp_alias_expansion(&written, r, 0, &visible)? {
-                Some(super::cpp_aliases::CppAlias { raw: Some(raw), site, pointer: false, .. }) => self.cpp_type_owner_visible(&raw, &site, 0, true, &visible)?.filter(|n| class_like(n)),
+                Some(super::cpp_aliases::CppAlias { raw: Some(raw), site, pointer: false, reference: false }) => self.cpp_type_owner_visible(&raw, &site, 0, true, &visible)?.filter(|n| class_like(n)),
                 _ => None,
             };
             return Ok(Some(class.map(|n| made(n, true))));

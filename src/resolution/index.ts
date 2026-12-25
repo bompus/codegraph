@@ -808,6 +808,35 @@ export class ReferenceResolver {
     return scope;
   }
 
+  /** The kernel's C++ lookups, as the template pass asks them (see ResolutionContext.cppTemplates). */
+  private cppTemplateLookups(): NonNullable<ResolutionContext['cppTemplates']> {
+    const kernel = (): KernelResolverLike => this.kernelResolver ?? this.liveKernel(1);
+    const node = (id: string | null | undefined): Node | null => (id ? this.queries.getNodeById(id) : null);
+    const at = (ref: UnresolvedRef): ResolveRefIn => ({
+      fromNodeId: ref.fromNodeId, referenceName: ref.referenceName, referenceKind: ref.referenceKind,
+      line: ref.line, column: ref.column, filePath: ref.filePath, language: ref.language,
+    });
+    const written = (hit: { text: string; nodeId: string } | null): { text: string; node: Node } | null => {
+      const by = node(hit?.nodeId);
+      return hit && by ? { text: hit.text, node: by } : null;
+    };
+    return {
+      classWritten: (written, place, declared = false) => {
+        const hit = kernel().cppClassWritten(written, place, declared);
+        const cls = node(hit?.nodeId);
+        return hit && cls ? { node: cls, exact: hit.exact } : null;
+      },
+      classMethod: (cls, name, ref) => node(kernel().cppClassMethod(cls.id, name, at(ref))),
+      writtenArguments: (ref) => kernel().cppWrittenArguments(at(ref)),
+      argumentTypes: (name, ref) => kernel().cppArgumentTypes(name, at(ref)),
+      valueType: (name, ref) => written(kernel().cppValueType(name, at(ref))),
+      aliasWritten: (name, ref) => written(kernel().cppAliasWritten(name, at(ref))),
+      memberType: (cls, path, asClass, ref) => node(kernel().cppMemberType(cls.id, [...path], asClass, at(ref))),
+      constructorOf: (cls, arity, ref) => node(kernel().cppConstructor(cls.id, arity, at(ref))),
+      namespaceFrames: (filePath) => kernel().cppNamespaceFrames(filePath),
+    };
+  }
+
   /**
    * Create the resolution context
    */
@@ -856,21 +885,7 @@ export class ReferenceResolver {
         if (this.fileCache.has(filePath)) return this.fileCache.get(filePath) ?? null;
         try { return readSourceText(path.join(this.projectRoot, filePath), 'latin1'); } catch { return null; }
       },
-      cppTemplates: {
-        classWritten: (written, place, declared = false) => {
-          const hit = (this.kernelResolver ?? this.liveKernel(1)).cppClassWritten(written, place, declared);
-          const node = hit && this.queries.getNodeById(hit.nodeId);
-          return hit && node ? { node, exact: hit.exact } : null;
-        },
-        classMethod: (cls, name, ref) => {
-          const id = (this.kernelResolver ?? this.liveKernel(1)).cppClassMethod(cls.id, name, {
-            fromNodeId: ref.fromNodeId, referenceName: ref.referenceName, referenceKind: ref.referenceKind,
-            line: ref.line, column: ref.column, filePath: ref.filePath, language: ref.language,
-          });
-          return id === null || id === undefined ? null : this.queries.getNodeById(id);
-        },
-        namespaceFrames: (filePath) => (this.kernelResolver ?? this.liveKernel(1)).cppNamespaceFrames(filePath),
-      },
+      cppTemplates: this.cppTemplateLookups(),
       // A path alias makes an import the project's only when it maps the
       // import to a file the index holds. Matching its prefix is not enough:
       // a catch-all `"*": ["./typings/*"]` matches every package, and a path

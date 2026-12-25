@@ -9,13 +9,16 @@ use super::*;
 const INHERITED: &str = r"^\{inherited(?:/(\d+))?@([^}]+)\}\.([A-Za-z_]\w*)$";
 
 /// The type of each of a routine's parameters, with how it is passed (`const
-/// integer`, `var tstrings`). None when the signature can't be read.
+/// integer`, `var tstrings`), however it is spaced or qualified. None when the
+/// signature can't be read.
 pub(super) fn parameter_types(signature: &str) -> Option<Vec<String>> {
     let Some(open) = signature.find('(') else { return Some(Vec::new()) };
     let mut types = Vec::new();
     for (names, ty) in parameter_groups(signature, open)? {
         let passed = re!(r"(?i)^\s*(const|constref|var|out)\b").captures(&names).map_or(String::new(), |m| m[1].to_lowercase());
         let ty = ty.split('=').next().unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+        let ty = re!(r"\s*([<>,.;\[\]])\s*").replace_all(&ty, "$1");
+        let ty = re!(r"\b(?:[a-z_]\w*\.)+([a-z_])").replace_all(&ty, "$1");
         types.extend(names.split(',').filter(|n| !n.trim().is_empty()).map(|_| format!("{passed} {ty}")));
     }
     Some(types)

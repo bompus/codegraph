@@ -4931,7 +4931,8 @@ export class QueryBuilder {
 
   /**
    * The failed C++ calls and function values with a qualifier outside `std`
-   * (`Txn::Put`), which may go through a template parameter
+   * (`Txn::Put`, `T::T/2`), calls on a variable (`shard.Clear`) and what
+   * values are constructed as, which may go through a template parameter
    * (cpp-template-instantiations.ts), of the files named. (`+status` walks the
    * table: what is left unresolved is nearly all of it, and the index on status
    * only adds pages.)
@@ -4940,7 +4941,9 @@ export class QueryBuilder {
     const rows = this.db.prepare(
       `SELECT from_node_id, reference_name, reference_kind, line, col, file_path FROM unresolved_refs
        WHERE +status = 'failed' AND language = 'cpp' AND file_path IN (SELECT value FROM json_each(?))
-         AND reference_kind IN ('calls', 'function_ref') AND reference_name GLOB '*::*' AND reference_name NOT GLOB 'std::*'`
+         AND (reference_kind = 'instantiates'
+         OR (reference_kind IN ('calls', 'function_ref') AND reference_name GLOB '*::*' AND reference_name NOT GLOB 'std::*')
+         OR (reference_kind = 'calls' AND reference_name GLOB '*.*' AND reference_name NOT GLOB '*(*'))`
     ).iterate(JSON.stringify(files)) as IterableIterator<Pick<UnresolvedRefRow, 'from_node_id' | 'reference_name' | 'reference_kind' | 'line' | 'col' | 'file_path'>>;
     for (const row of rows) {
       yield {
