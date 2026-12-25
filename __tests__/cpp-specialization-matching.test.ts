@@ -90,6 +90,14 @@ describe('the specialization an instantiation takes', () => {
       'template <class T, class V> struct Traits<T*, V*> { void Inner() { V::Make(); } };',
       'Traits<Plain*> x;',
     ], ['Inner: Plain::Make']],
+    ['has the default another argument fills in, or is not taken', [
+      'template <class T> struct Box {};',
+      'template <class T, class U = Box<T>> struct Traits { void Primary() { T::Make(); } };',
+      'template <> struct Traits<Plain> {};',
+      'template <> struct Traits<Fancy> {};',
+      'Traits<Plain, int> x;',
+      'Traits<Fancy, Box<Fancy>> y;',
+    ], ['Primary: Plain::Make']],
     ['takes its shape under const and a scope', [
       'namespace app {',
       'template <class T> struct Box {};',

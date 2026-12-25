@@ -51,6 +51,12 @@ describe('what a call gives a function template', () => {
       'template <> void Build(Plain x) { }',
       'void Use() { Plain p; Build(p); }',
     ], []],
+    ['is what a specialization that writes no arguments does not take', [
+      'template <typename T> void Build(T x);',
+      'template <> void Build(Plain x) { }',
+      'template <typename T> void Build(T x) { T::Make(); }',
+      'void Use() { Plain p; Fancy f; Build(p); Build(f); }',
+    ], ['Build: Fancy::Make']],
     ['is nothing when a specialization a macro defines takes it', [
       'struct Wire { template <typename T> static bool Read(T* x) { T::Make(); return true; } };',
       '#define READ(TYPE) template <> bool Wire::Read<TYPE>(TYPE* x) { return true; }',
