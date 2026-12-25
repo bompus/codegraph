@@ -1,69 +1,73 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="616" viewBox="0 0 1000 616" role="img" aria-label="Fork speed against Upstream on Node, 2026-12-22. One-file sync: faster on all 7. Full index: faster on 4, slower on 2, level on 1.">
-<title>Fork speed against Upstream on Node, 2026-12-22</title>
-<desc>One-file sync: faster on all 7. Full index: faster on 4, slower on 2, level on 1. Two bar panels show Upstream time divided by Fork time, so more than 1 is faster.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="616" viewBox="0 0 1000 616" role="img" aria-label="Fork speed against Upstream on Node, 2026-12-25. One-file sync: faster on 6, level on 1. Full index: faster on 5, level on 2.">
+<title>Fork speed against Upstream on Node, 2026-12-25</title>
+<desc>One-file sync: faster on 6, level on 1. Full index: faster on 5, level on 2. Two bar panels show Upstream time divided by Fork time, so more than 1 is faster.</desc>
 <rect width="1000" height="616" fill="#0d1117"/>
 <style>text{font-family:Inter,Segoe UI,system-ui,sans-serif;fill:#e6edf3}.title{font-size:27px;font-weight:700}.head{font-size:18px;font-weight:600}.sub{font-size:15px;fill:#9198a1}.panel{font-size:18px;font-weight:700}.corpus{font-size:16px;font-weight:600}.val{font-size:16px;font-weight:700;stroke:#0d1117;stroke-width:5px;paint-order:stroke}.axis{font-size:13px;fill:#9198a1}.good{fill:#3fb950}.bad{fill:#f85149}.tie{fill:#9198a1}</style>
-<text x="30" y="48" class="title">Fork speed against Upstream on Node, 2026-12-22</text>
-<text x="30" y="78" class="head">One-file sync: faster on all 7. Full index: faster on 4, slower on 2, level on 1.</text>
+<text x="30" y="48" class="title">Fork speed against Upstream on Node, 2026-12-25</text>
+<text x="30" y="78" class="head">One-file sync: faster on 6, level on 1. Full index: faster on 5, level on 2.</text>
 <text x="30" y="104" class="sub">Bars show Upstream time ÷ Fork time: right of 1× is faster.</text>
 <text x="196" y="148" class="panel">Full index</text>
 <line x1="196.0" y1="182" x2="196.0" y2="510" stroke="#30363d" stroke-width="1"/>
 <text x="196.0" y="175" class="axis" text-anchor="middle">0.5×</text>
-<line x1="242.0" y1="182" x2="242.0" y2="510" stroke="#9198a1" stroke-width="1"/>
-<text x="242.0" y="175" class="axis" text-anchor="middle">1×</text>
-<line x1="288.0" y1="182" x2="288.0" y2="510" stroke="#30363d" stroke-width="1"/>
-<text x="288.0" y="175" class="axis" text-anchor="middle">1.5×</text>
-<line x1="334.0" y1="182" x2="334.0" y2="510" stroke="#30363d" stroke-width="1"/>
-<text x="334.0" y="175" class="axis" text-anchor="middle">2×</text>
-<line x1="380.0" y1="182" x2="380.0" y2="510" stroke="#30363d" stroke-width="1"/>
-<text x="380.0" y="175" class="axis" text-anchor="middle">2.5×</text>
-<line x1="426.0" y1="182" x2="426.0" y2="510" stroke="#30363d" stroke-width="1"/>
-<text x="426.0" y="175" class="axis" text-anchor="middle">3×</text>
-<line x1="472.0" y1="182" x2="472.0" y2="510" stroke="#30363d" stroke-width="1"/>
-<text x="472.0" y="175" class="axis" text-anchor="middle">3.5×</text>
-<rect x="234.8" y="196" width="7.2" height="20" class="bad"/>
-<text x="250.0" y="212" class="val bad">9% slower</text>
-<rect x="242.0" y="242" width="2.4" height="20" class="tie"/>
-<text x="252.4" y="258" class="val tie">no clear change</text>
-<rect x="228.2" y="288" width="13.8" height="20" class="bad"/>
-<text x="250.0" y="304" class="val bad">18% slower</text>
-<rect x="242.0" y="334" width="9.0" height="20" class="good"/>
-<text x="259.0" y="350" class="val good">1.10×</text>
-<rect x="242.0" y="380" width="28.1" height="20" class="good"/>
-<text x="278.1" y="396" class="val good">1.31×</text>
-<rect x="242.0" y="426" width="212.1" height="20" class="good"/>
-<text x="462.1" y="442" class="val good">3.31×</text>
-<rect x="242.0" y="472" width="29.5" height="20" class="good"/>
-<text x="279.5" y="488" class="val good">1.32×</text>
+<line x1="235.5" y1="182" x2="235.5" y2="510" stroke="#9198a1" stroke-width="1"/>
+<text x="235.5" y="175" class="axis" text-anchor="middle">1×</text>
+<line x1="275.0" y1="182" x2="275.0" y2="510" stroke="#30363d" stroke-width="1"/>
+<text x="275.0" y="175" class="axis" text-anchor="middle">1.5×</text>
+<line x1="314.5" y1="182" x2="314.5" y2="510" stroke="#30363d" stroke-width="1"/>
+<text x="314.5" y="175" class="axis" text-anchor="middle">2×</text>
+<line x1="354.0" y1="182" x2="354.0" y2="510" stroke="#30363d" stroke-width="1"/>
+<text x="354.0" y="175" class="axis" text-anchor="middle">2.5×</text>
+<line x1="393.5" y1="182" x2="393.5" y2="510" stroke="#30363d" stroke-width="1"/>
+<text x="393.5" y="175" class="axis" text-anchor="middle">3×</text>
+<line x1="433.0" y1="182" x2="433.0" y2="510" stroke="#30363d" stroke-width="1"/>
+<text x="433.0" y="175" class="axis" text-anchor="middle">3.5×</text>
+<line x1="472.5" y1="182" x2="472.5" y2="510" stroke="#30363d" stroke-width="1"/>
+<text x="472.5" y="175" class="axis" text-anchor="middle">4×</text>
+<rect x="233.4" y="196" width="2.1" height="20" class="tie"/>
+<text x="243.5" y="212" class="val tie">no clear change</text>
+<rect x="235.5" y="242" width="1.3" height="20" class="tie"/>
+<text x="244.8" y="258" class="val tie">no clear change</text>
+<rect x="235.5" y="288" width="30.4" height="20" class="good"/>
+<text x="273.9" y="304" class="val good">1.39×</text>
+<rect x="235.5" y="334" width="32.9" height="20" class="good"/>
+<text x="276.4" y="350" class="val good">1.42×</text>
+<rect x="235.5" y="380" width="26.3" height="20" class="good"/>
+<text x="269.8" y="396" class="val good">1.33×</text>
+<rect x="235.5" y="426" width="222.3" height="20" class="good"/>
+<text x="465.8" y="442" class="val good">3.81×</text>
+<rect x="235.5" y="472" width="50.7" height="20" class="good"/>
+<text x="294.2" y="488" class="val good">1.64×</text>
 <text x="594" y="148" class="panel">One-file sync</text>
 <line x1="594.0" y1="182" x2="594.0" y2="510" stroke="#30363d" stroke-width="1"/>
 <text x="594.0" y="175" class="axis" text-anchor="middle">0.5×</text>
-<line x1="640.0" y1="182" x2="640.0" y2="510" stroke="#9198a1" stroke-width="1"/>
-<text x="640.0" y="175" class="axis" text-anchor="middle">1×</text>
-<line x1="686.0" y1="182" x2="686.0" y2="510" stroke="#30363d" stroke-width="1"/>
-<text x="686.0" y="175" class="axis" text-anchor="middle">1.5×</text>
-<line x1="732.0" y1="182" x2="732.0" y2="510" stroke="#30363d" stroke-width="1"/>
-<text x="732.0" y="175" class="axis" text-anchor="middle">2×</text>
-<line x1="778.0" y1="182" x2="778.0" y2="510" stroke="#30363d" stroke-width="1"/>
-<text x="778.0" y="175" class="axis" text-anchor="middle">2.5×</text>
-<line x1="824.0" y1="182" x2="824.0" y2="510" stroke="#30363d" stroke-width="1"/>
-<text x="824.0" y="175" class="axis" text-anchor="middle">3×</text>
-<line x1="870.0" y1="182" x2="870.0" y2="510" stroke="#30363d" stroke-width="1"/>
-<text x="870.0" y="175" class="axis" text-anchor="middle">3.5×</text>
-<rect x="640.0" y="196" width="21.8" height="20" class="good"/>
-<text x="669.8" y="212" class="val good">1.24×</text>
-<rect x="640.0" y="242" width="37.9" height="20" class="good"/>
-<text x="685.9" y="258" class="val good">1.41×</text>
-<rect x="640.0" y="288" width="92.9" height="20" class="good"/>
-<text x="740.9" y="304" class="val good">2.01×</text>
-<rect x="640.0" y="334" width="108.1" height="20" class="good"/>
-<text x="756.1" y="350" class="val good">2.18×</text>
-<rect x="640.0" y="380" width="46.8" height="20" class="good"/>
-<text x="694.8" y="396" class="val good">1.51×</text>
-<rect x="640.0" y="426" width="102.2" height="20" class="good"/>
-<text x="750.2" y="442" class="val good">2.11×</text>
-<rect x="640.0" y="472" width="171.4" height="20" class="good"/>
-<text x="819.4" y="488" class="val good">2.86×</text>
+<line x1="633.5" y1="182" x2="633.5" y2="510" stroke="#9198a1" stroke-width="1"/>
+<text x="633.5" y="175" class="axis" text-anchor="middle">1×</text>
+<line x1="673.0" y1="182" x2="673.0" y2="510" stroke="#30363d" stroke-width="1"/>
+<text x="673.0" y="175" class="axis" text-anchor="middle">1.5×</text>
+<line x1="712.5" y1="182" x2="712.5" y2="510" stroke="#30363d" stroke-width="1"/>
+<text x="712.5" y="175" class="axis" text-anchor="middle">2×</text>
+<line x1="752.0" y1="182" x2="752.0" y2="510" stroke="#30363d" stroke-width="1"/>
+<text x="752.0" y="175" class="axis" text-anchor="middle">2.5×</text>
+<line x1="791.5" y1="182" x2="791.5" y2="510" stroke="#30363d" stroke-width="1"/>
+<text x="791.5" y="175" class="axis" text-anchor="middle">3×</text>
+<line x1="831.0" y1="182" x2="831.0" y2="510" stroke="#30363d" stroke-width="1"/>
+<text x="831.0" y="175" class="axis" text-anchor="middle">3.5×</text>
+<line x1="870.5" y1="182" x2="870.5" y2="510" stroke="#30363d" stroke-width="1"/>
+<text x="870.5" y="175" class="axis" text-anchor="middle">4×</text>
+<rect x="633.5" y="196" width="18.6" height="20" class="good"/>
+<text x="660.1" y="212" class="val good">1.24×</text>
+<rect x="633.5" y="242" width="27.8" height="20" class="good"/>
+<text x="669.3" y="258" class="val good">1.35×</text>
+<rect x="633.5" y="288" width="66.3" height="20" class="tie"/>
+<text x="707.8" y="304" class="val tie">no clear change</text>
+<rect x="633.5" y="334" width="112.0" height="20" class="good"/>
+<text x="753.5" y="350" class="val good">2.42×</text>
+<rect x="633.5" y="380" width="43.2" height="20" class="good"/>
+<text x="684.7" y="396" class="val good">1.55×</text>
+<rect x="633.5" y="426" width="131.6" height="20" class="good"/>
+<text x="773.1" y="442" class="val good">2.67×</text>
+<rect x="633.5" y="472" width="220.1" height="20" class="good"/>
+<text x="861.6" y="488" class="val good">3.79×</text>
 <text x="30" y="212" class="corpus">gin (Go)</text>
 <text x="30" y="258" class="corpus">Alamofire (Swift)</text>
 <text x="30" y="304" class="corpus">pretix (Python)</text>
@@ -72,6 +76,6 @@
 <text x="30" y="442" class="corpus">supabase (TS)</text>
 <text x="30" y="488" class="corpus">n8n (Vue/TS)</text>
 <text x="30" y="542" class="axis">No clear change: the gap is inside the larger run-to-run spread of the two builds.</text>
-<text x="30" y="564" class="axis">Medians of 4 index and 8 sync runs per build · Upstream 6b9839fe · Fork 83b03569 · Node 24.24.0 · Hyperfine 2.0.0</text>
-<text x="30" y="586" class="axis">Method, spreads and graph sizes: docs/benchmarks/fork-vs-upstream-2026-12-22.md</text>
+<text x="30" y="564" class="axis">Medians of 4 index and 8 sync runs per build · Upstream d1dba8b8a · Fork c5b50bc0b · Node 24.24.0 · Hyperfine 2.0.0</text>
+<text x="30" y="586" class="axis">Method, spreads and graph sizes: docs/benchmarks/fork-vs-upstream-2026-12-25.md</text>
 </svg>
