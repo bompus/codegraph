@@ -1,6 +1,6 @@
 # Framework & language coverage — what is done, what is left
 
-**Last verified: 2026-08-29** (Angular row: 2026-10-06; React Router row: 2026-10-19; Vue Router / Nuxt row: 2026-10-22; ASP.NET route nodes: 2026-11-17) against the build at that date. Re-verify with the
+**Last verified: 2026-08-29** (Angular row: 2026-10-06; React Router row: 2026-10-19; Vue Router / Nuxt row: 2026-10-22; ASP.NET route nodes: 2026-11-17; Elysia route nodes: 2026-12-24) against the build at that date. Re-verify with the
 queries in [Checking this file is still true](#checking-this-file-is-still-true)
 before trusting a row; this is a snapshot, not a live view.
 
@@ -149,11 +149,11 @@ that on fixtures; no corpus has been re-checked, so the date above stands.
 
 ## Static JavaScript HTTP declarations
 
-Added 2026-09-06 in `frameworks/http-routing.ts`: Hono, Elysia, Fastify,
+Added 2026-09-06 in `frameworks/http-routing.ts`: Hono, Fastify,
 Hyper-Express, Koa router, H3, Bun, Effect v4 and option-free Vixeny builders.
 These produce method-qualified endpoint nodes, named-handler references and
 direct calls from inline handlers. They do not add Screens navigation.
-`http-routing.test.ts` covers all nine through full indexing and imported-handler
+`http-routing.test.ts` covers all eight through full indexing and imported-handler
 resolution, as well as false-positive controls, prefixes and same-file mounts.
 
 Nuxt file routing in `frameworks/vue.ts` includes root index pages, `index`
@@ -172,7 +172,6 @@ Untouched official source checks (routes and indexing, no application execution)
 |---|---|---|
 | Hono | [examples basic](https://github.com/honojs/examples/blob/3b0b62875a0e1265763fea1c6388866d5697ef81/basic/src/index.ts) | 16 registrations, including 3 mounted paths |
 | Fastify | [winston logger](https://github.com/fastify/example/blob/d3032da0b307afa8749e967aa0dbdf239c348341/winston-logger/winston-logger.js) | `GET /hello` |
-| Elysia | [CORS example](https://github.com/elysiajs/elysia-cors/blob/58adc6030a3c790e2494e2e8bd45dd7938b9b024/example/index.ts) | `POST /` |
 | H3 | [router example](https://github.com/h3js/h3/blob/a5fdc86a6075506d71510aa5208739aa0b2bec29/examples/router.mjs) | 6 explicit methods at `/` |
 | Bun | [serve route tests](https://github.com/oven-sh/bun/blob/d316760e8cae0d69ae927898d5afc933ecf34671/test/js/bun/http/bun-serve-routes.test.ts) | Extraction of 9 declarations starting in lines 1–135 |
 | Effect v4 | [HTTP server tests](https://github.com/Effect-TS/effect-smol/blob/3a1128c7684e04d34d9f541f77adaac38a513056/packages/platform-node/test/NodeHttpServer.test.ts) | Extraction of 3 declarations starting in lines 1–90 |
@@ -182,6 +181,47 @@ Koa and Vixeny have synthetic indexing tests only: the inspected official fixtur
 import relative framework source, which the package-provenance reader deliberately
 does not infer. Dynamic paths, cross-file mounts, runtime mutation and plugin
 factories remain outside coverage, except for Fastify plugin files.
+
+**Elysia's route nodes** (`frameworks/elysia.ts`, #3255) read the chains Elysia
+registers routes with, from `new Elysia(…)`, from a name bound to one
+(`app.get(…)` as a statement), and from a parameter typed `Elysia` (a functional
+plugin, `(app: Elysia) => app.get(…)`): `.get` … `.connect` and `.all`,
+`.route('TRACE', …)` with any verb, and `.ws()` as `WS`. A route is named by its
+path within its file in Elysia's own order, the instance's literal `prefix`, then
+each `.group()` prefix (with or without a hook object; `.guard()` adds none),
+then its own path, which keeps Elysia's `:id`. `postExtract` puts each exported
+instance under the prefix of the `.use()` that mounts it, composed down the mount
+tree across files: an imported instance, through barrels, a functional plugin or
+a factory call, `import('./x')`, a binding that holds one
+(`const auth = on ? (await import('./auth')).default : null`), each plugin of a
+`.use([…])` array, and a plugin named as a `.group()`'s callback. A test suite's
+own `new Elysia().use(plugin)` mounts nothing; an instance mounted at two
+prefixes keeps its in-file names. The handler is the first argument after the
+path that is not an object literal (Elysia 1 writes the hook object after the
+handler, Elysia 2 before it): a named one is a `references` edge, an inline one
+lends the route its calls, each at its own line, read from code only, never from
+a string's text, and leaving out a bare call of the handler's own parameters
+(`({ close }) => close(1000)`), a method an options object defines
+(`AI.ask({ onFinish() { … } })`) and `new X()`.
+
+Two things differ from upstream's reader, which this is ported from. A route
+under a prefix that is not a literal (`prefix: WEBROOT`, options that are a
+variable or spread another object) is left out, where upstream names it without
+the prefix. And an inline handler's calls keep their own lines and repeats, where
+upstream puts each name once on the route's line.
+
+Checked 2026-12-24 against the reader in `http-routing.ts` this replaces.
+ConvertX: the same 30 routes, no link lost and 4 gained. PlanningSup: 8 routes to
+13, each now under the `/api` that mounts it, with the calls of the new ones; no
+link lost but one to an external endpoint, which became a link to the app's own
+`GET /api/ping`. Elysia's own repository: 96 routes to 3, since no manifest in it
+declares Elysia; nearly all were its test suite's. Upstream validated its reader
+on larger Elysia apps (itsaplan's API, 555 routes; appboard_backend, 264).
+
+Not read: a function handed the app untyped (`mountMcp(app: any)`), a factory's
+`prefix` parameter (`(prefix) => new Elysia({ prefix })`), `.mount()`, and Eden
+Treaty clients (`api.users({ id }).get()` has no path string for the cross-tier
+pass to read).
 
 Fastify plugin files (added 2026-09-28). A default-exported function
 (`export default`, `module.exports =`, or a top-level `const` or function
@@ -232,9 +272,9 @@ Remaining: custom roots/base/config redirects, Markdown/MDX pages, cross-file re
 
 ### 2. Server-rendered frameworks — a redirect is a transition, not just a response
 
-**Fifteen frameworks** have route nodes and no navigation: Django, Flask,
-FastAPI, Express, NestJS, Laravel, CodeIgniter 3, Drupal, Rails, Spring, Play,
-Gin/chi/gorilla, Axum/actix/Rocket, ASP.NET, Vapor.
+**Sixteen frameworks** have route nodes and no navigation: Django, Flask,
+FastAPI, Express, Elysia, NestJS, Laravel, CodeIgniter 3, Drupal, Rails, Spring,
+Play, Gin/chi/gorilla, Axum/actix/Rocket, ASP.NET, Vapor.
 
 Route reading for three of them was widened on 2026-09-30 (upstream #2154 to
 #2156): Flask reads `add_url_rule(…)` and a project helper that hands a list of
@@ -263,6 +303,7 @@ gets no Screens picture at all today:
 | Django | `redirect('profile')`, `reverse('profile')` | same — a route *name*, like Vue's `{ name }`, which `vue-router.ts` already shows how to index |
 | Laravel | `redirect()->route('home')`, `->view()` | route names again |
 | CodeIgniter 3 | `redirect('users/show')` | a controller path, which `routes.php` or the convention maps to a route |
+| Elysia | `redirect('/login')` in a handler that renders pages (ConvertX) | a literal path, but often behind a computed base (`` `${WEBROOT}/login` ``), and `redirect` comes destructured from the handler's context, not from an import |
 | Spring | `"redirect:/x"`, `RedirectView` | a literal inside a string return value |
 | ASP.NET | `RedirectToAction("Index", "Home")` | controller + action pair, not a path — needs the route table's reverse mapping |
 | Flask | `redirect(url_for('profile'))` | nested call; the name is `url_for`'s argument |
