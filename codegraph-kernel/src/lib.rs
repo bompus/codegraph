@@ -351,6 +351,8 @@ macro_rules! markdown_refs_impl {
     };
 }
 
+#[cfg(feature = "addon")]
+mod allocator;
 mod buffers;
 pub mod native;
 mod boundary {
