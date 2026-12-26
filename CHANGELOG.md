@@ -60,6 +60,7 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 #### Speed and memory
 
+- Long lines with many short comments or slashes, and Ruby files with thousands of classes, no longer hold up indexing.
 - Linking calls to their definitions now runs in the native engine for every language, so larger projects index faster, the largest with less memory, and the index takes less disk space. Small and mid-size projects can use more memory while indexing than before. `CODEGRAPH_PARALLEL_RESOLVE_MIN` sets from how many references the linking runs on several threads.
 - `codegraph sync` and the file watcher are faster on most projects. Links inferred from events, callbacks, React re-renders and HTTP calls are rebuilt once your edits pause instead of inside each sync; until then such a link can be missing or out of date. `CODEGRAPH_SYNC_RESYNTHESIS=0` turns this rebuild off.
 - `codegraph_explore` and `codegraph explore` answer faster on large projects, also with several calls at once and right after the index has changed, and the idle server uses less memory.
@@ -119,6 +120,7 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 #### C, C++ and Objective-C
 
+- CUDA and Metal files no longer lose the declarations below a `__launch_bounds__(…)` or `[[attribute]]` that runs over a line end; re-index such projects to pick them up.
 - In C, functions whose signature is partly written by a macro, like `LOCAL(int) name(…)` or `bool mi_decl_noinline _mi_preloading(void)`, are indexed under their own name, and a function whose `#ifdef` and `#else` branches each open a brace keeps its real end. (#3866)
 - In C, a `static` function in another source file is linked only when an active `#include` before the call brings that file in, and a function-pointer table links to the function the registering file can see, or to none.
 - In C and C++, a function-like macro is told apart from a same-named function in more cases, such as in headers guarded by `#define X_H 1`, when every `#ifdef` branch defines it, and after an `#undef`.
@@ -131,6 +133,7 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 #### Other languages
 
+- A Shopify Liquid section whose `{% schema %}` name is malformed no longer stops the whole project from being indexed.
 - In Python, `super().method()` and `super(Cls, self).method()` link to the method Python's method resolution order picks, also under multiple inheritance. Before, `super()` was read like a call on `self`. A call on a variable that is set again follows the latest value above the call.
 - In PHP, a call on `$x` inside `if ($x instanceof Foo) { … }` links to `Foo`'s method, and a string passed to `call_user_func`, `array_map`, `usort` and the like counts as a callback only in the argument that takes one.
 - In Ruby files with Windows line endings, a call on a parameter links when the parameter list runs over several lines and holds a comment. (#3869)

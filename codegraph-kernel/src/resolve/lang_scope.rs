@@ -616,17 +616,15 @@ impl KernelResolver {
         let mut found = RubyMixins::default();
         if let Some(lines) = self.read_file(&decl.file_path) {
             let q = decl.qualified_name.clone();
-            let nested: Vec<(i64, i64)> = self
-                .nodes_in_file(&decl.file_path)?
+            // The bodies nested in this one, in the order they start: a file's nodes are.
+            let in_file = self.nodes_in_file(&decl.file_path)?;
+            let first = in_file.partition_point(|n| n.start_line <= decl.start_line);
+            let mut nested = in_file[first..]
                 .iter()
-                .filter(|n| {
-                    matches!(n.kind.as_str(), "class" | "module")
-                        && n.id != decl.id
-                        && n.start_line > decl.start_line
-                        && n.end_line < decl.end_line
-                })
-                .map(|n| (n.start_line, n.end_line))
-                .collect();
+                .take_while(|n| n.start_line < decl.end_line)
+                .filter(|n| matches!(n.kind.as_str(), "class" | "module") && n.end_line < decl.end_line)
+                .peekable();
+            let mut hidden_to = 0;
             let outer = q.rfind("::").map_or("", |i| &q[..i]).to_string();
             let header = lines.get((decl.start_line - 1).max(0) as usize).map(String::as_str).unwrap_or("");
             if let Some(sup) = re!(r"^\s*class\s+[A-Za-z0-9_:]+\s*<\s*(::)?([A-Z][A-Za-z0-9_:]*)").captures(header) {
@@ -639,7 +637,10 @@ impl KernelResolver {
             let mut included_end: Option<String> = None;
             for i in decl.start_line..decl.end_line {
                 let line_no = i + 1;
-                if nested.iter().any(|(start, end)| *start <= line_no && line_no <= *end) {
+                while let Some(n) = nested.next_if(|n| n.start_line <= line_no) {
+                    hidden_to = hidden_to.max(n.end_line);
+                }
+                if line_no <= hidden_to {
                     continue;
                 }
                 let Some(line) = lines.get(i as usize) else { continue };
