@@ -600,7 +600,8 @@ impl KernelResolver {
     /// The supertypes every declaration and extension of `name` writes, and whether the project
     /// declares it. Kept: a name with thousands of declarations is asked about by each call in one.
     pub(super) fn swift_decl(&mut self, name: &str) -> Res<Rc<(Vec<String>, bool)>> {
-        if let Some(known) = self.swift_decl_memo.get(name) { return Ok(known.clone()); }
+        let key = (self.node_view(), name.to_string());
+        if let Some(known) = self.swift_decl_memo.get(&key) { return Ok(known.clone()); }
         let mut supers: Vec<String> = match name {
             "RandomAccessCollection" => vec!["BidirectionalCollection"],
             "BidirectionalCollection" | "MutableCollection" | "RangeReplaceableCollection" => vec!["Collection"],
@@ -620,7 +621,7 @@ impl KernelResolver {
             project |= !extension;
         }
         let read = Rc::new((supers, project));
-        self.swift_decl_memo.insert(name.to_string(), read.clone());
+        self.swift_decl_memo.insert(key, read.clone());
         Ok(read)
     }
 
