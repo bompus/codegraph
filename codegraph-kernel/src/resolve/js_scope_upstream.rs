@@ -220,7 +220,7 @@ impl KernelResolver {
                     }
                     let type_name = &source.text()[ty.start_byte()..ty.end_byte()];
                     let own: Vec<_> = self
-                        .nodes_in_file(&r.file_path)?
+                        .nodes_named_in_file(&r.file_path, type_name)?
                         .iter()
                         .filter(|n| {
                             n.name == type_name

@@ -93,7 +93,7 @@ impl KernelResolver {
 
     /// The innermost type around `r`.
     fn csharp_type_at(&mut self, r: &ResolveRefIn) -> Res<Option<Arc<KNode>>> {
-        let nodes = self.nodes_in_file(&r.file_path)?;
+        let nodes = self.nodes_around(&r.file_path, r.line)?;
         let around = nodes.iter()
             .filter(|t| super::member_scope::is_csharp_type_kind(&t.kind))
             .filter(|t| (t.start_line, t.start_column) <= (r.line, r.column) && (r.line, r.column) <= (t.end_line, t.end_column))
@@ -247,7 +247,7 @@ impl KernelResolver {
     /// is unknown; `Some(None)` is a known receiver that settled no target.
     fn python_typed_member(&mut self, receiver: &str, member: &str, r: &ResolveRefIn) -> Res<Option<Option<KCand>>> {
         let owner = self
-            .nodes_in_file(&r.file_path)?
+            .nodes_around(&r.file_path, r.line)?
             .iter()
             .filter(|n| n.kind == "class" && n.start_line <= r.line && n.end_line >= r.line)
             .max_by_key(|n| n.start_line)
@@ -308,7 +308,7 @@ impl KernelResolver {
         for n in candidates {
             let Some(sep) = n.qualified_name.rfind("::") else { continue };
             let parent = self
-                .nodes_in_file(&n.file_path)?
+                .nodes_qualified_in_file(&n.file_path, &n.qualified_name[..sep])?
                 .iter()
                 .find(|c| c.kind == "class" && c.qualified_name == n.qualified_name[..sep])
                 .cloned();
@@ -579,7 +579,7 @@ impl KernelResolver {
                 return Ok(None);
             }
             let outer = self
-                .nodes_in_file(&r.file_path)?
+                .nodes_around(&r.file_path, inner.start_line)?
                 .iter()
                 .filter(|n| {
                     matches!(n.kind.as_str(), "function" | "method" | "class")

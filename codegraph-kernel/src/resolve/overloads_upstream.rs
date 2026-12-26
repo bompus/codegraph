@@ -598,7 +598,7 @@ impl KernelResolver {
             return None;
         }
         let owner = self.cpp_declaration_owner(hit)?;
-        let candidates = self.nodes_in_file(&hit.file_path).ok()?;
+        let candidates = self.nodes_qualified_in_file(&hit.file_path, &hit.qualified_name).ok()?;
         let mut family = Vec::new();
         for n in candidates.iter().filter(|n| {
             n.qualified_name == hit.qualified_name
@@ -1052,7 +1052,7 @@ impl KernelResolver {
     /// The innermost class around a call site.
     pub(super) fn python_enclosing_class(&mut self, r: &ResolveRefIn) -> Res<Option<Arc<KNode>>> {
         Ok(self
-            .nodes_in_file(&r.file_path)?
+            .nodes_around(&r.file_path, r.line)?
             .iter()
             .filter(|n| n.kind == "class" && n.start_line <= r.line && n.end_line >= r.line)
             .max_by_key(|n| n.start_line)
@@ -1181,7 +1181,7 @@ impl KernelResolver {
             if self.python_class_rebinds(&cls, name)? {
                 return Ok(None);
             }
-            let members = self.nodes_in_file(&cls.file_path)?;
+            let members = self.nodes_named_in_file(&cls.file_path, name)?;
             if let Some(m) = members.iter().find(|m| {
                 (m.kind == "method" || m.kind == "class")
                     && m.name == name
@@ -1237,7 +1237,7 @@ impl KernelResolver {
                     .map(|(o, _)| o.rsplit("::").next().unwrap_or(o))
                     .unwrap_or("");
                 if let Some(cls) = self
-                    .nodes_in_file(&r.file_path)?
+                    .nodes_around(&r.file_path, r.line)?
                     .iter()
                     .find(|n| {
                         n.kind == "class"

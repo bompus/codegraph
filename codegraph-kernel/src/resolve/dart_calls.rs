@@ -231,7 +231,7 @@ impl KernelResolver {
             }
         }
         if let Some((owner, _)) = n.qualified_name.rsplit_once("::") {
-            let owners = self.nodes_in_file(&n.file_path).ok()?;
+            let owners = self.nodes_qualified_in_file(&n.file_path, owner).ok()?;
             for parent in owners
                 .iter()
                 .filter(|p| p.qualified_name == owner && type_kind(p))
@@ -546,7 +546,7 @@ impl KernelResolver {
         }
         if matches!(name.as_str(), "this" | "super") {
             let own = self
-                .nodes_in_file(&r.file_path)?
+                .nodes_around(&r.file_path, r.line)?
                 .iter()
                 .filter(|n| {
                     n.language == "dart"
@@ -588,7 +588,7 @@ impl KernelResolver {
         }
         if call && !locally_bound {
             let own = self
-                .nodes_in_file(&r.file_path)?
+                .nodes_around(&r.file_path, r.line)?
                 .iter()
                 .filter(|n| {
                     n.language == "dart"
@@ -775,15 +775,19 @@ impl KernelResolver {
     }
     fn dart_annotation(
         &mut self,
+        // In the order they start.
         t: &[DartToken],
         start: usize,
         end: usize,
         r: &ResolveRefIn,
     ) -> Res<ResolveOutcome> {
+        let first = t.partition_point(|n| n.start < start);
         for (at, _) in t
             .iter()
             .enumerate()
-            .filter(|(_, n)| n.text == "@" && start <= n.start && n.start <= end)
+            .skip(first)
+            .take_while(|(_, n)| n.start <= end)
+            .filter(|(_, n)| n.text == "@")
         {
             let mut names = Vec::new();
             let mut i = at + 1;
@@ -835,7 +839,7 @@ impl KernelResolver {
             let node = if parts.len() == 1 {
                 if !call && prefix.is_empty() {
                     let own = self
-                        .nodes_in_file(&r.file_path)?
+                        .nodes_around(&r.file_path, r.line)?
                         .iter()
                         .filter(|n| {
                             type_kind(n)

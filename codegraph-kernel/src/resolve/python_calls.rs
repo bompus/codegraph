@@ -320,8 +320,9 @@ impl KernelResolver {
     fn python_local_binding(&mut self, name: &str, r: &ResolveRefIn) -> Res<Option<PythonLocalBinding>> {
         let rows = self.bindings(&r.file_path)?;
         let Some(innermost) = rows
-            .iter()
-            .filter(|b| b.name == name && b.scope_start <= r.line && b.scope_end >= r.line && self.python_function_scope(b, &r.file_path))
+            .around(name, r.line)
+            .into_iter()
+            .filter(|b| self.python_function_scope(b, &r.file_path))
             .min_by_key(|b| b.scope_end - b.scope_start)
         else {
             return Ok(None);
@@ -329,7 +330,7 @@ impl KernelResolver {
         // What that function binds the name to: a definition of it, `target`
         // or one like it in another branch, else the last binding above the
         // call. `handler = wrap(handler)` is still what the name meant before.
-        let own: Vec<_> = rows.named(name).filter(|b| b.scope_start == innermost.scope_start && b.scope_end == innermost.scope_end).collect();
+        let own: Vec<_> = rows.around(name, innermost.scope_start).into_iter().filter(|b| b.scope_start == innermost.scope_start && b.scope_end == innermost.scope_end).collect();
         let defs = own.iter().filter_map(|b| b.node_id.clone()).collect();
         let mut above: Vec<_> = own.iter().filter(|b| b.line <= r.line && !self.python_annotation_only(b, r)).collect();
         above.sort_by_key(|b| b.line);
@@ -344,10 +345,7 @@ impl KernelResolver {
         // (A class body's holds for its own code, not for its methods'.)
         let own = file.scope.get((r.line - 1).max(0) as usize).copied().flatten();
         for scope in own.into_iter().chain(file.functions_around(own)).filter(|scope| *scope as i64 + 1 >= binding.scope_start) {
-            let global = |s: &str| {
-                re!(r"^\s*global\s+(.+)$").captures(s).is_some_and(|m| m[1].split([',', ';']).any(|n| n.trim() == name))
-            };
-            if file.stmts.iter().any(|(i, s)| file.scope[*i] == Some(scope) && global(s)) {
+            if file.declares_global(scope, name) {
                 return Ok(None);
             }
         }
@@ -396,13 +394,13 @@ impl KernelResolver {
     /// defined in it included.
     fn python_function_binding(&mut self, name: &str, r: &ResolveRefIn) -> Res<bool> {
         let rows = self.bindings(&r.file_path)?;
-        let bound = rows.named(name).any(|b| b.scope_start <= r.line && b.scope_end >= r.line && self.python_function_scope(b, &r.file_path));
+        let bound = rows.around(name, r.line).into_iter().any(|b| self.python_function_scope(b, &r.file_path));
         Ok(bound)
     }
 
     /// Whether a binding's scope is a function's, not a class body's or the module's.
     fn python_function_scope(&self, binding: &KBinding, file: &str) -> bool {
-        self.nodes_in_file(file).is_ok_and(|nodes| {
+        self.nodes_around(file, binding.scope_start.max(1)).is_ok_and(|nodes| {
             nodes
                 .iter()
                 .filter(|n| matches!(n.kind.as_str(), "function" | "method" | "class") && n.start_line <= binding.scope_start.max(1) && n.end_line >= binding.scope_end)

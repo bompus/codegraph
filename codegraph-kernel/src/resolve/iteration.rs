@@ -436,7 +436,7 @@ impl KernelResolver {
             return Ok(true);
         }
         let package = |this: &mut Self, file: &str| -> Res<Option<String>> {
-            Ok(this.nodes_in_file(file)?.iter().find(|n| n.kind == "namespace").map(|n| n.qualified_name.clone()))
+            Ok(this.namespace_in_file(file)?.map(|n| n.qualified_name.clone()))
         };
         let theirs = package(self, &n.file_path)?;
         if theirs == package(self, &r.file_path)? {
@@ -555,7 +555,9 @@ impl KernelResolver {
         // binding and the call, next to the name.
         let from = (binding_line.max(1) - 1) as usize;
         let to = (r.line.max(0) as usize).min(lines.len());
-        if from >= to || !lines[from..to].iter().any(|l| l.contains("->") && has_word(l, receiver)) {
+        let arrows = lines.lines_containing("->");
+        let first = arrows.partition_point(|&i| (i as usize) < from);
+        if !arrows[first..].iter().take_while(|&&i| (i as usize) < to).any(|&i| has_word(&lines[i as usize], receiver)) {
             return Ok(false);
         }
         let text = lines.text();

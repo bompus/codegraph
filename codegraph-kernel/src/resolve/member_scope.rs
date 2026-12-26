@@ -182,7 +182,7 @@ impl KernelResolver {
             }
             // `Me.X` in one part of a partial class reaches the other parts.
             let enclosing = self
-                .nodes_in_file(&r.file_path)?
+                .nodes_around(&r.file_path, r.line)?
                 .iter()
                 .filter(|t| matches!(t.kind.as_str(), "class" | "struct" | "module") && t.start_line <= r.line && t.end_line >= r.line)
                 .min_by_key(|t| t.end_line - t.start_line)
@@ -274,7 +274,7 @@ impl KernelResolver {
     /// around the reference was recovered.
     pub(super) fn csharp_types_around(&mut self, owner: &str, r: &ResolveRefIn) -> Res<Option<bool>> {
         let mut queue: VecDeque<String> = self
-            .nodes_in_file(&r.file_path)?
+            .nodes_around(&r.file_path, r.line)?
             .iter()
             .filter(|t| is_csharp_type_kind(&t.kind) && t.start_line <= r.line && t.end_line >= r.line)
             .map(|t| t.name.clone())
@@ -612,7 +612,7 @@ impl KernelResolver {
     }
 
     fn objc_sender_at(&mut self, r: &ResolveRefIn) -> Res<Option<String>> {
-        let nodes = self.nodes_in_file(&r.file_path)?;
+        let nodes = self.nodes_around(&r.file_path, r.line)?;
         Ok(nodes.iter().filter(|c| c.kind == "class" && c.start_line <= r.line && c.end_line >= r.line)
             .min_by_key(|c| c.end_line-c.start_line).map(|c| c.name.clone())
             .or_else(|| nodes.iter().filter(|n| n.kind == "method" && n.start_line <= r.line && n.end_line >= r.line)

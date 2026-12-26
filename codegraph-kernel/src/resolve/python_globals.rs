@@ -43,6 +43,9 @@ pub(super) struct PyAttrWriters {
 #[derive(Default)]
 pub(super) struct PyGlobalsMemo {
     modules: Option<Rc<python_modules::PythonModules>>,
+    /// `python_module_path` from one file, the last that asked, by specifier.
+    paths_from: String,
+    paths: HashMap<String, Option<String>>,
     types: python_types::PythonTypesMemo,
     /// The classes a global can hold (`None`: unknown), by global id.
     classes: HashMap<String, Option<Rc<Vec<Arc<KNode>>>>>,
@@ -147,7 +150,7 @@ impl KernelResolver {
     /// functions don't bind. `None`: no such global.
     pub(super) fn python_same_file_global(&mut self, receiver: &str, member: &str, r: &ResolveRefIn) -> Res<Option<Option<KCand>>> {
         let candidates: Vec<Arc<KNode>> =
-            self.nodes_in_file(&r.file_path)?.iter().filter(|n| n.name == receiver).cloned().collect();
+            self.nodes_named_in_file(&r.file_path, receiver)?.iter().filter(|n| n.name == receiver).cloned().collect();
         for global in candidates {
             if self.is_python_module_global(&global)? {
                 if !self.python_global_typed(&global, r)? || self.python_binds_locally(receiver, &r.file_path, r.line, true)? {
@@ -165,16 +168,20 @@ impl KernelResolver {
         if node.language != "python" || !(node.kind == "variable" || node.kind == "constant") {
             return Ok(false);
         }
-        let nodes = self.nodes_in_file(&node.file_path)?;
-        let nested = |line: i64| {
-            nodes.iter().any(|n| {
+        let nested = |line: i64| -> Res<bool> {
+            Ok(self.nodes_around(&node.file_path, line)?.iter().any(|n| {
                 matches!(n.kind.as_str(), "class" | "function" | "method") && n.start_line < line && n.end_line >= line
-            })
+            }))
         };
-        let rebound = nodes
-            .iter()
-            .any(|n| n.name == node.name && matches!(n.kind.as_str(), "class" | "function") && !nested(n.start_line));
-        Ok(!rebound && !nested(node.start_line))
+        if nested(node.start_line)? {
+            return Ok(false);
+        }
+        for n in self.nodes_named_in_file(&node.file_path, &node.name)?.iter() {
+            if n.name == node.name && matches!(n.kind.as_str(), "class" | "function") && !nested(n.start_line)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// Whether `python_global_members` can settle a ref to `global` from

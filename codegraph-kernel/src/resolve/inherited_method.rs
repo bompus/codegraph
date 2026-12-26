@@ -11,7 +11,7 @@ impl KernelResolver {
         while let Some((decl,depth))=queue.pop_front() {
             if depth>5 || !seen.insert(decl.id.clone()) {continue;}
             if depth>0 {
-                let members=self.nodes_in_file(&decl.file_path)?;
+                let members=self.nodes_named_in_file(&decl.file_path, name)?;
                 if let Some(m)=members.iter().find(|m| m.kind=="method" && m.name==name && m.qualified_name.rsplit_once("::").is_some_and(|(owner,_)| owner==decl.qualified_name)) {result=Some(m.clone());break;}
             }
             let mut parents=self.supertype_nodes(&decl.id)?;

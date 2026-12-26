@@ -135,7 +135,7 @@ impl KernelResolver {
             } else {
                 let bindings = self.bindings(&r.file_path)?;
                 let bound = innermost_binding(&bindings, &callee_name, Some(binding_site.line));
-                self.nodes_in_file(&r.file_path)?
+                self.nodes_named_in_file(&r.file_path, &callee_name)?
                     .iter()
                     .find(|n| {
                         n.name == callee_name
@@ -416,7 +416,7 @@ impl KernelResolver {
 
     /// isInterfaceMember — a same-file interface node's span covers `node`.
     fn is_interface_member(&mut self, node: &KNode) -> Res<bool> {
-        Ok(self.nodes_in_file(&node.file_path)?.iter().any(|n| {
+        Ok(self.nodes_around(&node.file_path, node.start_line)?.iter().any(|n| {
             n.kind == "interface"
                 && n.start_line <= node.start_line
                 && n.end_line >= node.end_line

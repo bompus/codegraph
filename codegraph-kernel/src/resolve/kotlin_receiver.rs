@@ -54,7 +54,7 @@ impl KernelResolver {
     pub(super) fn kotlin_visible_extension(&mut self,n:&KNode,r:&ResolveRefIn)->Res<bool> {
         if n.language!="kotlin" || n.kind!="method" {return Ok(false);}
         let Some(owner)=super::call_shape::owner(n) else {return Ok(false)};
-        let dispatch=self.nodes_in_file(&n.file_path)?.iter().filter(|o|super::call_shape::type_kind(&o.kind) && !matches!(o.kind.as_str(),"namespace"|"module") && o.start_line<=n.start_line && o.end_line>=n.end_line).min_by_key(|o|o.end_line-o.start_line).cloned();
+        let dispatch=self.nodes_around(&n.file_path, n.start_line)?.iter().filter(|o|super::call_shape::type_kind(&o.kind) && !matches!(o.kind.as_str(),"namespace"|"module") && o.start_line<=n.start_line && o.end_line>=n.end_line).min_by_key(|o|o.end_line-o.start_line).cloned();
         if dispatch.as_ref().is_some_and(|o|o.name==owner) {return Ok(false);}
         Ok(if dispatch.is_some() {self.kotlin_member_reachable(n,r)?} else {self.kotlin_top_level_visible(n,r)?})
     }
@@ -347,7 +347,7 @@ impl KernelResolver {
         if node.kind()=="this_expression" {
             // `this@Outer` names the enclosing type labelled `Outer`; a bare `this` the innermost one.
             let label=text(node,source).split_once('@').map(|(_,label)|label.trim().to_string());
-            let enclosing=self.nodes_in_file(&site.file_path)?.iter().filter(|n|super::call_shape::type_kind(&n.kind) && n.start_line<=site.line && n.end_line>=site.line && label.as_ref().is_none_or(|label|&n.name==label)).min_by_key(|n|n.end_line-n.start_line).cloned();
+            let enclosing=self.nodes_around(&site.file_path, site.line)?.iter().filter(|n|super::call_shape::type_kind(&n.kind) && n.start_line<=site.line && n.end_line>=site.line && label.as_ref().is_none_or(|label|&n.name==label)).min_by_key(|n|n.end_line-n.start_line).cloned();
             let Some(owner)=enclosing else {return Ok(None)};
             return Ok(Some(KotlinReceiverHit{ty:owner.name.clone(),site:site.clone().at(&owner),heuristic:false}));
         }
@@ -429,7 +429,7 @@ impl KernelResolver {
                         }
                     }
                     None => {
-                        let enclosing=self.nodes_in_file(&site.file_path)?.iter().filter(|n|super::call_shape::type_kind(&n.kind) && n.start_line<=site.line && n.end_line>=site.line).min_by_key(|n|n.end_line-n.start_line).cloned();
+                        let enclosing=self.nodes_around(&site.file_path, site.line)?.iter().filter(|n|super::call_shape::type_kind(&n.kind) && n.start_line<=site.line && n.end_line>=site.line).min_by_key(|n|n.end_line-n.start_line).cloned();
                         if let Some(owner)=enclosing {member=self.match_bound_type_member(&owner.name,name,&site)?.map(|c|c.node);}
                         // `fun Shop.reopen() { newBuilder() }` — inside an extension body a bare
                         // call reaches the receiver type's members: the caller's qualified owner
@@ -486,7 +486,7 @@ impl KernelResolver {
         let mut imported = Vec::new();
         for n in candidates {
             if !self.kotlin_top_level_visible(&n,r)? {continue;}
-            if self.nodes_in_file(&n.file_path)?.iter().any(|o| super::call_shape::type_kind(&o.kind) && !matches!(o.kind.as_str(), "namespace" | "module") && o.start_line <= n.start_line && o.end_line >= n.end_line) { continue; }
+            if self.nodes_around(&n.file_path, n.start_line)?.iter().any(|o| super::call_shape::type_kind(&o.kind) && !matches!(o.kind.as_str(), "namespace" | "module") && o.start_line <= n.start_line && o.end_line >= n.end_line) { continue; }
             imported.push(n);
         }
         let Some(factory) = imported.first() else { return Ok(None) };
@@ -501,7 +501,7 @@ impl KernelResolver {
             let receiver_hit=KotlinReceiverHit{ty:receiver_owner.to_string(),site:r.clone().at(factory),heuristic:true};
             let receiver_ancestors=self.kotlin_type_ancestors(&receiver_hit)?;
             for member in self.nodes_by_name(name)?.iter().filter(|n|matches!(n.language.as_str(),"kotlin"|"java") && matches!(n.kind.as_str(),"function"|"method")) {
-                let dispatch=self.nodes_in_file(&member.file_path)?.iter().filter(|o|super::call_shape::type_kind(&o.kind) && !matches!(o.kind.as_str(),"namespace"|"module") && o.start_line<=member.start_line && o.end_line>=member.end_line).min_by_key(|o|o.end_line-o.start_line).cloned();
+                let dispatch=self.nodes_around(&member.file_path, member.start_line)?.iter().filter(|o|super::call_shape::type_kind(&o.kind) && !matches!(o.kind.as_str(),"namespace"|"module") && o.start_line<=member.start_line && o.end_line>=member.end_line).min_by_key(|o|o.end_line-o.start_line).cloned();
                 let Some(dispatch)=dispatch else {continue};
                 if receiver_ancestors.iter().any(|a|a.id==dispatch.id) || self.kotlin_top_level_visible(&dispatch,r)? {competing.push(member.clone());continue;}
                 let mut queue=VecDeque::from([dispatch]);
@@ -655,7 +655,7 @@ impl KernelResolver {
     /// (`Request.Builder`) and kotlinScopedReturnType writes a lone nested
     /// name through its declaring outer (`Builder` → `Shop.Builder`).
     fn kotlin_scoped_hit(&mut self, hit: KotlinReceiverHit) -> Res<KotlinReceiverHit> {
-        let members: Vec<_> = self.nodes_in_file(&hit.site.file_path)?.iter()
+        let members: Vec<_> = self.nodes_around(&hit.site.file_path, hit.site.line)?.iter()
             .filter(|n| matches!(n.kind.as_str(), "function" | "method") && n.start_line == hit.site.line).cloned().collect();
         let [member] = members.as_slice() else { return Ok(hit) };
         let Some(ty) = self.kotlin_scoped_return_type(member)? else { return Ok(hit) };

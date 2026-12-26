@@ -109,7 +109,7 @@ impl<'t> Walker<'t> {
         path
     }
 
-    pub(super) fn scan_fn_ref_subtree(&mut self, node: Node<'t>, depth: u32, walked: &[usize]) {
+    pub(super) fn scan_fn_ref_subtree(&mut self, node: Node<'t>, depth: u32, walked: &HashSet<usize>) {
         stack_guard!();
         if walked.contains(&node.id()) || depth > 12 {
             return;

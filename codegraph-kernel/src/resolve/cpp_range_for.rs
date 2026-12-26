@@ -175,12 +175,7 @@ fn without_spaces(text: &str) -> String { text.chars().filter(|c| !c.is_whitespa
 /// GetBlobFiles()` in `const auto& blob_files = vstorage->GetBlobFiles();`. The same declarations
 /// `cpp_binding_type` reads.
 pub(super) fn binding_initializer<'t>(parent: TsNode<'t>, at: TsNode<'t>, name: &str, source: &SourceFile) -> Option<TsNode<'t>> {
-    let children = match parent.kind() {
-        "compound_statement" | "declaration_list" | "translation_unit" => named_children(parent),
-        _ => statement_initializer(parent).into_iter().collect(),
-    };
-    if children.is_empty() { return None; }
-    for declaration in children.into_iter().rev().filter(|n| n.kind() == "declaration" && n.end_byte() <= at.start_byte()) {
+    for declaration in super::cpp_receivers::cpp_declarations_before(parent, at, name, source) {
         let mut cursor = declaration.walk();
         let declarators: Vec<_> = declaration.children_by_field_name("declarator", &mut cursor).collect();
         if let Some(declarator) = declarators.into_iter().find(|d| cpp_declarator_name(*d, source) == name) {
@@ -950,12 +945,8 @@ impl KernelResolver {
             let Some(place) = parent.child_by_field_name("declarator").and_then(|d| binding_place(d, name, source)) else { return Ok(None) };
             self.cpp_range_for_element(parent, source, r, 0)?.map(|value| (value, place))
         } else {
-            let children = match parent.kind() {
-                "compound_statement" | "declaration_list" | "translation_unit" => named_children(parent),
-                _ => statement_initializer(parent).into_iter().collect(),
-            };
             let mut found = None;
-            for declaration in children.into_iter().rev().filter(|n| n.kind() == "declaration" && n.end_byte() <= at.start_byte()) {
+            for declaration in super::cpp_receivers::cpp_declarations_before(parent, at, name, source) {
                 let mut cursor = declaration.walk();
                 let declarators: Vec<_> = declaration.children_by_field_name("declarator", &mut cursor).collect();
                 if let Some((declarator, place)) = declarators.iter().find_map(|d| binding_place(*d, name, source).map(|p| (*d, p))) {

@@ -184,7 +184,7 @@ impl KernelResolver {
             return Ok(*hit);
         }
         let scope = self
-            .nodes_in_file(&n.file_path)?
+            .nodes_around(&n.file_path, n.start_line)?
             .iter()
             .filter(|f| {
                 matches!(f.kind.as_str(), "function" | "method")
@@ -392,7 +392,7 @@ impl KernelResolver {
             return Ok(false);
         }
         let function = self
-            .nodes_in_file(&r.file_path)?
+            .nodes_around(&r.file_path, r.line)?
             .iter()
             .filter(|n| {
                 matches!(n.kind.as_str(), "function" | "method")
@@ -487,7 +487,7 @@ impl KernelResolver {
         if !visited.insert(format!("{file}\0{name}")) {
             return Ok(None);
         }
-        if let Some(n) = self.nodes_in_file(file)?.iter().find(|n| {
+        if let Some(n) = self.nodes_named_in_file(file, name)?.iter().find(|n| {
             n.name == name
                 && !n.qualified_name.contains("::")
                 && matches!(
@@ -597,18 +597,17 @@ impl KernelResolver {
         };
         let at = super::names::js_unit_to_byte(line, r.column.max(0) as usize)
             .min(line.len());
-        let root = if line[at..].starts_with(name) {
+        let qualifier = |at: usize| {
             re!(r"(?:^|[^\w.]|\.{3})([A-Za-z_]\w*)\.$")
                 .captures(&line[..at]).map(|hit| hit[1].to_string())
+        };
+        let root = if line[at..].starts_with(name) {
+            qualifier(at)
         } else {
-            let bare = Self::cached_regex(&format!(
-                r"(?:^|[^\w.]){}\b", regex::escape(name)
-            ))?;
-            if bare.is_match(line) { return Ok(None); }
-            let qualified = Self::cached_regex(&format!(
-                r"(?:^|[^\w.]|\.{{3}})([A-Za-z_]\w*)\.{}\b", regex::escape(name)
-            ))?;
-            qualified.captures(line).map(|hit| hit[1].to_string())
+            // The name as a word of its own: standing bare anywhere, else after its qualifier.
+            let places: Vec<usize> = occurrences(line, name, 0).filter(|at| !line[at + name.len()..].starts_with(super::affix::is_word)).collect();
+            if places.iter().any(|&at| !line[..at].ends_with(|c: char| super::affix::is_word(c) || c == '.')) { return Ok(None); }
+            places.into_iter().find_map(qualifier)
         };
         let Some(root) = root else { return Ok(None) };
         if self.is_shadowed_import(&root, r)? { return Ok(None); }
@@ -617,7 +616,7 @@ impl KernelResolver {
 
     pub(super) fn go_ref_qualifier(&mut self, r: &ResolveRefIn) -> Res<Option<KImport>> {
         let Some(root) = self.go_written_qualifier(r)? else { return Ok(None) };
-        Ok(self.import_mappings(&r.file_path)?.iter().find(|imp| imp.local_name == root).cloned())
+        Ok(self.import_mappings(&r.file_path)?.named(&root).find(|imp| imp.local_name == root).cloned())
     }
 
     pub(super) fn go_external_qualified(&mut self, r: &ResolveRefIn) -> Res<bool> {

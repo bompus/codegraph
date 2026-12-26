@@ -63,6 +63,36 @@ pub(super) fn occurrences<'a>(hay: &'a str, needle: &'a str, from: usize) -> imp
     })
 }
 
+/// Whether `\w` takes `c`.
+pub(super) fn is_word(c: char) -> bool {
+    if c.is_ascii() { c.is_ascii_alphanumeric() || c == '_' } else { re!(r"\w").is_match(c.encode_utf8(&mut [0; 4])) }
+}
+
+/// Where `(?:^|[^\w…])(name)\s*(?:open|…)` finds `name` in `line`, `…` being
+/// `not_after`: a name written before one of `opens`, without a pattern
+/// compiled for each name. A match goes on from where the one before it ended.
+pub(super) fn opened_names<'a>(line: &'a str, name: &'a str, not_after: &'static str, opens: &'static [&'static str]) -> impl Iterator<Item = usize> + 'a {
+    let mut from = 0;
+    std::iter::from_fn(move || {
+        for at in occurrences(line, name, from) {
+            let clear = match line[from..at].chars().next_back() {
+                Some(c) => !is_word(c) && !not_after.contains(c),
+                None => at == 0,
+            };
+            if !clear {
+                continue;
+            }
+            let rest = line[at + name.len()..].trim_start();
+            if let Some(open) = opens.iter().find(|open| rest.starts_with(**open)) {
+                from = line.len() - rest.len() + open.len();
+                return Some(at);
+            }
+        }
+        from = line.len();
+        None
+    })
+}
+
 /// `(?-u:\b)word(?-u:\b)` anywhere in `hay`.
 pub(super) fn has_word(hay: &str, word: &str) -> bool {
     occurrences(hay, word, 0)

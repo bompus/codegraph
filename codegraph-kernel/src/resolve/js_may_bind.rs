@@ -137,10 +137,41 @@ fn can_be_bound(name: &str) -> bool {
 /// as a list of type parameters that declares `name` does. False is certain.
 pub(super) fn may_be_type_parameter(text: &str, name: &str) -> bool {
     !name.is_empty() && text.match_indices(name).any(|(at, _)| {
-        let after = text[at + name.len()..].trim_start();
-        text[..at].trim_end().ends_with(['<', ',']) && (after.starts_with([',', '>', '='])
-            || after.strip_prefix("extends").is_some_and(|rest| !rest.starts_with(|c: char| c.is_alphanumeric() || c == '_')))
+        text[..at].trim_end().ends_with(['<', ',']) && may_be_type_parameter_at(&text[at..], name)
     })
+}
+
+/// Every name `may_be_type_parameter` holds of `text`, of those that are one
+/// run of name characters.
+fn type_parameter_names(text: &str) -> HashSet<Box<str>> {
+    let mut names = HashSet::new();
+    let word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$');
+    for (at, _) in text.match_indices(['<', ',']) {
+        let rest = text[at + 1..].trim_start();
+        let name = &rest[..rest.find(|c| !word(c)).unwrap_or(rest.len())];
+        // (`Textends` may be `T extends`: the scan takes it so.)
+        for name in [Some(name), name.strip_suffix("extends")].into_iter().flatten() {
+            if !names.contains(name) && may_be_type_parameter_at(rest, name) { names.insert(name.into()); }
+        }
+    }
+    names
+}
+
+/// Whether what follows `name` at the start of `text` may end a type parameter's name.
+fn may_be_type_parameter_at(text: &str, name: &str) -> bool {
+    let after = text[name.len()..].trim_start();
+    !name.is_empty() && (after.starts_with([',', '>', '='])
+        || after.strip_prefix("extends").is_some_and(|rest| !rest.starts_with(|c: char| c.is_alphanumeric() || c == '_')))
+}
+
+impl super::SourceFile {
+    /// `may_be_type_parameter` of the whole text, read once for all names.
+    pub(super) fn may_declare_type_parameter(&self, name: &str) -> bool {
+        if !name.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '$')) {
+            return may_be_type_parameter(self.text(), name);
+        }
+        self.ts_type_parameters.get_or_init(|| type_parameter_names(self.text())).contains(name)
+    }
 }
 
 impl KernelResolver {
@@ -162,7 +193,7 @@ impl KernelResolver {
 
 #[cfg(test)]
 mod tests {
-    use super::{can_be_bound, loop_head_names, may_be_type_parameter, names_that_may_bind};
+    use super::{can_be_bound, loop_head_names, may_be_type_parameter, names_that_may_bind, type_parameter_names};
 
     #[test]
     fn a_module_specifier_is_no_bound_name() {
@@ -174,9 +205,11 @@ mod tests {
     fn a_declared_type_parameter_is_found_in_its_list() {
         for text in ["<X>", "< X >", "<A, X>", "<A,\n  X\n>", "<X, A>", "<X = 1>", "<X extends A>", "<X\n  extends A>", "f(a, X, b)"] {
             assert!(may_be_type_parameter(text, "X"), "{text}");
+            assert!(type_parameter_names(text).contains("X"), "{text}");
         }
         for text in ["", "X", "class A extends X {}", "<A extends X>", "<A = X>", "<XY>", "<YX>", "<X extendsA>", "new X<A>()", "<A>X"] {
             assert!(!may_be_type_parameter(text, "X"), "{text}");
+            assert!(!type_parameter_names(text).contains("X"), "{text}");
         }
     }
 

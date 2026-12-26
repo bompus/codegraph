@@ -310,12 +310,12 @@ impl KernelResolver {
         let LiteralProperty::Found { binding: Some(binding), .. } = self.object_literal_property(container, member) else {
             return Ok(None);
         };
-        let in_file = self.nodes_in_file(&container.file_path)?;
+        let around = self.nodes_around(&container.file_path, container.start_line)?;
         let encloses = |outer: &KNode| {
             (outer.start_line, outer.start_column) <= (container.start_line, container.start_column)
                 && (outer.end_line, outer.end_column) >= (container.end_line, container.end_column)
         };
-        let param_shadowed = in_file.iter().any(|n| {
+        let param_shadowed = around.iter().any(|n| {
             (n.kind == "function" || n.kind == "method")
                 && encloses(n)
                 && n.signature.as_deref().is_some_and(|s| has_parameter_binding(&format!("{s} {{"), &binding))
@@ -339,7 +339,8 @@ impl KernelResolver {
 
         // The nearest visible declaration wins before callability is checked:
         // a nearer value shadows an outer function even if it can't be called.
-        let mut locals: Vec<(Arc<KNode>, usize)> = in_file
+        let mut locals: Vec<(Arc<KNode>, usize)> = self
+            .nodes_named_in_file(&container.file_path, &binding)?
             .iter()
             .filter(|n| {
                 n.name == binding

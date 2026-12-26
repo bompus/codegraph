@@ -237,7 +237,7 @@ impl KernelResolver {
                 // A namespace: lookup leaves the classes. Unless it is the function a local class
                 // is declared in (`Clear::Local`), whose class comes next.
                 let last = cpp_last_segment(&qualified_name);
-                let function = self.nodes_in_file(&inner.file_path)?.iter()
+                let function = self.nodes_named_in_file(&inner.file_path, &last)?.iter()
                     .find(|n| n.name == last && (n.kind == "method" || n.kind == "function") && range_within(&inner, n) && !same_range(&inner, n))
                     .cloned();
                 let function_owner = match &function { Some(f) => self.cpp_member_owner(f)?, None => None };

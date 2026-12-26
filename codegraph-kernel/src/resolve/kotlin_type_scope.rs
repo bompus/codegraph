@@ -21,7 +21,7 @@ impl KernelResolver {
                     dispatch.clone()
                 } else {
                     let dispatch = self
-                        .nodes_in_file(&declaration.file_path)?
+                        .nodes_around(&declaration.file_path, declaration.start_line)?
                         .iter()
                         .filter(|n| {
                             n.id != declaration.id

@@ -2148,7 +2148,7 @@ impl KernelResolver {
                 match decl.kind.as_str() {
                     "enum" => {
                         let wanted = format!("{}::{method}", decl.qualified_name);
-                        for member in self.nodes_in_file(&decl.file_path)?.iter() {
+                        for member in self.nodes_named_in_file(&decl.file_path, &method)?.iter() {
                             if member.kind == "enum_member"
                                 && member.name == method
                                 && member.qualified_name == wanted

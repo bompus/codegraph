@@ -1184,7 +1184,7 @@ if inferred.is_none() && r.language == "dart" {
             return Ok(false);
         };
         let Some(owner) = self
-            .nodes_in_file(&n.file_path)?
+            .nodes_named_in_file(&n.file_path, &owner_name)?
             .iter()
             .find(|c| c.kind == "class" && c.name == owner_name && c.start_line <= n.start_line && c.end_line >= n.end_line)
             .cloned()
@@ -2995,7 +2995,7 @@ impl KernelResolver {
                     cls = imp.exported_name;
                 }
             } else if JS_BUILT_INS.contains(last)
-                && !self.nodes_in_file(&r.file_path)?.iter().any(|n| n.kind == "class" && n.name == last)
+                && !self.nodes_named_in_file(&r.file_path, last)?.iter().any(|n| n.kind == "class" && n.name == last)
             {
                 return Ok(None);
             }
@@ -3018,7 +3018,7 @@ impl KernelResolver {
         let [ctor] = ctors.as_slice() else { return Ok(None) };
         let lines = self.read_file(&ctor.file_path);
         let on_proto: Vec<Arc<KNode>> = self
-            .nodes_in_file(&ctor.file_path)?
+            .nodes_named_in_file(&ctor.file_path, method)?
             .iter()
             .filter(|n| {
                 n.name == method
@@ -3104,7 +3104,7 @@ impl KernelResolver {
         let Some(chosen) = chosen else { return Ok(None) };
         let want_qn = format!("{}::{}", chosen.qualified_name, method);
         Ok(self
-            .nodes_in_file(&chosen.file_path)?
+            .nodes_named_in_file(&chosen.file_path, method)?
             .iter()
             .find(|n| n.kind == "method" && n.name == method && n.qualified_name == want_qn)
             .map(|node| KCand { node: node.clone(), confidence: 0.9, resolved_by: "instance-method" }))

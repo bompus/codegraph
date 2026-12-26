@@ -711,7 +711,7 @@ impl KernelResolver {
             return Ok(Some(binding.clone()));
         }
         let mut latest: Option<&KBinding> = None;
-        for row in rows.named(name).filter(|row| row.scope_start == binding.scope_start && row.scope_end == binding.scope_end
+        for row in rows.around(name, binding.scope_start).into_iter().filter(|row| row.scope_start == binding.scope_start && row.scope_end == binding.scope_end
             && row.line <= site.line)
         {
             if latest.is_none_or(|best| row.line > best.line) && !self.python_annotation_only(row, site) {
@@ -741,7 +741,7 @@ impl KernelResolver {
         let rows = self.bindings(&site.file_path)?;
         let mut lines = Vec::new();
         let mut same_line_package_import_seen = false;
-        for row in rows.named(root).filter(|row| row.scope_start == binding.scope_start && row.scope_end == binding.scope_end)
+        for row in rows.around(root, binding.scope_start).into_iter().filter(|row| row.scope_start == binding.scope_start && row.scope_end == binding.scope_end)
         {
             if self.python_annotation_only(row, site) { continue; }
             // Importing another submodule retains the same package object.

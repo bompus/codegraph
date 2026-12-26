@@ -197,7 +197,7 @@ impl KernelResolver {
     /// The innermost C or C++ class, struct or union declaration of its file whose lines hold `member`.
     fn cpp_enclosing_class_decl(&mut self, member: &KNode) -> Res<Option<Arc<KNode>>> {
         let mut innermost: Option<Arc<KNode>> = None;
-        for cls in self.nodes_in_file(&member.file_path)?.iter() {
+        for cls in self.nodes_around(&member.file_path, member.start_line)?.iter() {
             if !cpp_class_kind(&cls.kind) || cls.id == member.id || member.start_line < cls.start_line || member.start_line > cls.end_line { continue; }
             if innermost.as_ref().is_none_or(|i| cls.start_line >= i.start_line) { innermost = Some(cls.clone()); }
         }

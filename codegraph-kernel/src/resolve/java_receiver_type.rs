@@ -124,11 +124,8 @@ impl KernelResolver {
         };
         let outer = m.get(1).map(|g| g.as_str().to_string());
         let field_name = m[2].to_string();
-        let in_file = self.nodes_in_file(&r.file_path)?;
-        if in_file.is_empty() {
-            return Ok(None);
-        }
-        let mut enclosing: Vec<Arc<KNode>> = in_file
+        let mut enclosing: Vec<Arc<KNode>> = self
+            .nodes_around(&r.file_path, r.line)?
             .iter()
             .filter(|n| {
                 matches!(n.kind.as_str(), "class" | "interface" | "enum")
@@ -139,12 +136,13 @@ impl KernelResolver {
             .cloned()
             .collect();
         enclosing.sort_by_key(|n| std::cmp::Reverse(n.start_line));
+        let named = self.nodes_named_in_file(&r.file_path, &field_name)?;
         for cls in &enclosing {
             if outer.as_ref().is_some_and(|outer| &cls.name != outer) {
                 continue;
             }
             let want = format!("{}::{}", cls.qualified_name, field_name);
-            if let Some(field) = in_file.iter().find(|n| {
+            if let Some(field) = named.iter().find(|n| {
                 matches!(n.kind.as_str(), "field" | "constant")
                     && n.name == field_name
                     && n.qualified_name == want

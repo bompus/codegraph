@@ -69,7 +69,7 @@ impl KernelResolver {
     /// The innermost enclosing Java class/interface/method declaring `ty` as
     /// a type parameter: that declaration and the declaring scope's site.
     pub(super) fn java_type_parameter(&mut self, ty: &str, r: &ResolveRefIn) -> Res<Option<(String, ResolveRefIn)>> {
-        let in_file = self.nodes_in_file(&r.file_path)?;
+        let in_file = self.nodes_around(&r.file_path, r.line)?;
         let mut scopes: Vec<&Arc<KNode>> = in_file
             .iter()
             .filter(|n| {
@@ -232,22 +232,9 @@ impl KernelResolver {
             .cloned()
             .collect();
         let namespace = self
-            .nodes_in_file(&r.file_path)?
-            .iter()
-            .find(|n| n.kind == "namespace")
+            .namespace_in_file(&r.file_path)?
             .map(|n| n.qualified_name.clone());
-        let mut packages: Vec<String> = Vec::new();
-        if r.language == "java" || r.language == "kotlin" {
-            packages = self
-                .import_mappings(&r.file_path)?
-                .iter()
-                .filter(|i| i.is_namespace && i.source.ends_with(".*"))
-                .map(|i| i.source[..i.source.len() - 2].to_string())
-                .collect();
-            if let Some(ns) = &namespace {
-                packages.insert(0, ns.clone());
-            }
-        }
+        let imports = self.import_mappings(&r.file_path)?;
         let package_candidates: Vec<Arc<KNode>> = candidates
             .into_iter()
             .filter(|n| {
@@ -268,9 +255,12 @@ impl KernelResolver {
                     if namespace.is_none() && n.qualified_name == ty {
                         return true;
                     }
-                    return packages
-                        .iter()
-                        .any(|pkg| n.qualified_name == format!("{}::{}", pkg, ty));
+                    // Its own package's, or that of an `import pkg.*`.
+                    let package = n.qualified_name.strip_suffix(ty).and_then(|q| q.strip_suffix("::"));
+                    return package.is_some_and(|package| {
+                        namespace.as_deref() == Some(package)
+                            || imports.naming_source(&format!("{package}.*")).any(|i| i.is_namespace)
+                    });
                 }
                 true
             })
@@ -519,7 +509,7 @@ if site.language == "dart" && site.reference_kind == "calls" {
             return Ok(None);
         }
         let Some(cls) = self
-            .nodes_in_file(&r.file_path)?
+            .nodes_around(&r.file_path, r.line)?
             .iter()
             .filter(|n| n.kind == "class" && n.start_line <= r.line && n.end_line >= r.line)
             .max_by_key(|n| n.start_line)
@@ -1197,7 +1187,7 @@ if site.language == "dart" && site.reference_kind == "calls" {
     /// Is this case declared in a `@Reducer enum`?
     fn is_swift_reducer_enum(&mut self, member: &KNode) -> Res<bool> {
         let mut owner: Option<Arc<KNode>> = None;
-        for t in self.nodes_in_file(&member.file_path)?.iter() {
+        for t in self.nodes_around(&member.file_path, member.start_line)?.iter() {
             if t.kind == "enum"
                 && t.start_line <= member.start_line
                 && t.end_line >= member.end_line
@@ -1245,7 +1235,7 @@ if site.language == "dart" && site.reference_kind == "calls" {
         if let Some(p) = path.clone() {
             let first = p.split("::").next().unwrap_or("").to_string();
             let mut outer: Option<Arc<KNode>> = None;
-            for t in self.nodes_in_file(&member.file_path)?.iter() {
+            for t in self.nodes_around(&member.file_path, member.start_line)?.iter() {
                 if t.name == first
                     && is_swift_type_kind(&t.kind)
                     && t.start_line <= member.start_line
@@ -1632,7 +1622,8 @@ Ok(self.dart_member_of(type_name, method, r, false)?
             return Ok(None);
         }
         let mut enclosing: Option<&KNode> = None;
-        for n in in_file.iter() {
+        let around = self.nodes_around(&r.file_path, r.line)?;
+        for n in around.iter() {
             if n.kind != "class" && n.kind != "interface" {
                 continue;
             }
@@ -1649,7 +1640,8 @@ Ok(self.dart_member_of(type_name, method, r, false)?
         let Some(enclosing) = enclosing else { return Ok(None) };
         // Kotlin indexes a `val` property as a `constant`, a `var` as a
         // `field`, and a companion-object property as a `variable`.
-        let field = in_file.iter().find(|n| {
+        let named = self.nodes_named_in_file(&r.file_path, receiver)?;
+        let field = named.iter().find(|n| {
             (n.kind == "field"
                 || (r.language == "kotlin"
                     && matches!(n.kind.as_str(), "constant" | "variable")))
@@ -1931,9 +1923,26 @@ pub(crate) struct PyFile {
     /// By line: the first line of the innermost `def` or `class` statement
     /// whose block holds it; `if`, `for`, `with` and `try` open no scope.
     pub(super) scope: Vec<Option<usize>>,
+    /// By the first line of a `def` or `class`: what `global` statements in
+    /// its block name.
+    globals: OnceCell<HashMap<usize, HashSet<String>>>,
 }
 
 impl PyFile {
+    /// Whether the block of the `def` at line `scope` holds a `global name`.
+    pub(super) fn declares_global(&self, scope: usize, name: &str) -> bool {
+        self.globals.get_or_init(|| {
+            let mut globals: HashMap<usize, HashSet<String>> = HashMap::new();
+            for (i, s) in &self.stmts {
+                let Some(scope) = self.scope[*i] else { continue };
+                if let Some(m) = re!(r"^\s*global\s+(.+)$").captures(s) {
+                    globals.entry(scope).or_default().extend(m[1].split([',', ';']).map(|n| n.trim().to_string()));
+                }
+            }
+            globals
+        }).get(&scope).is_some_and(|names| names.contains(name))
+    }
+
     pub(super) fn new(lines: &[String]) -> Self {
         Self::from_code(super::member_fn_ref::python_code_lines(lines, 0, lines.len()))
     }
@@ -1976,7 +1985,7 @@ impl PyFile {
                 open.push((indent, *i));
             }
         }
-        PyFile { code, stmts, scope }
+        PyFile { code, stmts, scope, globals: OnceCell::new() }
     }
 
     /// The statement line `at` belongs to: its first line and code.

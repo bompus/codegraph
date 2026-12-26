@@ -454,7 +454,7 @@ impl KernelResolver {
             }
         }
         let mut queue: VecDeque<String> = self
-            .nodes_in_file(&r.file_path)?
+            .nodes_around(&r.file_path, r.line)?
             .iter()
             .filter(|n| is_java_type_kind(&n.kind) && n.start_line <= r.line && n.end_line >= r.line)
             .map(|n| n.name.clone())
@@ -688,6 +688,6 @@ impl KernelResolver {
     fn declares_rust_variant(&self, n: &KNode, variant: &str) -> bool {
         if n.kind != "enum" { return false; }
         let qualified = format!("{}::{}", n.qualified_name, variant);
-        self.nodes_in_file(&n.file_path).is_ok_and(|nodes| nodes.iter().any(|m| m.kind == "enum_member" && m.qualified_name == qualified))
+        self.nodes_qualified_in_file(&n.file_path, &qualified).is_ok_and(|nodes| nodes.iter().any(|m| m.kind == "enum_member" && m.qualified_name == qualified))
     }
 }

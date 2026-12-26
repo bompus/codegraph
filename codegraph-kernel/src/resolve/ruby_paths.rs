@@ -150,7 +150,7 @@ impl KernelResolver {
     /// innermostNamespace: the innermost class or module around `r`, if any.
     fn ruby_innermost_namespace(&mut self, r: &ResolveRefIn) -> Res<Option<Arc<KNode>>> {
         let mut inner: Option<Arc<KNode>> = None;
-        for n in self.nodes_in_file(&r.file_path)?.iter() {
+        for n in self.nodes_around(&r.file_path, r.line)?.iter() {
             if n.language != "ruby" || !matches!(n.kind.as_str(), "class" | "module") || n.start_line > r.line || n.end_line < r.line {
                 continue;
             }
@@ -271,7 +271,7 @@ impl KernelResolver {
     fn ruby_name_is_local(&mut self, name: &str, r: &ResolveRefIn) -> Res<bool> {
         let Some(lines) = self.read_file(&r.file_path) else { return Ok(false) };
         let caller = self
-            .nodes_in_file(&r.file_path)?
+            .nodes_around(&r.file_path, r.line)?
             .iter()
             .filter(|n| {
                 matches!(n.kind.as_str(), "method" | "function")

@@ -814,7 +814,7 @@ if super::lang_scope::is_dart_member_read(r) {
     /// file declares none.
     fn same_named_value_of_type(&self, ty: &KNode) -> Res<Option<Arc<KNode>>> {
         Ok(self
-            .nodes_in_file(&ty.file_path)?
+            .nodes_named_in_file(&ty.file_path, &ty.name)?
             .iter()
             .filter(|n| n.name == ty.name && TYPE_COMPANION_VALUE_KINDS.contains(&n.kind.as_str()))
             .min_by_key(|n| (n.start_line, n.start_column))
@@ -829,7 +829,7 @@ if super::lang_scope::is_dart_member_read(r) {
             return Ok(None);
         }
         let mut types = self
-            .nodes_in_file(&value.file_path)?
+            .nodes_named_in_file(&value.file_path, &value.name)?
             .iter()
             .filter(|n| n.name == value.name && is_supertype_target(n))
             .cloned()

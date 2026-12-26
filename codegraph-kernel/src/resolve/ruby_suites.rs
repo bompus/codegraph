@@ -70,7 +70,7 @@ impl KernelResolver {
     /// `Module.nesting` there.
     fn ruby_nesting_at(&mut self, r: &ResolveRefIn) -> Res<Vec<Arc<KNode>>> {
         let mut nesting: Vec<Arc<KNode>> = self
-            .nodes_in_file(&r.file_path)?
+            .nodes_around(&r.file_path, r.line)?
             .iter()
             .filter(|n| is_ruby_namespace(n) && n.start_line <= r.line && n.end_line >= r.line)
             .cloned()

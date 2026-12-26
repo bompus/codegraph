@@ -736,7 +736,7 @@ impl KernelResolver {
     /// `cls` declares, or else the nearest class it extends that declares one.
     fn ts_class_methods(&mut self, cls: &Arc<KNode>, name: &str, at: &ResolveRefIn, depth: usize) -> Res<Vec<Arc<KNode>>> {
         let own: Vec<Arc<KNode>> = self
-            .nodes_in_file(&cls.file_path)?
+            .nodes_named_in_file(&cls.file_path, name)?
             .iter()
             .filter(|n| {
                 n.kind == "method"
@@ -1255,7 +1255,7 @@ impl KernelResolver {
                 return self.resolve_rust_module_file(&segs, &owner.file_path);
             }
         }
-        let declares = self.nodes_in_file(&owner.file_path)?.iter().any(|n| {
+        let declares = self.nodes_named_in_file(&owner.file_path, type_name)?.iter().any(|n| {
             n.name == type_name
                 && matches!(n.kind.as_str(), "struct" | "enum" | "union" | "trait" | "type_alias")
         });
@@ -1565,7 +1565,7 @@ impl KernelResolver {
         if self.import_mappings(&r.file_path)?.named(&head).any(|m| m.local_name == head) {
             return Ok(true);
         }
-        Ok(self.nodes_in_file(&r.file_path)?.iter().any(|n| {
+        Ok(self.nodes_named_in_file(&r.file_path, head)?.iter().any(|n| {
             n.name == head && matches!(n.kind.as_str(), "class" | "interface" | "type_alias" | "constant" | "variable")
         }))
     }

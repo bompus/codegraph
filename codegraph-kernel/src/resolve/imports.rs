@@ -1117,7 +1117,7 @@ impl KernelResolver {
             return Ok(false);
         }
         let imports = self.import_mappings(&r.file_path)?;
-        Ok(imports.iter().any(|m| m.source == r.reference_name) && !imports.named(&r.reference_name).any(|m| m.local_name == r.reference_name))
+        Ok(imports.naming_source(&r.reference_name).next().is_some() && !imports.named(&r.reference_name).any(|m| m.local_name == r.reference_name))
     }
 
     /// resolveViaImport (import-resolver.ts): the C/C++ include arm, the ESM
@@ -1714,7 +1714,7 @@ impl KernelResolver {
     ) -> Res<Option<Arc<KNode>>> {
         if !type_name.contains('.') {
             if let Some(own) = self
-                .nodes_in_file(module_path)?
+                .nodes_named_in_file(module_path, type_name)?
                 .iter()
                 .find(|n| n.name == type_name && matches!(n.kind.as_str(), "class" | "interface" | "type_alias"))
             {

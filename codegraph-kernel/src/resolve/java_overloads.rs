@@ -212,7 +212,7 @@ impl KernelResolver {
     /// inherits, the tightest class first.
     fn java_field_declared_type(&mut self, name: &str, r: &ResolveRefIn) -> Res<Option<String>> {
         let mut around: Vec<Arc<KNode>> = self
-            .nodes_in_file(&r.file_path)?
+            .nodes_around(&r.file_path, r.line)?
             .iter()
             .filter(|n| java_type_kind(&n.kind) && n.start_line <= r.line && n.end_line >= r.line)
             .cloned()
@@ -324,7 +324,7 @@ impl KernelResolver {
         let list = arg[call.get(0).unwrap().end()..close].trim().to_string();
         let count = if list.is_empty() { 0 } else { super::overloads_upstream::split_top_level(&list).len() };
         let overloads: Vec<Arc<KNode>> = self
-            .nodes_in_file(&method.file_path)?
+            .nodes_qualified_in_file(&method.file_path, &method.qualified_name)?
             .iter()
             .filter(|n| {
                 n.kind == "method"
@@ -409,7 +409,7 @@ impl KernelResolver {
         }
         if arg == "this" {
             let mut around: Vec<Arc<KNode>> = self
-                .nodes_in_file(&r.file_path)?
+                .nodes_around(&r.file_path, r.line)?
                 .iter()
                 .filter(|n| java_type_kind(&n.kind) && n.start_line <= r.line && n.end_line >= r.line)
                 .cloned()
@@ -708,7 +708,7 @@ impl KernelResolver {
             };
             let mut found: HashSet<String> = HashSet::new();
             let candidates: Vec<Arc<KNode>> = self
-                .nodes_in_file(&r.file_path)?
+                .nodes_named_in_file(&r.file_path, &called[1])?
                 .iter()
                 .filter(|n| n.kind == "method" && n.name == called[1])
                 .cloned()
