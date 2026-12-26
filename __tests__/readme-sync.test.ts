@@ -115,3 +115,40 @@ describe('README and docs site list what the code offers', () => {
     expect({ unlinked, orphaned }).toEqual({ unlinked: [], orphaned: [] });
   });
 });
+
+/** The first table after `marker`, one array of trimmed cells per line. */
+function tableAfter(doc: string, marker: string): string[][] {
+  const start = doc.indexOf(marker);
+  if (start < 0) throw new Error(`no "${marker}"`);
+  const lines = doc.slice(start).split(/\r?\n/);
+  const table = lines.slice(lines.findIndex((l) => l.startsWith('|')));
+  const end = table.findIndex((l) => !l.startsWith('|'));
+  return (end < 0 ? table : table.slice(0, end)).map((l) => l.split('|').slice(1, -1).map((c) => c.trim()));
+}
+
+describe('README speed figures are the ones on the benchmark page', () => {
+  const page = README.match(/Method, ranges, graph sizes and limits are in \[`(docs\/benchmarks\/[\w.-]+)`\]/)?.[1];
+  const measured = README.match(/Current upstream `main` \(`([0-9a-f]+)`\) against the current fork \(`([0-9a-f]+)`\)/);
+
+  it('names its page and commits, on the page and under the chart too', () => {
+    expect(page).toBeDefined();
+    expect(measured).not.toBeNull();
+    const doc = read(page!);
+    for (const commit of measured!.slice(1)) {
+      expect(doc).toContain(commit);
+      expect(README.match(/^\*\d{4}-\d{2}-\d{2} Node run, .*$/m)?.[0]).toContain(commit);
+    }
+  });
+
+  it.each([
+    ['**Full index**', '## Full index'],
+    ['**One-file sync**', '## One-file sync'],
+    ['**MCP server**', '## MCP server'],
+    ['**Command startup**', '## Command startup'],
+  ])('%s', (inReadme, onPage) => {
+    const readme = tableAfter(README, inReadme);
+    expect(readme.length).toBeGreaterThan(3);
+    // The README adds each project's languages and size to its name.
+    expect(readme.map(([name, ...cells]) => [name!.replace(/ \(.*\)$/, ''), ...cells])).toEqual(tableAfter(read(page!), onPage));
+  });
+});

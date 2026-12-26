@@ -83,7 +83,7 @@ If `### Pending sync:` isn't in the response, nothing is in flight.
 
 Almost never. The edge cases:
 
-- **The watcher is disabled.** Sandboxes that block local fs watchers, or you've set `CODEGRAPH_NO_DAEMON=1` to opt out of the shared daemon. In those cases `codegraph sync` is the manual fallback.
+- **The watcher is disabled.** Sandboxes that block local fs watchers, or you've set `CODEGRAPH_NO_WATCH=1` to turn it off. In those cases `codegraph sync` is the manual fallback.
 - **You edited a Python project file.** The watcher does not follow settings files such as `pyproject.toml`, `setup.cfg` or `pyrightconfig.json`, which decide where modules start. Run `codegraph sync` afterwards so that imports resolve again.
 - **Pre-flight before a CI run.** If you're scripting against the index outside an agent session, a single `codegraph sync` at the start of the script guarantees the index reflects the current working tree.
 

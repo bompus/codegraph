@@ -169,7 +169,7 @@ for (const corpus of corpora) {
 // Both panels plot base time / candidate time on one axis, so right of 1x is
 // always faster. A ratio off the axis would be drawn outside its panel, so it
 // is refused.
-const axis = { low: 0.5, high: 4, scale: 79 };
+const axis = { low: 0.5, high: 5, scale: 61.4 };
 const PANELS = [
   { kind: 'index', name: 'Full index', x: 196 },
   { kind: 'sync', name: 'One-file sync', x: 594 },
@@ -216,7 +216,7 @@ for (const theme of THEMES) {
   lines.push(`<text x="30" y="104" class="sub">Bars show ${baseLabel} time ÷ ${candLabel} time: right of 1× is faster.</text>`);
   PANELS.forEach((panel, i) => {
     lines.push(`<text x="${panel.x}" y="148" class="panel">${panel.name}</text>`);
-    for (const v of [0.5, 1, 1.5, 2, 2.5, 3, 3.5, 4]) {
+    for (const v of [1, 2, 3, 4, 5]) {
       const x = at(panel, v).toFixed(1);
       lines.push(`<line x1="${x}" y1="${top - 14}" x2="${x}" y2="${rowsEnd - 8}" stroke="${v === 1 ? theme.secondary : theme.grid}" stroke-width="1"/>`);
       lines.push(`<text x="${x}" y="${top - 21}" class="axis" text-anchor="middle">${v}×</text>`);

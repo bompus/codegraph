@@ -91,7 +91,7 @@ Session search uses `.codegraph/sessions-v2.db`. The first session search import
 
 ### What the fork adds
 
-Compared with upstream `main` at `d1dba8b8a` (after v1.6.7), re-checked against that tree on 2026-12-25: the tables here and the dispatch and framework tables below. The list of call-resolution differences was last checked against `cd04b21a`, on 2026-10-31.
+Compared with upstream `main` at `84310cbba` (after v1.6.7), re-checked against that tree on 2026-12-26: the tables here and the dispatch and framework tables below. The list of call-resolution differences was last checked against `cd04b21a`, on 2026-10-31.
 
 | Feature | Upstream | Fork | What it does |
 |---|:-:|:-:|---|
@@ -211,82 +211,73 @@ Call resolution the fork adds:
 
 ### Measured results
 
-Current upstream `main` (`d1dba8b8a`) against the current fork (`c5b50bc0b`), Node.js 24.24.0 on the same 24-core bare-metal Linux host, measured 2026-12-25 under the host benchmark lock with Hyperfine 2.0.0. Seven corpora, arms in mirrored order; index figures are the median of four runs and sync figures the median of eight. A comparison counts as a change only when the gap exceeds that comparison's own run-to-run spread — the larger of the two arms' (max − min) / median — and cells that cannot show that are marked no clear change. The two builds do not make the same graph: the fork adds Markdown and leaves out links it cannot confirm. The Bun arms and the CLI table were measured on 2026-11-02 at `671171d4` (Bun 1.4.4 against Node 24.22.2), in [`docs/benchmarks/fork-vs-upstream-node-bun-2026-11-02.md`](docs/benchmarks/fork-vs-upstream-node-bun-2026-11-02.md). Method, spreads, graph sizes and limits are in [`docs/benchmarks/fork-vs-upstream-2026-12-25.md`](docs/benchmarks/fork-vs-upstream-2026-12-25.md); the scripts are in [`scripts/benchmarks/runtime/`](scripts/benchmarks/runtime/).
+Current upstream `main` (`84310cbba`) against the current fork (`5c9582cb1`), Node.js 24.24.0 on the same 24-core bare-metal Linux host, measured 2026-12-26 with Hyperfine 2.0.0. Seven corpora, both sides in mirrored order; index figures are the median of six runs and sync figures the median of twelve. A gap counts only when it is larger than the run-to-run spread, `(max − min) / median` of the noisier side; those are bold in the tables. Both builds read source files up to 4 MB, but they do not make the same graph: the fork adds Markdown and leaves out links it cannot confirm. Method, ranges, graph sizes and limits are in [`docs/benchmarks/fork-vs-upstream-2026-12-26.md`](docs/benchmarks/fork-vs-upstream-2026-12-26.md); the scripts are in [`scripts/benchmarks/runtime/`](scripts/benchmarks/runtime/).
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/fork-vs-upstream-performance.svg?v=21">
-  <img src="assets/fork-vs-upstream-performance-light.svg?v=21" alt="Fork against upstream CodeGraph on seven corpora, Node, 2026-12-25. One-file sync: the fork is 1.24 to 3.79 times as fast on six, with no clear change on pretix. Full index: 1.33 to 3.81 times as fast on pretix, CPython, discourse, supabase and n8n, and no clear change on gin and Alamofire.">
+  <source media="(prefers-color-scheme: dark)" srcset="assets/fork-vs-upstream-performance.svg?v=22">
+  <img src="assets/fork-vs-upstream-performance-light.svg?v=22" alt="Fork against upstream CodeGraph on seven corpora, Node, 2026-12-26. One-file sync: the fork is 1.29 to 4.58 times as fast on all seven. Full index: 1.17 to 3.03 times as fast on Alamofire, pretix, CPython, discourse, supabase and n8n, and no clear change on gin.">
 </picture>
 
-*2026-12-25 Node run, fork `c5b50bc0b` against upstream `d1dba8b8a`. Both panels show upstream time divided by fork time, so more than 1× is faster; grey marks a gap inside the run-to-run spread.*
+*2026-12-26 Node run, fork `5c9582cb1` against upstream `84310cbba`. Both panels show upstream time divided by fork time, so more than 1× is faster; grey marks a gap inside the run-to-run spread.*
 
-**These figures favor the fork on five projects.** When they were taken, the fork indexed source files up to 1 MB and upstream up to 4 MB, so on pretix, CPython, discourse, supabase and n8n upstream read a few large files that the fork skipped. The fork now reads up to 4 MB too. In one run each on 2026-12-26 it took 18.3 s on supabase, 5.7 s on pretix and 36.0 s on n8n, and between 15.1 and 16.0 s on discourse in three runs; those are not yet timed beside upstream. The comparison will be run again.
-
-The fork's one-file sync takes 19% (gin) to 74% (n8n) less time on six corpora, or 1.24× to 3.79× as fast. On pretix it took 0.93 s against 1.71 s, but one slow upstream run makes the spread wider than the gap, so it counts as no clear change. The fork's full index is faster on n8n (40.4 s against 66.3 s), supabase (12.9 s against 49.3 s), CPython (20.5 s against 29.0 s), discourse (13.4 s against 17.9 s) and pretix (5.2 s against 7.2 s), and level on gin and Alamofire. It needs a third less memory on n8n, but still about twice as much on the two small projects: +125% on Alamofire and +106% on gin at the peak, and +42% on pretix.
-
-The MCP server comparison was not re-run: it is from 2026-11-01, fork `8313e9a0` against upstream `cd04b21a`. In that run the fork's warm explore took 142 ms against 244 ms, eight explores at once 1.89 s against 2.40 s, and the server's idle memory was 2.08 GiB against 4.31 GiB; its watcher re-indexed an edited file 11% slower (754 ms against 676 ms). Both builds have changed since. In particular, the fork's `codegraph_explore` now answers with a compact map by default ([#615](https://github.com/bompus/codegraph/pull/615)), so its answers are not the ones timed there.
-
-The [2026-10-28 Node+Bun campaign](docs/benchmarks/fork-vs-upstream-node-bun-2026-10-27.md), the [2026-10-30 Node re-measurement](docs/benchmarks/fork-vs-upstream-node-2026-10-30.md), the [first 2026-10-31 run](docs/benchmarks/fork-vs-upstream-2026-10-31.md), the [second 2026-10-31 run](docs/benchmarks/fork-vs-upstream-2026-10-31b.md), the [2026-11-01 run](docs/benchmarks/fork-vs-upstream-2026-11-01.md) and the [2026-12-22 run](docs/benchmarks/fork-vs-upstream-2026-12-22.md) are superseded by this run and kept with their original dates and commits, except that 2026-11-01 is still the latest MCP server comparison with upstream. The [2026-11-02 Bun re-measure](docs/benchmarks/fork-vs-upstream-node-bun-2026-11-02.md) supersedes the 2026-10-28 Bun figures and the 2026-10-27 CLI table; it does not replace the Node comparison above.
+The fork's one-file sync is 1.29 (gin) to 4.58 (n8n) times as fast, on all seven corpora. Its full index is 1.17 (Alamofire) to 3.03 (supabase) times as fast on six, and level on gin. It needs a third less memory on n8n, but about twice as much on Alamofire, and 84% more on gin and 66% more on pretix. Its index database is 26% (supabase) to 42% (n8n) smaller on all seven, although it also holds Markdown.
 
 The fork starts its resolver pool at 12,000 pending references on a full index (150,000 before #590); `CODEGRAPH_PARALLEL_RESOLVE_MIN` overrides that floor. The pool sizes itself at about one worker per 2,000 refs, capped at 25,000 refs per worker and by CPU and memory headroom (8 workers on gin, 12 on the larger corpora here); the bulk edge/ref index windows keep their own 150,000-ref floor. Workers spawn as the pool is gated in and open a pre-prerequisite snapshot, so the prerequisite batches resolve across the pool; a second snapshot is taken once their supertype edges persist and the workers recycle onto it. Resolution proceeds in pages of 40,000 references (`CODEGRAPH_RESOLVE_BATCH` overrides), across up to 12 workers (`CODEGRAPH_RESOLVE_WORKERS` sets the count, `0` disables the pool; `CODEGRAPH_NO_PARALLEL_RESOLVE=1` does the same).
 
-**Full index** (`codegraph init`), Node, 2026-12-25; time, peak memory and graph:
+**Full index** (`codegraph init`), Node, 2026-12-26; median time and highest peak memory:
 
-| Corpus | Upstream | Fork | Fork / upstream | Upstream nodes / edges | Fork nodes / edges |
+| Corpus | Upstream, s ↓ | Fork, s ↓ | Times as fast ↑ | Upstream, MiB ↓ | Fork, MiB ↓ |
 |---|---:|---:|---:|---:|---:|
-| gin (Go, 119 files) | 0.76 s, 326 MiB | 0.79 s, 673 MiB | **no clear change** | 2,660 / 8,050 | 2,985 / 8,442 |
-| Alamofire (Swift, 129 files) | 1.19 s, 442 MiB | 1.17 s, 994 MiB | **no clear change** | 4,602 / 12,485 | 5,589 / 13,620 |
-| pretix (Python + JS, 1,472 files) | 7.22 s, 2,299 MiB | 5.21 s, 3,270 MiB | **28% faster** | 36,835 / 92,856 | 33,667 / 75,046 |
-| CPython (C + Python, 3,708 files) | 29.04 s, 5,154 MiB | 20.51 s, 5,377 MiB | **29% faster** | 170,096 / 610,432 | 169,702 / 595,132 |
-| discourse (Ruby + JS, 20,277 files) | 17.88 s, 3,245 MiB | 13.42 s, 3,195 MiB | **25% faster** | 167,822 / 349,973 | 167,435 / 314,841 |
-| supabase (React + Next.js + TS, 10,716 files) | 49.29 s, 4,512 MiB | 12.92 s, 4,034 MiB | **3.81× faster** | 126,755 / 332,768 | 136,141 / 312,190 |
-| n8n (Vue + TS, 24,434 files) | 66.35 s, 8,760 MiB | 40.41 s, 5,889 MiB | **1.64× faster** | 316,317 / 1,239,576 | 325,276 / 1,244,191 |
+| gin (Go, 119 files) | 0.76 | 0.72 | 1.05 | 336 | 619 |
+| Alamofire (Swift, 129 files) | 1.19 | 1.02 | **1.17** | 444 | 918 |
+| pretix (Python + JS, 1,472 files) | 7.14 | 5.20 | **1.37** | 2,348 | 3,904 |
+| CPython (C + Python, 3,708 files) | 28.59 | 17.79 | **1.61** | 5,164 | 5,400 |
+| discourse (Ruby + JS, 20,277 files) | 17.75 | 14.73 | **1.20** | 3,400 | 3,783 |
+| supabase (React + Next.js + TS, 10,716 files) | 50.68 | 16.71 | **3.03** | 4,662 | 4,688 |
+| n8n (Vue + TS, 24,434 files) | 64.86 | 33.85 | **1.92** | 9,087 | 5,865 |
 
-The fork indexes faster on five of seven corpora and level on gin and Alamofire, where the gaps (3% and 2%) are inside the run-to-run spread. Peak-memory change, fork against upstream: gin +106%, Alamofire +125%, pretix +42%, CPython +4%, discourse −2%, supabase −11%, n8n −33%. A later build of the same day stores references and links more compactly: its database is 29% (CPython) to 42% (n8n) smaller than upstream's on all seven, although it also holds Markdown and binding rows ([sizes](docs/benchmarks/fork-vs-upstream-2026-12-25.md#graph)).
+**One-file sync** (edit one file, `codegraph sync`), Node, 2026-12-26:
 
-**The 2026-10-31 regression is closed.** The first run that day showed supabase 36% and n8n level, but the fork's own index had slowed at matched graph sizes. A bisect named #591 (`05077514`): it moved the prerequisite (imports/extends/implements) batches to the main-thread kernel so the workers could open one post-prerequisite snapshot, serializing that phase on one core — supabase 17.27/17.46 s to 21.84/22.51 s, n8n 54.46/57.22 s to 70.34/70.70 s, index CPU ~630% to ~460%. #590 alone was inside the pre-#590 spread. `c63e3d7c` opens the pool on the pre-prerequisite snapshot again and recycles it onto a second snapshot after the supertypes persist; the interleaved A/B at fixed graph sizes was supabase 21.60/21.88 s → 17.11/17.27 s and n8n 70.72/73.17 s → 53.58/53.91 s. The cost is peak memory on n8n: 8.8–8.9 GiB against 8.2–8.5 GiB, still below upstream's 11.9 GiB. Evidence: [the fix's measurement doc](docs/benchmarks/fork-vs-upstream-2026-10-31b.md) and the [pre-fix run](docs/benchmarks/fork-vs-upstream-2026-10-31.md).
+| Corpus | Upstream, s ↓ | Fork, s ↓ | Times as fast ↑ | Upstream, MiB ↓ | Fork, MiB ↓ |
+|---|---:|---:|---:|---:|---:|
+| gin | 0.369 | 0.285 | **1.29** | 181 | 213 |
+| Alamofire | 0.403 | 0.284 | **1.42** | 205 | 214 |
+| pretix | 1.705 | 0.958 | **1.78** | 407 | 436 |
+| CPython | 5.472 | 2.133 | **2.57** | 752 | 931 |
+| discourse | 1.570 | 1.014 | **1.55** | 525 | 505 |
+| supabase | 7.236 | 2.728 | **2.65** | 1,006 | 1,101 |
+| n8n | 12.826 | 2.802 | **4.58** | 1,139 | 1,221 |
 
-**One-file sync** (edit one file, `codegraph sync`), Node, 2026-12-25:
-
-| Corpus | Upstream | Fork | Upstream / fork |
-|---|---:|---:|---:|
-| gin | 0.370 s | 0.300 s | **1.24×** |
-| Alamofire | 0.405 s | 0.299 s | **1.35×** |
-| pretix | 1.715 s | 0.933 s | 1.84×, no clear change |
-| CPython | 5.502 s | 2.276 s | **2.42×** |
-| discourse | 1.589 s | 1.028 s | **1.55×** |
-| supabase | 7.246 s | 2.718 s | **2.67×** |
-| n8n | 13.242 s | 3.498 s | **3.79×** |
-
-Every gap but pretix's clears its run-to-run spread. There, one upstream run took 2.70 s; the other seven took 1.70 to 1.96 s, and all eight fork runs 0.90 to 0.97 s. The timed edit appends an assignment that is not valid Go, so the gin row times an edit with a syntax error, on both sides. Discourse was slower than upstream in later fork builds until [#625](https://github.com/bompus/codegraph/pull/625): the pass that types Ruby method parameters from their call sites, ported from upstream ([colbymchenry/codegraph#3195](https://github.com/colbymchenry/codegraph/pull/3195)), read the whole project again whenever an edit added, renamed or removed a top-level variable. A local variable no longer triggers that.
+The timed edit appends an assignment that is not valid Go, so the gin row times an edit with a syntax error, on both sides.
 
 Both builds rebuild the links inferred from events, callbacks and function pointers after a sync, so a sync ends with the graph a full index would build ([colbymchenry/codegraph#1988](https://github.com/colbymchenry/codegraph/issues/1988)). Upstream reruns every inference pass inside each sync that touches an inferred link; the fork reruns the same passes a full index runs once edits pause. `CODEGRAPH_SYNC_RESYNTHESIS=0` turns the fork's rebuild off, trading it for stale inferred links.
 
-**MCP server** on n8n (`codegraph serve --mcp`; memory and CPU summed over the server and the daemon), Node, 2026-11-01, fork `8313e9a0` against upstream `cd04b21a`; not re-run since. This table uses the existing process-tree harness (`scripts/benchmarks/runtime/mcp-bench.mjs`), not Hyperfine; the required runners cannot measure per-query MCP latency, concurrent explores, process-tree memory/CPU or the watcher sync. It is a separate measurement from the Hyperfine index/sync figures:
+**MCP server** on n8n (`codegraph serve --mcp`; memory and CPU summed over the server and the daemon), Node, 2026-12-26, mean of two runs per side with [`mcp-bench.mjs`](scripts/benchmarks/runtime/mcp-bench.mjs):
 
-| | Upstream | Fork |
+| Measurement | Upstream | Fork |
 |---|---:|---:|
-| `initialize` answered | 120 ms | 62 ms |
-| Start to first explore answer | 2.85 s | 2.75 s |
-| Explore, warm median | 244 ms | 142 ms |
-| Explore, p90 | 286 ms | 186 ms |
-| 8 explores at once | 2.40 s | 1.89 s |
-| Memory while busy | 3.66 GiB | 2.97 GiB |
-| Edited file re-indexed by the watcher | 676 ms | 754 ms |
-| Memory at idle | 4.31 GiB | 2.08 GiB |
-| CPU at idle, share of one core | 0.38% | 0.19% |
+| `initialize` answered, ms ↓ | 90 | 59 |
+| Start to first explore answer, ms ↓ | 2,551 | 1,970 |
+| Explore, warm median, ms ↓ | 210 | 123 |
+| Explore, warm p90, ms ↓ | 256 | 156 |
+| 8 explores at once, ms ↓ | 1,833 | 838 |
+| Text in 12 answers, characters ↓ | 289,382 | 42,216 |
+| Edited file re-indexed by the watcher, ms ↓ | 718 | 666 |
+| Memory while busy, GiB ↓ | 4.19 | 2.52 |
+| Memory at idle, GiB ↓ | 3.54 | 1.30 |
+| CPU at idle, % of one core ↓ | 0.03 | 0.03 |
 
-The idle row is the process tree's RSS at the harness's idle sample, 70 s after the last query. The same measure across runs: **3.58 GiB** on 2026-10-27 (`bc27fdb4`, the old README row), **4.21 GiB** on 2026-10-28 (`5784e289`, the clean re-measure), **19.7 GiB** on 2026-10-30 (`a9dc5a61`, a real regression), **2.13 GiB** in the first 2026-10-31 run (`cf2a37a5`, #593), **2.19 GiB** at the 2026-10-31 run (`c63e3d7c`) and **2.08 GiB** on 2026-11-01 (`8313e9a0`). The “20 GB → 2 GB” statement is the 2026-10-30 to 2026-10-31 change on this harness, not a different definition from the earlier rows.
+By default the fork's `codegraph_explore` answers with a compact map and upstream's with source, so the explore rows compare what an agent gets by default, not equal work. The watcher row is too close to call.
 
-**CLI startup** on gin (`hyperfine`, mean of 20 runs). Fork columns re-measured 2026-11-02 at `671171d4` (Node 24.22.2 / Bun 1.4.4); the upstream column is from 2026-10-27 at `69af19ac`.
+**Command startup** on gin, mean of 20 Hyperfine runs, 2026-12-26; the last column runs the fork on Bun 1.5.0:
 
-| Command | Upstream, Node | Fork, Node | Fork, Bun |
-|---|---|---|---|
-| `codegraph --version` | 73 ms | 37 ms | 23 ms |
-| `codegraph status` | 166 ms | 119 ms | 77 ms |
-| `codegraph explore "<query>"` | 220 ms | 114 ms | 72 ms |
+| Command | Upstream, Node, ms ↓ | Fork, Node, ms ↓ | Fork, Bun, ms ↓ |
+|---|---:|---:|---:|
+| `codegraph --version` | 68 | 37 | 20 |
+| `codegraph status` | 154 | 119 | 71 |
+| `codegraph explore "<query>"` | 182 | 119 | 70 |
 
-**Bun.** Re-measured 2026-11-02 at `671171d4` (Bun 1.4.4 against Node 24.22.2, same build): Bun indexes faster where the gap clears the spread — Alamofire 20%, discourse 11%, supabase 7%, n8n 5% — with gin, pretix and CPython no clear change; one-file sync is 17–31% faster on all seven; MCP idle memory is 38% lower on gin and 60% lower on n8n; and CLI startup is 35–38% faster. Peak memory while indexing is higher in Bun on the four largest projects, by 7% on CPython, 14% on discourse, 18% on supabase and 19% on n8n, reported as [oven-sh/bun#51765](https://github.com/oven-sh/bun/issues/51765); it is lower on gin, Alamofire and pretix. The [2026-11-02 Bun re-measure](docs/benchmarks/fork-vs-upstream-node-bun-2026-11-02.md) has the tables, spreads and admission receipt.
+**Bun.** Re-measured 2026-11-02 at `671171d4` (Bun 1.4.4 against Node 24.22.2, same build): Bun indexes faster where the gap clears the spread — Alamofire 20%, discourse 11%, supabase 7%, n8n 5% — with gin, pretix and CPython no clear change; one-file sync is 17–31% faster on all seven; and MCP idle memory is 38% lower on gin and 60% lower on n8n (newer startup figures are in the table above). Peak memory while indexing is higher in Bun on the four largest projects, by 7% on CPython, 14% on discourse, 18% on supabase and 19% on n8n, reported as [oven-sh/bun#51765](https://github.com/oven-sh/bun/issues/51765); it is lower on gin, Alamofire and pretix. The [2026-11-02 Bun re-measure](docs/benchmarks/fork-vs-upstream-node-bun-2026-11-02.md) has the tables, spreads and admission receipt.
 
 Measured separately:
 
@@ -303,9 +294,8 @@ They measure questions about unfamiliar code. On 28 real code changes, Claude Op
 
 ### What it costs
 
-- **Fewer edges on some projects:** 19% fewer on pretix, 10% fewer on discourse, 6% fewer on supabase and 3% fewer on CPython. Part of that is links the fork declines because it cannot confirm them, some of which were correct.
-- **More memory while indexing the smaller projects:** the fork's full index peaks higher on Alamofire (+125%), gin (+106%) and pretix (+42%), because of the in-process resolver-pool workers used on small and mid-size projects.
-- **MCP watcher sync:** the daemon's one-file re-index on n8n is 11% slower (754 ms against 676 ms on 2026-11-01, two runs per side) because it also runs the deferred synthesized-edge refresh; the CLI one-file sync is not slower on any of the seven corpora.
+- **Fewer edges on some projects:** 11% fewer on pretix and 2% fewer on CPython, although the fork also counts the links in Markdown. Part of that is links the fork declines because it cannot confirm them, some of which were correct.
+- **More memory while indexing the smaller projects:** the fork's full index peaks higher on Alamofire (+107%), gin (+84%) and pretix (+66%), because of the in-process resolver-pool workers used on small and mid-size projects. On discourse it peaks 11% higher.
 
 ---
 
@@ -575,7 +565,7 @@ agent writes src/Widget.ts
 
 **Verify any time** with `codegraph status` (CLI). If anything is pending, you'll see a `### Pending sync:` section naming the files and their edit age.
 
-The handful of cases where manual `codegraph sync` makes sense: the watcher is disabled (sandboxed environments, or `CODEGRAPH_NO_DAEMON=1`), or you're scripting against the index outside an agent session and want a pre-flight sync at the start of your script.
+The handful of cases where manual `codegraph sync` makes sense: the watcher is disabled (sandboxed environments, or `CODEGRAPH_NO_WATCH=1`), or you're scripting against the index outside an agent session and want a pre-flight sync at the start of your script.
 
 → Full deep-dive in [Guides → Indexing a Project](https://colbymchenry.github.io/codegraph/guides/indexing/#stay-fresh-automatically).
 
