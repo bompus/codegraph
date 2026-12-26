@@ -297,6 +297,8 @@ The precision gain comes mostly from declining uncertain links rather than resol
 
 The [benchmark](#benchmark-results) and [speed](#built-for-speed--the-rust-kernel) sections further down are upstream's own measurements of upstream builds; the fork has not re-run them.
 
+They measure questions about unfamiliar code. On 28 real code changes, Claude Opus 5.6 and GPT-6.3 Astra read about 10% less text with the `codegraph` command, but finished about as fast and about as often as without it ([figures and limits](docs/benchmarks/agents-real-changes-2026-12-25.md)).
+
 ### What it costs
 
 - **Fewer edges on some projects:** 19% fewer on pretix, 10% fewer on discourse, 6% fewer on supabase and 3% fewer on CPython. Part of that is links the fork declines because it cannot confirm them, some of which were correct.
