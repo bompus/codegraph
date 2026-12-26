@@ -29,7 +29,7 @@ describe('large-corpus regression fixes', () => {
   it('records an oversized file during a fresh index so sync does not retry it (#1557)', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-skipped-file-'));
     try {
-      fs.writeFileSync(path.join(dir, 'oversized.py'), 'value = 1\n'.repeat(120_000));
+      fs.writeFileSync(path.join(dir, 'oversized.py'), 'value = 1\n'.repeat(480_000));
       const cg = await CodeGraph.init(dir, { silent: true });
       const indexed = await cg.indexAll();
       expect(indexed.filesSkipped).toBe(1);
@@ -45,7 +45,7 @@ describe('large-corpus regression fixes', () => {
   it('records an oversized file through the single-file indexing path (#1557)', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-single-skipped-file-'));
     try {
-      fs.writeFileSync(path.join(dir, 'oversized.py'), 'value = 1\n'.repeat(120_000));
+      fs.writeFileSync(path.join(dir, 'oversized.py'), 'value = 1\n'.repeat(480_000));
       const cg = await CodeGraph.init(dir, { silent: true });
       const indexed = await cg.indexFiles(['oversized.py']);
       expect(indexed.filesSkipped).toBe(1);

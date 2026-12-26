@@ -7,8 +7,7 @@
  * Through the index: a method call goes to the type the declaration around it names, and a
  * closure's parameter shadows the outer one for the closure's own calls.
  *
- * The growth cases index one Go file of about 0.12 MB and one of about 0.96 MB (a file over
- * 1 MB is not indexed), in the three shapes
+ * The growth cases index one Go file of about 0.12 MB and one of about 0.96 MB, in the three shapes
  * of the same-name index (`local`, `param`, `subtest`). Each call must have found its method, and
  * the larger file, eight times the smaller, must cost no more than ten times the smaller (the
  * smaller counted as at least half a second; a cost that grows with the size costs about eight

@@ -84,12 +84,12 @@ func (m *Meta) Unmarshal(dAtA []byte) error { return nil }
 
 func (m *Meta) Describe() string { return "" }
 `,
-    // Over the index's 1 MB limit, so none of it is read: Item's own
+    // Over the index's 4 MB limit, so none of it is read: Item's own
     // Unmarshal is missing from the graph.
     'model/generated.pb.go': `package model
 
 func (i *Item) Unmarshal(dAtA []byte) error { return nil }
-${'// generated padding, never read by the indexer\n'.repeat(24_000)}`,
+${'// generated padding, never read by the indexer\n'.repeat(96_000)}`,
     'caller/caller.go': `package caller
 
 import (

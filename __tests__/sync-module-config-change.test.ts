@@ -438,7 +438,7 @@ describe('a sync follows a module-config change (#2977)', () => {
   }, 240_000);
 
   it('a package.json over the source size limit has no main, for resolution and for the snapshot', async () => {
-    const { root, graph, full } = await syncEdit(FOLDER, { 'lib/package.json': JSON.stringify({ main: 'b.js', pad: 'x'.repeat(1024 * 1024) }) });
+    const { root, graph, full } = await syncEdit(FOLDER, { 'lib/package.json': JSON.stringify({ main: 'b.js', pad: 'x'.repeat(4 * 1024 * 1024) }) });
     expect(callTargets(graph, 'go')).toEqual(['lib/index.js::a']);
     expect(stateOf(root, graph)).toEqual(full);
     const db = DatabaseConnection.open(getDatabasePath(root));

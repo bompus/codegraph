@@ -7,6 +7,7 @@
  * of docs/design/kernel-only-extraction-plan.md).
  */
 
+import { MAX_SOURCE_FILE_SIZE_BYTES } from '../file-limits';
 import type { ExtractionError, Language } from '../types';
 import { parseSourceTreeSync, type TreeNode } from './parse-tree';
 import * as fs from 'fs';
@@ -854,13 +855,21 @@ export function isFileLevelOnlyLanguage(language: Language): boolean {
 }
 
 /**
+ * Whether a file was left out for its size by an engine with a lower limit and
+ * is within this one's: its row matches the file on disk, and it was never read.
+ */
+export function fitsRaisedLimit(file: { size: number; errors?: ReadonlyArray<{ code?: string }> }): boolean {
+  return file.size <= MAX_SOURCE_FILE_SIZE_BYTES && (file.errors ?? []).some((e) => e.code === 'size_exceeded');
+}
+
+/**
  * Whether a tracked file is missing from the graph for its size: the one place
  * that decides which files the "over the size limit" lines name. Not one of a
- * file-level language: it has no symbols to miss, and a lock file of over 1 MB
+ * file-level language: it has no symbols to miss, and a lock file of over 4 MB
  * would be named on every run.
  */
-export function isLeftOutForSize(file: { language: Language; errors?: Array<{ code?: string }> }): boolean {
-  return !isFileLevelOnlyLanguage(file.language) && (file.errors ?? []).some((e) => e.code === 'size_exceeded');
+export function isLeftOutForSize(file: { language: Language; size: number; errors?: Array<{ code?: string }> }): boolean {
+  return !isFileLevelOnlyLanguage(file.language) && !fitsRaisedLimit(file) && (file.errors ?? []).some((e) => e.code === 'size_exceeded');
 }
 
 /**
