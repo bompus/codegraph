@@ -1095,35 +1095,44 @@ async function holdProjectForIndexing(projectPath: string, quiet = false): Promi
   const rebuild = tryAcquireWriterLock(projectPath, 'rebuild', 'rebuild.pid');
   if (rebuild.kind === 'taken') throw new Error('Another process is already building this index.');
   try {
-    // A live MCP daemon keeps SQLite handles open. Verify it by its socket
-    // before stopping it so a stale pidfile can never signal another process.
-    // A lock left naming a process that isn't CodeGraph is cleared (#2770).
-    const { stopDaemonAt, daemonStopFailureMessage } = await import('../mcp/daemon-registry');
-    const realRoot = fs.realpathSync(projectPath);
-    const daemonStop = await stopDaemonAt(realRoot, { preserveUnverified: true });
-    if (daemonStop.outcome === 'unverified' || daemonStop.outcome === 'still-running') {
-      throw new Error(await daemonStopFailureMessage(realRoot, daemonStop));
-    }
-
     // Keep the writer slot through recreation AND indexing. A reconnecting
     // proxy/daemon must not open the replacement database halfway through.
     // A direct-mode or fallback server is the MCP host's own process, so it is
     // never stopped: it sees rebuild.pid, closes the index and lets the slot
     // go, and comes back once the index is built. So does any server holding
     // the project as one it opened by `projectPath`. Wait a bounded time for it.
-    const waitMs = rebuildHandoverWaitMs();
-    const writer = await acquireWriterLockForRebuild(projectPath, waitMs, (holder) => {
-      if (!quiet) {
-        info(`Waiting up to ${Math.round(waitMs / 1000)}s for the CodeGraph server with PID ${holder.pid} (${holder.mode} mode) to step aside for the rebuild...`);
-      }
-    });
-    if (writer.kind === 'taken') {
+    const takeWriterSlot = async (): Promise<void> => {
+      const waitMs = rebuildHandoverWaitMs();
+      const writer = await acquireWriterLockForRebuild(projectPath, waitMs, (holder) => {
+        if (!quiet) {
+          info(`Waiting up to ${Math.round(waitMs / 1000)}s for the CodeGraph server with PID ${holder.pid} (${holder.mode} mode) to step aside for the rebuild...`);
+        }
+      });
+      if (writer.kind !== 'taken') return;
       const held = writerLockHeldMessage(writer.existing, writer.pidPath);
       throw new Error(writerBlockingRebuild(projectPath)
         ? `${held}. It did not step aside for the rebuild within ${Math.round(waitMs / 1000)}s: it may be a CodeGraph server ` +
           'older than this one, which never steps aside, or one still finishing a long tool call or sync.'
         : held);
+    };
+
+    // A live MCP daemon keeps SQLite handles open. Verify it by its socket
+    // before stopping it so a stale pidfile can never signal another process.
+    // A lock left naming a process that isn't CodeGraph is cleared (#2770).
+    const { stopDaemonAt, daemonStopFailureMessage } = await import('../mcp/daemon-registry');
+    const realRoot = fs.realpathSync(projectPath);
+    let daemonStop = await stopDaemonAt(realRoot, { preserveUnverified: true });
+    if (daemonStop.outcome === 'unverified' && writerBlockingRebuild(projectPath)) {
+      // What a crashed daemon left can only be cleared with the slot free, and
+      // the server that took over from it holds that slot until it steps aside.
+      await takeWriterSlot();
+      releaseWriterLock(projectPath);
+      daemonStop = await stopDaemonAt(realRoot, { preserveUnverified: true });
     }
+    if (daemonStop.outcome === 'unverified' || daemonStop.outcome === 'still-running') {
+      throw new Error(await daemonStopFailureMessage(realRoot, daemonStop));
+    }
+    await takeWriterSlot();
   } catch (err) {
     releaseWriterLock(projectPath, 'rebuild.pid');
     throw err;

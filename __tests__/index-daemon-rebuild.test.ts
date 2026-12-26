@@ -5,6 +5,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { CodeGraph } from '../src';
 import { stopDaemonAt, isProcessAlive } from '../src/mcp/daemon-registry';
+import { encodeLockInfo, getDaemonPidPath } from '../src/mcp/daemon-paths';
 import { MCPEngine } from '../src/mcp/engine';
 import { getWriterPidPath, readWriterLock, releaseWriterLock, tryAcquireWriterLock } from '../src/mcp/writer-lock';
 import { recordedPids, recordSpawns, removeSpawnLog } from './daemon-candidates';
@@ -330,6 +331,20 @@ it('steps aside for `codegraph index` when a launcher serves the project in-proc
   const server = start(['serve', '--mcp', '--path', root], { CODEGRAPH_DAEMON_RETRY_MS: '0' }, [REFUSE_DAEMON_SPAWNS]);
   await stepsAsideAndComesBack(server, 'fallback');
   expect(server.errors()).toContain('serving this session in-process');
+}, 120000);
+
+it('waits for the server that took over from a crashed daemon, whose lock file is still there', async () => {
+  const server = start(['serve', '--mcp', '--path', root], { CODEGRAPH_NO_DAEMON: '1' });
+  send(server, 1, 'initialize', { protocolVersion: '2024-11-05', capabilities: {},
+    clientInfo: { name: 'rebuild-test', version: '1' } });
+  await response(server, 1);
+  await until(() => readWriterLock(root)?.pid === server.child.pid && readWriterLock(root)?.ready, 30000);
+  const gone = spawnSync(process.execPath, ['-e', '']).pid;
+  fs.writeFileSync(getDaemonPidPath(root), encodeLockInfo({ pid: gone, version: '1.0.0', socketPath: path.join(root, 'gone.sock'), startedAt: Date.now() }));
+  const index = start(['index']);
+  await until(() => index.child.exitCode !== null, 60000);
+  expect(index.child.exitCode, index.output() + index.errors()).toBe(0);
+  expect(fs.existsSync(getDaemonPidPath(root))).toBe(false);
 }, 120000);
 
 it('a launcher that looks for a daemon again during the rebuild goes on serving other projects', async () => {
