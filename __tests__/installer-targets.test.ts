@@ -5893,7 +5893,7 @@ describe('Installer — a config that is JSON but not an object', () => {
     { bytes: '{ "other": 1 }\n', backup: false, other: 1 },
   ];
 
-  for (const id of ['copilot-cli', 'claude', 'cursor', 'gemini', 'kiro', 'antigravity']) {
+  for (const id of ['copilot-cli', 'claude', 'cursor', 'gemini', 'kiro', 'antigravity', 'devin']) {
     const target = getTarget(id)!;
     let expectedEntry: unknown;
 
