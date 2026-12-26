@@ -115,3 +115,62 @@ describe('README and docs site list what the code offers', () => {
     expect({ unlinked, orphaned }).toEqual({ unlinked: [], orphaned: [] });
   });
 });
+
+/** The body rows of the first table after `marker`, cells trimmed, bold and notes removed. */
+function tableAfter(doc: string, marker: string): string[][] {
+  const start = doc.indexOf(marker);
+  if (start < 0) throw new Error(`no "${marker}"`);
+  const lines = doc.slice(start).split(/\r?\n/);
+  const first = lines.findIndex((l) => l.startsWith('|'));
+  const rows = [];
+  for (const line of lines.slice(first + 2)) {
+    if (!line.startsWith('|')) break;
+    rows.push(line.split('|').slice(1, -1).map((c) => c.replace(/\*\*/g, '').trim()));
+  }
+  return rows;
+}
+
+describe('README speed figures are the ones on the benchmark page', () => {
+  const page = README.match(/Method, spreads, graph sizes and limits are in \[`(docs\/benchmarks\/[\w.-]+)`\]/)?.[1];
+  const measured = README.match(/Current upstream `main` \(`([0-9a-f]+)`\) against the current fork \(`([0-9a-f]+)`\)/);
+  const number = (cell: string): number => Number.parseFloat(cell.replace(/,/g, ''));
+  /** `short` is `long` with fewer digits. */
+  const rounds = (short: string, long: string): boolean => {
+    const digits = short.match(/^[\d,]+(?:\.(\d+))?/)?.[1]?.length ?? 0;
+    return Math.abs(number(short) - number(long)) <= 0.5 * 10 ** -digits + 1e-9;
+  };
+
+  it('names its page and commits, on the page and under the chart too', () => {
+    expect(page).toBeDefined();
+    expect(measured).not.toBeNull();
+    const doc = read(page!);
+    for (const commit of measured!.slice(1)) {
+      expect(doc).toContain(commit);
+      expect(README.match(/^\*\d{4}-\d{2}-\d{2} Node run, .*$/m)?.[0]).toContain(commit);
+    }
+  });
+
+  it('full index', () => {
+    const rows = tableAfter(read(page!), '## Full index');
+    const readme = tableAfter(README, '**Full index** (`codegraph init`), Node');
+    expect(readme).toHaveLength(rows.length);
+    readme.forEach(([name, upstream, fork], i) => {
+      const [corpus, u, f, , , uMem, fMem] = rows[i]!;
+      expect(name!.startsWith(corpus!), name).toBe(true);
+      const [uTime, uPeak] = upstream!.split(/,\s(?=\d)/);
+      const [fTime, fPeak] = fork!.split(/,\s(?=\d)/);
+      for (const [short, long] of [[uTime, u], [fTime, f], [uPeak, uMem], [fPeak, fMem]] as Array<[string, string]>) {
+        expect(rounds(short, long), `${corpus}: README ${short}, page ${long}`).toBe(true);
+      }
+    });
+  });
+
+  it('one-file sync', () => {
+    const rows = tableAfter(read(page!), '## One-file sync');
+    const readme = tableAfter(README, '**One-file sync** (edit one file');
+    expect(readme).toHaveLength(rows.length);
+    readme.forEach((cells, i) => {
+      for (const c of [1, 2, 3]) expect(rounds(cells[c]!, rows[i]![c]!), `${rows[i]![0]}: README ${cells[c]}, page ${rows[i]![c]}`).toBe(true);
+    });
+  });
+});
