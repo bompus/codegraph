@@ -153,7 +153,8 @@ function writeThenRename(filePath: string, content: string, createFolder: boolea
   try {
     // A config can hold tokens: the copy that replaces it has its permissions
     // from the first byte. One left by a run that died could have others.
-    const mode = fs.statSync(filePath, { throwIfNoEntry: false })?.mode;
+    // (Windows has only a read-only flag there, which would get in the way.)
+    const mode = process.platform === 'win32' ? undefined : fs.statSync(filePath, { throwIfNoEntry: false })?.mode;
     fs.rmSync(tmpPath, { force: true });
     fs.writeFileSync(tmpPath, content, { flag: 'wx', mode: mode === undefined ? 0o666 : mode & 0o777 });
     if (mode !== undefined) fs.chmodSync(tmpPath, mode & 0o777); // what the umask took away
