@@ -269,7 +269,8 @@ impl KernelResolver {
         for file in files {
             let Some(source) = self.read_file(&file) else { continue; };
             let lines = source.cpp_code_lines();
-            let indexes: Vec<_> = if file == r.file_path { (0..(r.line.max(0) as usize).min(lines.len())).rev().collect() } else { (0..lines.len()).collect() };
+            let mut indexes = source.cpp_code_lines_with_word(receiver, if file == r.file_path { r.line.max(0) as usize } else { lines.len() });
+            if file == r.file_path { indexes.reverse(); }
             let classes = self.nodes_in_file(&file)?;
             for i in indexes {
                 let line = lines[i].as_str();

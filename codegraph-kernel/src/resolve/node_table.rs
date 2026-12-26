@@ -554,7 +554,11 @@ impl KBinding {
 pub(super) struct Bindings {
     rows: Vec<KBinding>,
     by_name: std::cell::OnceCell<HashMap<String, NameScopes>>,
+    rows_of: std::cell::OnceCell<HashMap<String, Vec<u32>>>,
 }
+
+/// Rows from which a file's bindings are looked up by name.
+const INDEXED_ROWS: usize = 256;
 
 /// A name's rows by where their scopes start, and a tree of their greatest
 /// ends: `ends[size + k]` is the `k`th's, `ends[i]` the greater of `ends[2 * i]`
@@ -574,13 +578,30 @@ impl std::ops::Deref for Bindings {
 
 impl Bindings {
     pub(super) fn new(rows: Vec<KBinding>) -> Self {
-        Self { rows, by_name: Default::default() }
+        Self { rows, by_name: Default::default(), rows_of: Default::default() }
+    }
+
+    /// The rows of `name`, in order.
+    pub(super) fn named<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a KBinding> {
+        let indexed = (self.rows.len() >= INDEXED_ROWS)
+            .then(|| self.rows_of.get_or_init(|| {
+                let mut rows_of: HashMap<String, Vec<u32>> = HashMap::new();
+                for (k, row) in self.rows.iter().enumerate() {
+                    match rows_of.get_mut(row.name.as_str()) {
+                        Some(rows) => rows.push(k as u32),
+                        None => drop(rows_of.insert(row.name.clone(), vec![k as u32])),
+                    }
+                }
+                rows_of
+            }).get(name).map_or(&[][..], Vec::as_slice));
+        let all = if indexed.is_some() { &[][..] } else { &self.rows[..] };
+        indexed.unwrap_or_default().iter().map(|&k| &self.rows[k as usize]).chain(all.iter().filter(move |r| r.name == name))
     }
 
     /// The rows of `name` whose scope holds `line`, in the order of the rows.
     pub(super) fn around(&self, name: &str, line: i64) -> Vec<&KBinding> {
         let holds = |r: &KBinding| r.scope_start <= line && line <= r.scope_end;
-        if self.rows.len() < 256 {
+        if self.rows.len() < INDEXED_ROWS {
             return self.rows.iter().filter(|r| r.name == name && holds(r)).collect();
         }
         let by_name = self.by_name.get_or_init(|| {
@@ -622,6 +643,59 @@ impl Bindings {
         }
         found.sort_unstable();
         found.into_iter().map(|k| &self.rows[k]).collect()
+    }
+}
+
+/// A file's imports, looked up by the name each binds: every reference of the
+/// file asks, and a file can have thousands.
+pub(super) struct Imports {
+    rows: Vec<KImport>,
+    by_name: std::cell::OnceCell<HashMap<String, Vec<u32>>>,
+}
+
+impl std::ops::Deref for Imports {
+    type Target = [KImport];
+    fn deref(&self) -> &[KImport] {
+        &self.rows
+    }
+}
+
+impl Imports {
+    pub(super) fn new(rows: Vec<KImport>) -> Self {
+        Self { rows, by_name: Default::default() }
+    }
+
+    fn places(&self, name: &str) -> &[u32] {
+        self.by_name.get_or_init(|| {
+            let mut by_name: HashMap<String, Vec<u32>> = HashMap::new();
+            for (k, import) in self.rows.iter().enumerate() {
+                by_name.entry(import.local_name.clone()).or_default().push(k as u32);
+            }
+            by_name
+        }).get(name).map_or(&[], Vec::as_slice)
+    }
+
+    /// The imports that bind `name`, in order.
+    pub(super) fn named(&self, name: &(impl AsRef<str> + ?Sized)) -> std::vec::IntoIter<&KImport> {
+        let name = name.as_ref();
+        if self.rows.len() < 16 {
+            return self.rows.iter().filter(|m| m.local_name == name).collect::<Vec<_>>().into_iter();
+        }
+        self.places(name).iter().map(|&k| &self.rows[k as usize]).collect::<Vec<_>>().into_iter()
+    }
+
+    /// The imports a reference to `path` can go through, in order: those that
+    /// bind it, or what stands before one of its dots.
+    pub(super) fn reaching(&self, path: &str) -> Vec<&KImport> {
+        if self.rows.len() < 16 {
+            return self.rows.iter()
+                .filter(|m| path.strip_prefix(m.local_name.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with('.')))
+                .collect();
+        }
+        let mut places: Vec<u32> = path.match_indices('.').map(|(at, _)| &path[..at]).chain([path])
+            .flat_map(|name| self.places(name)).copied().collect();
+        places.sort_unstable();
+        places.into_iter().map(|k| &self.rows[k as usize]).collect()
     }
 }
 

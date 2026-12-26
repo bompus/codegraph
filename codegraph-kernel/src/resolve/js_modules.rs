@@ -24,7 +24,7 @@ impl KernelResolver {
         let name = r.reference_name.as_str();
         if !matches!(r.reference_kind.as_str(), "calls" | "instantiates") || !is_js_family(&r.language)
             || !JS_STANDARD_GLOBALS.contains(name) || !(is_ts_js_file(&r.file_path) || is_component_file(&r.file_path))
-            || self.import_mappings(&r.file_path)?.iter().any(|m| m.local_name == name)
+            || self.import_mappings(&r.file_path)?.named(&name).any(|m| m.local_name == name)
             || !self.is_js_module_code(r)
             || !self.is_js_written_bare(r)?
         {

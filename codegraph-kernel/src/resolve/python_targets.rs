@@ -355,7 +355,7 @@ impl KernelResolver {
     /// more places than one of that scope, each of which may be what ran.
     fn python_bound_def(&mut self, name: &str, binding: &KBinding, site: &ResolveRefIn) -> Res<Option<Arc<KNode>>> {
         let rows = self.bindings(&site.file_path)?;
-        let same = rows.iter().filter(|b| b.name == name && b.scope_start == binding.scope_start && b.scope_end == binding.scope_end);
+        let same = rows.named(name).filter(|b| b.scope_start == binding.scope_start && b.scope_end == binding.scope_end);
         if same.filter(|b| !self.python_annotation_only(b, site)).count() > 1 {
             return Ok(None);
         }
@@ -443,7 +443,7 @@ impl KernelResolver {
             return Ok(false);
         }
         let (root, path) = decorator.split_once('.').map_or((decorator.as_str(), None), |(root, path)| (root, Some(path)));
-        let Some(import) = self.import_mappings(file)?.iter().find(|m| m.local_name == root).cloned() else { return Ok(false) };
+        let Some(import) = self.import_mappings(file)?.named(&root).find(|m| m.local_name == root).cloned() else { return Ok(false) };
         // (Nor one a class or a def around it binds.)
         if self.receiver_binding(root, site)?.is_some_and(|binding| binding.kind != "import") { return Ok(false); }
         let name = path.map_or(import.exported_name.as_str(), |path| path.rsplit('.').next().unwrap_or(path));

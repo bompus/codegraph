@@ -381,6 +381,13 @@ impl KernelResolver {
                     if hit.is_some() {
                         break;
                     }
+                    // A name on many lines is typed by few of them, found once.
+                    let typing = if candidates.len() >= 64 {
+                        Some(self.pascal_typing_lines(lines, &candidates, &names, pats, preserve, &scope.routines)?)
+                    } else {
+                        None
+                    };
+                    let candidates = typing.as_deref().unwrap_or(&candidates);
                     let begin = candidates.partition_point(|&l| (l as usize) < lo);
                     let end = candidates.partition_point(|&l| l as usize <= hi);
                     for &i in candidates[begin.min(end)..end].iter().rev() {
@@ -500,6 +507,36 @@ impl KernelResolver {
         let name = self.pascal_name_lines(file_path, lines, receiver, &routines)?;
         nested.extend(beside(&name.declared_in, call_idx));
         Ok(PascalReceiverScope { own_from, nested, routines, name })
+    }
+
+    /// Of the lines that hold a receiver's spellings, those that may type one
+    /// of `names`: the rest say nothing wherever the call is.
+    fn pascal_typing_lines(
+        &mut self,
+        lines: &super::SourceFile,
+        candidates: &[u32],
+        names: &[&String],
+        pats: &'static [ReceiverPattern],
+        preserve: bool,
+        routines: &PascalRoutineLines,
+    ) -> Res<Rc<[u32]>> {
+        let key = (names.iter().map(|name| name.as_str()).collect::<Vec<_>>().join("\0"), preserve);
+        if let Some(known) = lines.pascal_typing.borrow().get(&key) {
+            return Ok(known.clone());
+        }
+        let mut typing = Vec::new();
+        for &i in candidates {
+            let mut types = routines.bare_heads.contains_key(&(i as usize));
+            for name in names {
+                types = types
+                    || self.infer_match_line(&lines[i as usize], name, pats, preserve, "pascal")?.is_some()
+                    || self.pascal_listed_receiver_type(&lines[i as usize], name, preserve)?.is_some();
+            }
+            if types { typing.push(i); }
+        }
+        let typing: Rc<[u32]> = typing.into();
+        lines.pascal_typing.borrow_mut().insert(key, typing.clone());
+        Ok(typing)
     }
 
     fn pascal_name_lines(&mut self, file_path: &str, lines: &super::SourceFile, name: &str, routines: &PascalRoutineLines) -> Res<Rc<PascalName>> {
@@ -794,7 +831,7 @@ impl KernelResolver {
             }
         }
         if !factory_files.contains(&site.file_path.as_str()) && self.declares_type(&site.file_path, bare)? {
-            let own = self.import_mappings(&site.file_path)?.iter().any(|m| m.local_name == bare);
+            let own = self.import_mappings(&site.file_path)?.named(&bare).any(|m| m.local_name == bare);
             if !own {
                 return Ok(None);
             }
@@ -820,7 +857,7 @@ impl KernelResolver {
         }
         Ok(self
             .import_mappings(file)?
-            .iter()
+            .named(&name)
             .any(|m| m.local_name == name && m.exported_name == name && !m.is_namespace))
     }
 
@@ -1041,7 +1078,7 @@ impl KernelResolver {
         }
         let call_idx = (r.line - 1).clamp(0, lines.len() as i64 - 1) as usize;
         let escaped = regex::escape(receiver);
-        for i in (0..=call_idx).rev() {
+        for i in lines.lines_with_word(receiver, call_idx + 1).into_iter().rev() {
             let line = &lines[i];
             if line.is_empty() || !has_word(line, receiver) {
                 continue;
@@ -1263,7 +1300,7 @@ fn go_bare_result(
     pub(super) fn imported_fqn_of(&mut self, type_name: &str, r: &ResolveRefIn) -> Res<Option<String>> {
         let imported = self
             .import_mappings(&r.file_path)?
-            .iter()
+            .named(&type_name)
             .find(|i| i.local_name == type_name)
             .map(|i| i.source.clone());
         if imported.is_some() || r.language != "java" {

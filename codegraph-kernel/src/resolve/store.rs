@@ -129,7 +129,7 @@ impl KernelResolver {
             let mut binding_site = r.clone().naming(&callee_name, "calls");
             binding_site.line = code[..at].bytes().filter(|b| *b == b'\n').count() as i64 + 1;
             let mappings = self.import_mappings(&r.file_path)?;
-            let imported = mappings.iter().any(|m| m.local_name == callee_name);
+            let imported = mappings.named(&callee_name).any(|m| m.local_name == callee_name);
             let callee = if imported {
                 self.resolve_via_import(&binding_site)?.map(|c| c.node)
             } else {
@@ -248,7 +248,7 @@ impl KernelResolver {
         let Some(lines) = self.read_file(&r.file_path) else {
             return Ok(None);
         };
-        if !lines.text().contains(".getState") {
+        if !lines.holds(".getState") {
             return Ok(None);
         }
         let start = (self.enclosing_scope_start_line(&r.file_path, &r.language, r.line)? - 1).max(0)
@@ -290,7 +290,7 @@ impl KernelResolver {
         let Some(lines) = self.read_file(&r.file_path) else {
             return Ok(None);
         };
-        if !lines.text().contains("=>") {
+        if !lines.holds("=>") {
             return Ok(None);
         }
         let names = match self.selector_names_memo.get(&r.file_path) {

@@ -2055,7 +2055,7 @@ if inferred.is_none() && r.language == "dart" {
     /// imports? Used only to rule candidates out, never to pick one.
     fn is_import_bound_receiver(&mut self, receiver: &str, r: &ResolveRefIn) -> Res<bool> {
         let root = receiver.split('.').next().unwrap_or("");
-        Ok(!root.is_empty() && self.import_mappings(&r.file_path)?.iter().any(|i| i.local_name == root))
+        Ok(!root.is_empty() && self.import_mappings(&r.file_path)?.named(&root).any(|i| i.local_name == root))
     }
 
     /// Java/Kotlin field receiver inference — non-exclusive: `Some` settles
@@ -2183,7 +2183,7 @@ if inferred.is_none() && r.language == "dart" {
                 }
                 continue;
             }
-            let in_file = self.nodes_in_file(&c.file_path)?;
+            let in_file = self.nodes_named_in_file(&c.file_path, method)?;
             if let Some(mn) = in_file
                 .iter()
                 // An owner segment equal to the class name: `Loud` is not
@@ -2984,7 +2984,7 @@ impl KernelResolver {
         if !written.contains('.') {
             let imported = self
                 .import_mappings(&r.file_path)?
-                .iter()
+                .named(&written)
                 .find(|i| i.local_name == written)
                 .cloned();
             if let Some(imp) = imported {

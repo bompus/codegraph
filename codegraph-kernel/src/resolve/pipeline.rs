@@ -99,7 +99,7 @@ impl KernelResolver {
         let receiver = call.get(1).unwrap().as_str();
         let member = call.get(2).unwrap().as_str();
         let imports = self.import_mappings(&r.file_path)?;
-        let Some(imp) = imports.iter().find(|i| i.local_name == receiver) else {
+        let Some(imp) = imports.named(&receiver).find(|i| i.local_name == receiver) else {
             return Ok(None);
         };
         let imp_source = imp.source.clone();
@@ -177,7 +177,7 @@ impl KernelResolver {
             let head = &name[..separator];
             let imported = self
                 .import_mappings(&r.file_path)?
-                .iter()
+                .named(&head)
                 .find(|i| i.local_name == head)
                 .map(|i| i.source.trim_start_matches('\\').to_string())
                 // PHP aliases resolve case-insensitively (`new field\X()`
@@ -490,7 +490,7 @@ if super::lang_scope::is_dart_member_read(r) {
                             let root = r.reference_name[..dot].to_string();
                             if self
                                 .import_mappings(&r.file_path)?
-                                .iter()
+                                .named(&root)
                                 .any(|m| m.local_name == root)
                             {
                                 if let Some(c) = self.resolve_via_import_member(r)? {
@@ -730,7 +730,7 @@ if super::lang_scope::is_dart_member_read(r) {
                 && self.is_python_import_module(r.clone()) { return Ok(None); }
             if cand.node.kind == "import" { return Ok(None); }
             if is_js_family(&r.language) {
-                let mapping = self.import_mappings(&r.file_path)?.iter().find(|m| m.local_name == r.reference_name).cloned();
+                let mapping = self.import_mappings(&r.file_path)?.named(&r.reference_name).find(|m| m.local_name == r.reference_name).cloned();
                 if let Some(mapping) = mapping {
                     let source = self.resolve_import_path(&mapping.source, &r.file_path, &r.language)?.unwrap_or_else(|| r.file_path.clone());
                     if !self.ts_import_target_visible(&cand.node, &source, r)? { return Ok(None); }
@@ -1071,7 +1071,7 @@ if super::lang_scope::is_dart_member_read(r) {
     fn resolve_ref_inner(&mut self, r: &ResolveRefIn, python_attribute: Option<(bool, Option<String>)>) -> Res<ResolveOutcome> {
         if r.language == "python" && r.reference_kind == "imports" {
             let mappings = self.import_mappings(&r.file_path)?;
-            if let Some(binding) = mappings.iter().find(|m| !m.is_namespace && m.local_name == r.reference_name) {
+            if let Some(binding) = mappings.named(&r.reference_name).find(|m| !m.is_namespace && m.local_name == r.reference_name) {
                 if self.python_module_path(&binding.source, &r.file_path)?.is_none() { return Ok(self.refused()); }
             }
         }
@@ -1230,7 +1230,7 @@ if super::lang_scope::is_dart_member_read(r) {
                 let root = r.reference_name[..dot].to_string();
                 if self
                     .import_mappings(&r.file_path)?
-                    .iter()
+                    .named(&root)
                     .any(|m| m.local_name == root)
                 {
                     if let Some(c) = self.resolve_via_import_member(r)? {
@@ -1413,7 +1413,7 @@ if super::lang_scope::is_dart_member_read(r) {
         // unless the class rebinds the name to it (`get_ip = staticmethod(get_ip)`).
         let self_call = r.language == "python"
             && r.reference_kind == "calls"
-            && self.import_mappings(&r.file_path)?.iter().any(|m| m.local_name == r.reference_name)
+            && self.import_mappings(&r.file_path)?.named(&r.reference_name).any(|m| m.local_name == r.reference_name)
             && self.is_python_self_call(r)?
             && self.python_self_skips_import(r)?;
         let import_cand = if self_call { None } else { probe!(r, "resolve_via_import", self.resolve_via_import(r)?) };

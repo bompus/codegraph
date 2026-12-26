@@ -418,7 +418,7 @@ impl KernelResolver {
                             let mut imported = Vec::new();
                             for n in candidates {
                                 let pkg = self.kotlin_file_scope(&n.file_path).pkg.clone();
-                                if mappings.iter().any(|m| m.local_name == name && m.source == format!("{pkg}.{}", n.name) && m.source == n.qualified_name.replace("::", ".")) && self.kotlin_top_level_visible(&n, &site)? { imported.push(n); }
+                                if mappings.named(&name).any(|m| m.local_name == name && m.source == format!("{pkg}.{}", n.name) && m.source == n.qualified_name.replace("::", ".")) && self.kotlin_top_level_visible(&n, &site)? { imported.push(n); }
                             }
                             if let [only] = imported.as_slice() { member = Some(only.clone()); }
                         }
@@ -552,7 +552,7 @@ impl KernelResolver {
         let call_site = site_at(func, file.text(), &site);
         let bindings = self.bindings(&site.file_path)?;
         if let Some(binding) = innermost_binding(&bindings, "apply", Some(call_site.line)) {
-            if binding.kind != "import" || !self.import_mappings(&site.file_path)?.iter().any(|m| m.local_name == "apply" && m.source == "kotlin.apply") { return Ok(false); }
+            if binding.kind != "import" || !self.import_mappings(&site.file_path)?.named(&"apply").any(|m| m.local_name == "apply" && m.source == "kotlin.apply") { return Ok(false); }
         }
         // A project scope function can return a different type.
         Ok(!self.kotlin_user_member(&receiver.ty, "apply", &site)? && !self.kotlin_user_scope_callee(func, "apply", file.text(), &site)?)

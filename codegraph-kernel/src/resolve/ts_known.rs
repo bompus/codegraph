@@ -52,7 +52,7 @@ impl KernelResolver {
     /// Does `at`'s file import the head of `written` from a package, not a project file?
     pub(super) fn ts_imports_package(&mut self, written: &str, at: &ResolveRefIn) -> Res<bool> {
         let head = written.split('.').next().unwrap_or("").trim().to_string();
-        let Some(binding) = self.import_mappings(&at.file_path)?.iter().find(|m| m.local_name == head).cloned() else { return Ok(false) };
+        let Some(binding) = self.import_mappings(&at.file_path)?.named(&head).find(|m| m.local_name == head).cloned() else { return Ok(false) };
         Ok(self.is_external_import(&binding.source, &at.language, &at.file_path)
             && self.resolve_import_path(&binding.source, &at.file_path, &at.language)?.is_none())
     }
@@ -69,7 +69,7 @@ impl KernelResolver {
         }
         let binding = name.split('.').next().unwrap_or("");
         let mut file = None;
-        if self.import_mappings(&at.file_path)?.iter().any(|i| i.local_name == binding) {
+        if self.import_mappings(&at.file_path)?.named(&binding).any(|i| i.local_name == binding) {
             if let Some(hit) = self.resolve_via_import(&at.clone().naming(&name, "references"))? {
                 if hit.node.kind != "file" && hit.node.file_path != at.file_path {
                     file = Some(hit.node.file_path.clone());
@@ -88,7 +88,7 @@ impl KernelResolver {
     /// `None` when the type isn't imported from outside the project.
     pub(super) fn ts_outside_type_declaration(&mut self, written: &str, type_name: &str, at: &ResolveRefIn) -> Res<Option<Option<String>>> {
         let Some(head) = re!(r"^[A-Za-z_$][A-Za-z0-9_$]*").find(written.trim()).map(|m| m.as_str().to_string()) else { return Ok(None) };
-        let Some(binding) = self.import_mappings(&at.file_path)?.iter().find(|m| m.local_name == head).cloned() else { return Ok(None) };
+        let Some(binding) = self.import_mappings(&at.file_path)?.named(&head).find(|m| m.local_name == head).cloned() else { return Ok(None) };
         if !self.is_out_of_repo_import(&binding.source, &at.file_path, &at.language)? {
             return Ok(None);
         }
@@ -174,7 +174,7 @@ impl KernelResolver {
     /// there, or empty) is not itself.
     pub(super) fn ts_named_type_in(&mut self, written: &str, file: &str, language: &str, from_id: &str, at: &ResolveRefIn) -> Res<TsNamedType> {
         let head = written.split('.').next().unwrap_or("");
-        let mapping = self.import_mappings(file)?.iter().find(|i| i.local_name == head).cloned();
+        let mapping = self.import_mappings(file)?.named(&head).find(|i| i.local_name == head).cloned();
         // A name the file declares is looked up past `from_id` itself.
         let key = (file.to_string(), if mapping.is_some() { format!("{written}\0@{}", at.line) } else { format!("{written}\0{from_id}") });
         if let Some(hit) = self.ts_named_type_memo.get(&key) {
@@ -1154,7 +1154,7 @@ impl KernelResolver {
                 if parts.len() != 2 || &source.text()[parts[0].byte_range()] != name { continue; }
                 let written = &source.text()[parts[1].byte_range()];
                 let Some((head, member)) = written.split_once('.') else { continue };
-                let mapping = self.import_mappings(file)?.iter().find(|m| m.local_name == head && m.is_namespace).cloned();
+                let mapping = self.import_mappings(file)?.named(&head).find(|m| m.local_name == head && m.is_namespace).cloned();
                 if let Some(mapping) = mapping {
                     return self.ts_ambient_lookup(&mapping.source, member, false, &site);
                 }
@@ -1488,7 +1488,7 @@ impl KernelResolver {
                     if let Some(annotation) = node.child_by_field_name("type") {
                         let written = source.text()[annotation.byte_range()].trim_start_matches(':').trim();
                         let head = written.split('.').next().unwrap_or(written);
-                        if let Some(mapping) = self.import_mappings(&r.file_path)?.iter().find(|m| m.local_name == head).cloned() {
+                        if let Some(mapping) = self.import_mappings(&r.file_path)?.named(&head).find(|m| m.local_name == head).cloned() {
                             let name = if mapping.is_namespace { written.rsplit('.').next().unwrap_or(written) } else { &mapping.exported_name };
                             return self.ts_ambient_lookup(&mapping.source, name, mapping.is_default, r);
                         }
@@ -1595,13 +1595,13 @@ impl KernelResolver {
                 if let Some((_, target)) = aliases.iter().find(|(alias, _)| *alias == written) { written = target.clone(); }
             }
         }
-        if r.reference_kind == "calls" && !written.contains('.') && mappings.iter().any(|m| m.local_name == written)
+        if r.reference_kind == "calls" && !written.contains('.') && mappings.named(&written).any(|m| m.local_name == written)
             && self.js_root_binding_scope(r, &written).is_some() { return Ok(None); }
         if type_ref && !written.contains('.') {
             if let Some(local) = self.ts_lexical_type(&written, r)? { return Ok(Some(local)); }
         }
         let head = written.split('.').next().unwrap_or(&written);
-        let binding = mappings.iter().find(|m| m.local_name == head).cloned();
+        let binding = mappings.named(&head).find(|m| m.local_name == head).cloned();
         if let Some(binding) = binding {
             if r.reference_kind == "calls" && matches!(self.repository_package(package_name_of(&binding.source), &r.file_path), RepositoryPackage::Manifest | RepositoryPackage::Mapped) { return Ok(None); }
             if r.reference_kind == "calls" && self.resolve_via_import(r)?

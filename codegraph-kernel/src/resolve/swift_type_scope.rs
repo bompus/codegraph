@@ -9,7 +9,7 @@ impl KernelResolver {
             if !seen.insert(name.clone()) {
                 continue;
             }
-            queue.extend(self.swift_decl(&name)?.0);
+            queue.extend(self.swift_decl(&name)?.0.iter().cloned());
         }
         Ok(seen)
     }

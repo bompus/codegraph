@@ -128,7 +128,7 @@ impl KernelResolver {
         let root = receiver.split('.').next().unwrap_or(receiver);
         // An import is authoritative even when it points outside the project,
         // unless a parameter or local shadows it at the ref.
-        if self.import_mappings(&r.file_path)?.iter().any(|i| i.local_name == root) && !self.is_shadowed_import(root, r)? {
+        if self.import_mappings(&r.file_path)?.named(&root).any(|i| i.local_name == root) && !self.is_shadowed_import(root, r)? {
             if r.language == "python" {
                 if let Some(cls) = self.python_ref_class(receiver, r)? {
                     let members = self.python_members(&cls, member, r, &mut HashSet::new())?;
@@ -342,7 +342,7 @@ impl KernelResolver {
     /// own unique class of that name.
     pub(super) fn python_ref_class(&mut self, name: &str, r: &ResolveRefIn) -> Res<Option<Arc<KNode>>> {
         let root = name.split('.').next().unwrap_or(name);
-        if self.import_mappings(&r.file_path)?.iter().any(|i| i.local_name == root) {
+        if self.import_mappings(&r.file_path)?.named(&root).any(|i| i.local_name == root) {
             let Some(hit) = self.resolve_via_import(&r.clone().naming(name, "references"))? else {
                 return Ok(None);
             };

@@ -932,7 +932,7 @@ impl KernelResolver {
         let (receiver, method) = (call[1].to_string(), call[2].to_string());
         let Some(binding) = self
             .import_mappings(&r.file_path)?
-            .iter()
+            .named(&receiver)
             .find(|m| m.local_name == receiver)
             .cloned()
         else {
@@ -949,7 +949,7 @@ impl KernelResolver {
             }
             let receiver = n.qualified_name.rsplit_once("::").map_or("", |(receiver, _)| receiver);
             let mappings = self.import_mappings(&n.file_path)?;
-            let alias = mappings.iter().find(|m| m.local_name == receiver && m.local_name != m.exported_name);
+            let alias = mappings.named(&receiver).find(|m| m.local_name == receiver && m.local_name != m.exported_name);
             let extends_type = match alias {
                 Some(alias) => alias.source == binding.source,
                 None => receiver == binding.exported_name,

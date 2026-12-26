@@ -624,7 +624,7 @@ impl KernelResolver {
     fn is_python_name_imported_from_outside(&mut self, r: &ResolveRefIn) -> Res<bool> {
         let source = self
             .import_mappings(&r.file_path)?
-            .iter()
+            .named(&r.reference_name)
             .find(|i| i.local_name == r.reference_name && !i.is_namespace)
             .map(|i| i.source.clone());
         let Some(module) = source else { return Ok(false) };

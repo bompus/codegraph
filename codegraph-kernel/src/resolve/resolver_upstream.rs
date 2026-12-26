@@ -386,7 +386,7 @@ impl KernelResolver {
     fn python_binds_name(&mut self, name: &str, r: &ResolveRefIn) -> Res<bool> {
         if self
             .import_mappings(&r.file_path)?
-            .iter()
+            .named(&name)
             .any(|m| m.local_name == name && !m.is_namespace)
         {
             return Ok(false);
@@ -511,7 +511,7 @@ impl KernelResolver {
             .unwrap_or_default();
         let mut sources: Vec<_> = self
             .import_mappings(file)?
-            .iter()
+            .named(&name)
             .filter(|m| !m.is_namespace && m.local_name == name && top_sources.contains(&m.source))
             .map(|m| (m.source.clone(), m.exported_name.clone(), false))
             .collect();
@@ -580,7 +580,7 @@ impl KernelResolver {
             // not the method.
             if re!(r"^[A-Za-z_]\w*$").is_match(rest) {
                 if !re!(r"^[A-Za-z_]\w*$").is_match(root) || self.is_shadowed_import(root, r)? { return Ok(None); }
-                if !self.import_mappings(&r.file_path)?.iter().any(|m| m.local_name == root)
+                if !self.import_mappings(&r.file_path)?.named(&root).any(|m| m.local_name == root)
                     && self.nodes_by_name(root)?.iter().any(|n| n.language == "go"
                         && matches!(n.kind.as_str(), "struct" | "interface" | "type_alias")
                         && pos_dirname(&n.file_path) == pos_dirname(&r.file_path)) { return Ok(None); }

@@ -990,7 +990,7 @@ impl KernelResolver {
         //     pools (Migration, __init__) proceed untouched.
         if named.len() > GENERATED_NAME_POOL_CAP
             && (r.generated == Some(true)
-                || named.iter().filter(|n| self.is_gen_path(&n.file_path)).count() * 4
+                || self.generated_count(&named) * 4
                     >= named.len() * 3)
         {
             return Ok(None);
@@ -1006,7 +1006,8 @@ impl KernelResolver {
             && named.iter().any(|n| cpp::is_define(n))
             && !(named.iter().any(|n| n.file_path == r.file_path && !matches!(n.kind.as_str(), "function" | "method" | "constant"))
                 && !named.iter().any(|n| n.file_path == r.file_path && cpp::is_define(n)));
-        let all_named: Vec<Arc<KNode>> = named
+        // (A file's imports from one package can share its name by the thousand.)
+        let all_named: Vec<Arc<KNode>> = self.derived_list(named, query::Derived::NoImports, |n| n.kind != "import")
             .iter()
             .filter(|n| !objc_file_local_elsewhere(n, r))
             .filter(|n| !macro_named || matches!(n.kind.as_str(), "function" | "method"))
@@ -1022,7 +1023,6 @@ impl KernelResolver {
             }
             candidates = kept;
         }
-        candidates.retain(|n| n.kind != "import");
         // A .NET type position names a type, never a same-named member.
         if self.is_dotnet_type_ref(r) {
             candidates.retain(|n| can_name_in_type_position(n));
@@ -2005,9 +2005,9 @@ impl KernelResolver {
         // Pascal/Delphi, CFML, COBOL and VB.NET resolve a name without regard
         // to case, which is what this fallback's lowercase index is for.
         let case_exact = !is_case_insensitive_language(&r.language);
-        let mut callable: Vec<Arc<KNode>> = candidates
+        let mut callable: Vec<Arc<KNode>> = self
+            .derived_list(candidates, query::Derived::NotCallable, |n| matches!(n.kind.as_str(), "function" | "method" | "class"))
             .iter()
-            .filter(|n| matches!(n.kind.as_str(), "function" | "method" | "class"))
             .filter(|n| !objc_file_local_elsewhere(n, r))
             .filter(|n| !type_ref || can_name_in_type_position(n))
             // `new …MockData()` makes an instance of a type; a method is never what it names.
@@ -2227,7 +2227,7 @@ impl KernelResolver {
         let Some((ty, own_dir)) = self.go_type_package(&raw, &r.file_path)? else { return Ok(Some(None)); };
         let mut dirs = vec![own_dir];
         if !raw.contains('.') {
-            for import in self.import_mappings(&r.file_path)?.iter().filter(|i| i.local_name == ".") {
+            for import in self.import_mappings(&r.file_path)?.named(&".").filter(|i| i.local_name == ".") {
                 if let Some(dir) = self.go_package_dir(&import.source, &r.file_path) { dirs.push(dir); }
             }
         }
@@ -2648,7 +2648,7 @@ impl KernelResolver {
         // Never a name the file imports from a package outside the repository,
         // which no project function is: outline's `styled(Link)`, with `Link`
         // from react-router-dom, is not an email template's `Link`.
-        if candidates.len() == 1 && (named_count == 1 || (r.language == "python" && self.import_mappings(&r.file_path)?.iter().any(|m| m.local_name == r.reference_name)))
+        if candidates.len() == 1 && (named_count == 1 || (r.language == "python" && self.import_mappings(&r.file_path)?.named(&r.reference_name).any(|m| m.local_name == r.reference_name)))
             && !(is_js_family(&r.language) && self.is_bound_to_bare_import(r)?)
             // Nor a name a project import binds to something else.
             && !(is_js_family(&r.language) && self.import_binds_other(&candidates[0], r)?)
@@ -2677,7 +2677,7 @@ impl KernelResolver {
         if !re!(r"^[A-Za-z_$][A-Za-z0-9_$]*$").is_match(&r.reference_name) {
             return Ok(false);
         }
-        let Some(binding) = self.import_mappings(&r.file_path)?.iter().find(|m| m.local_name == r.reference_name).cloned() else {
+        let Some(binding) = self.import_mappings(&r.file_path)?.named(&r.reference_name).find(|m| m.local_name == r.reference_name).cloned() else {
             return Ok(false);
         };
         let source = binding.source.split(['?', '#']).next().unwrap_or("");

@@ -382,7 +382,10 @@ pub(super) fn local_declaration_in<'a>(scope: TsNode<'a>, name: &str, site: usiz
                 }
             }
             let mut c=scope.walk();
-            for child in scope.named_children(&mut c).filter(|n| n.end_byte() <= site) {
+            // (Its cases, written last, declare nothing for each other.)
+            for child in scope.named_children(&mut c)
+                .take_while(|n| !matches!(n.kind(), "expression_case" | "default_case" | "type_case"))
+                .filter(|n| n.end_byte() <= site) {
                 if let Some(hit) = statement(child, name, text) { return Some(hit); }
                 if child.kind() == "for_clause" {
                     if let Some(hit) = child.child_by_field_name("initializer").and_then(|i| statement(i,name,text)) { return Some(hit); }
