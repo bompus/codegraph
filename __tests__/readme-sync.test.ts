@@ -116,29 +116,19 @@ describe('README and docs site list what the code offers', () => {
   });
 });
 
-/** The body rows of the first table after `marker`, cells trimmed, bold and notes removed. */
+/** The first table after `marker`, one array of trimmed cells per line. */
 function tableAfter(doc: string, marker: string): string[][] {
   const start = doc.indexOf(marker);
   if (start < 0) throw new Error(`no "${marker}"`);
   const lines = doc.slice(start).split(/\r?\n/);
-  const first = lines.findIndex((l) => l.startsWith('|'));
-  const rows = [];
-  for (const line of lines.slice(first + 2)) {
-    if (!line.startsWith('|')) break;
-    rows.push(line.split('|').slice(1, -1).map((c) => c.replace(/\*\*/g, '').trim()));
-  }
-  return rows;
+  const table = lines.slice(lines.findIndex((l) => l.startsWith('|')));
+  const end = table.findIndex((l) => !l.startsWith('|'));
+  return (end < 0 ? table : table.slice(0, end)).map((l) => l.split('|').slice(1, -1).map((c) => c.trim()));
 }
 
 describe('README speed figures are the ones on the benchmark page', () => {
-  const page = README.match(/Method, spreads, graph sizes and limits are in \[`(docs\/benchmarks\/[\w.-]+)`\]/)?.[1];
+  const page = README.match(/Method, ranges, graph sizes and limits are in \[`(docs\/benchmarks\/[\w.-]+)`\]/)?.[1];
   const measured = README.match(/Current upstream `main` \(`([0-9a-f]+)`\) against the current fork \(`([0-9a-f]+)`\)/);
-  const number = (cell: string): number => Number.parseFloat(cell.replace(/,/g, ''));
-  /** `short` is `long` with fewer digits. */
-  const rounds = (short: string, long: string): boolean => {
-    const digits = short.match(/^[\d,]+(?:\.(\d+))?/)?.[1]?.length ?? 0;
-    return Math.abs(number(short) - number(long)) <= 0.5 * 10 ** -digits + 1e-9;
-  };
 
   it('names its page and commits, on the page and under the chart too', () => {
     expect(page).toBeDefined();
@@ -150,27 +140,15 @@ describe('README speed figures are the ones on the benchmark page', () => {
     }
   });
 
-  it('full index', () => {
-    const rows = tableAfter(read(page!), '## Full index');
-    const readme = tableAfter(README, '**Full index** (`codegraph init`), Node');
-    expect(readme).toHaveLength(rows.length);
-    readme.forEach(([name, upstream, fork], i) => {
-      const [corpus, u, f, , , uMem, fMem] = rows[i]!;
-      expect(name!.startsWith(corpus!), name).toBe(true);
-      const [uTime, uPeak] = upstream!.split(/,\s(?=\d)/);
-      const [fTime, fPeak] = fork!.split(/,\s(?=\d)/);
-      for (const [short, long] of [[uTime, u], [fTime, f], [uPeak, uMem], [fPeak, fMem]] as Array<[string, string]>) {
-        expect(rounds(short, long), `${corpus}: README ${short}, page ${long}`).toBe(true);
-      }
-    });
-  });
-
-  it('one-file sync', () => {
-    const rows = tableAfter(read(page!), '## One-file sync');
-    const readme = tableAfter(README, '**One-file sync** (edit one file');
-    expect(readme).toHaveLength(rows.length);
-    readme.forEach((cells, i) => {
-      for (const c of [1, 2, 3]) expect(rounds(cells[c]!, rows[i]![c]!), `${rows[i]![0]}: README ${cells[c]}, page ${rows[i]![c]}`).toBe(true);
-    });
+  it.each([
+    ['**Full index**', '## Full index'],
+    ['**One-file sync**', '## One-file sync'],
+    ['**MCP server**', '## MCP server'],
+    ['**Command startup**', '## Command startup'],
+  ])('%s', (inReadme, onPage) => {
+    const readme = tableAfter(README, inReadme);
+    expect(readme.length).toBeGreaterThan(3);
+    // The README adds each project's languages and size to its name.
+    expect(readme.map(([name, ...cells]) => [name!.replace(/ \(.*\)$/, ''), ...cells])).toEqual(tableAfter(read(page!), onPage));
   });
 });
