@@ -498,6 +498,12 @@ export async function runLocalHandshakeProxy(deps: LocalHandshakeDeps): Promise<
   };
   const retryDaemon = async (): Promise<void> => {
     if (shuttingDown || daemonStatus !== 'failed') return;
+    // Aside for a rebuild of its project, the engine still serves the others. No
+    // daemon can start before the rebuild is over, nor could a new engine.
+    if (engine?.isSteppedAside()) {
+      scheduleDaemonRetry();
+      return;
+    }
     // While a writing engine owns writer.pid no daemon can start (#2277). Hand
     // the lock back first, once the calls it is serving have answered, and
     // buffer new calls until a daemon answers or we resume in-process. One

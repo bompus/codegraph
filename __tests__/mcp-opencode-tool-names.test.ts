@@ -77,6 +77,7 @@ function fakeEngine(): MCPEngine {
   return {
     ensureInitialized: async () => { /* already open */ },
     hasDefaultCodeGraph: () => true,
+    isSteppedAside: () => false,
     getProjectPath: () => indexedDir,
     retryInitializeSync: () => { /* nothing to retry */ },
     getToolHandler: () => handler,

@@ -42,6 +42,7 @@ describe('a tools/call whose arguments are not an object (#2981)', () => {
     const engine = {
       ensureInitialized: async () => { /* already open */ },
       hasDefaultCodeGraph: () => true,
+      isSteppedAside: () => false,
       getProjectPath: () => '/repo',
       retryInitializeSync: () => { /* nothing to retry */ },
       getToolHandler: () => ({
@@ -91,6 +92,7 @@ describe('a tools/call whose arguments are not an object (#2981)', () => {
           ensureInitialized: async () => {},
           isReadOnly: () => true,
           hasDefaultCodeGraph: () => true,
+          isSteppedAside: () => false,
           getToolHandler: () => ({ execute: async (name, args) => {
             say('EXECUTED ' + JSON.stringify(args));
             return { content: [{ type: 'text', text: 'ok' }] };

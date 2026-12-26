@@ -332,6 +332,29 @@ it('steps aside for `codegraph index` when a launcher serves the project in-proc
   expect(server.errors()).toContain('serving this session in-process');
 }, 120000);
 
+it('a launcher that looks for a daemon again during the rebuild goes on serving other projects', async () => {
+  const other = await indexedProject('other');
+  const retryMs = 6000;
+  const server = start(['serve', '--mcp', '--path', root], { CODEGRAPH_DAEMON_RETRY_MS: String(retryMs) }, [REFUSE_DAEMON_SPAWNS]);
+  send(server, 1, 'initialize', { protocolVersion: '2024-11-05', capabilities: {},
+    clientInfo: { name: 'rebuild-test', version: '1' } });
+  await response(server, 1);
+  send(server, 2, 'tools/call', { name: 'codegraph_explore', arguments: { query: 'originalSymbol' } });
+  await response(server, 2, 60000);
+  expect(readWriterLock(root)).toMatchObject({ pid: server.child.pid, mode: 'fallback' });
+  expect(tryAcquireWriterLock(root, 'rebuild', 'rebuild.pid').kind).toBe('acquired');
+  try {
+    await until(() => server.errors().includes('Stepped aside for the rebuild'), 30000);
+    await new Promise(r => setTimeout(r, retryMs + 1000));
+    send(server, 3, 'tools/call', { name: 'codegraph_explore', arguments: { query: 'otherMain', projectPath: other } });
+    const elsewhere = await response(server, 3, 30000);
+    expectSuccessShaped(elsewhere);
+    expect(elsewhere.result.content[0].text).toContain('otherMain');
+  } finally {
+    releaseWriterLock(root, 'rebuild.pid');
+  }
+}, 120000);
+
 it('comes back after a rebuild that is killed halfway', async () => {
   const server = start(['serve', '--mcp', '--path', root], { CODEGRAPH_NO_DAEMON: '1' });
   const serverPid = server.child.pid!;
