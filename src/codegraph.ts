@@ -2452,7 +2452,7 @@ export class CodeGraph {
   private async refreshSynthesis(
     onProgress?: IndexOptions['onProgress'],
     requireComplete = false,
-    backpressure?: () => void
+    backpressure?: () => Promise<void> | null
   ): Promise<void> {
     if (this.synthesisDirty.size === 0 && !this.queries.isSynthesisPending()) return;
     const files = [...this.synthesisDirty];

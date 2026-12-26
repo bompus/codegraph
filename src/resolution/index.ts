@@ -41,7 +41,7 @@ import { resolveAliasBinding } from './alias-binding';
 import { cargoManifestFields, readCargoWorkspaceCrateMap } from './frameworks/cargo-workspace';
 import { detectFrameworksWithSkips, getAllFrameworkResolvers, getResolvingFrameworks } from './frameworks';
 import { clearDeclaredDependencies } from './frameworks/package-deps';
-import { collectSynthesisInputs, synthesizeCallbackEdges, type SynthesisOutput } from './callback-synthesizer';
+import { collectSynthesisInputs, MAIN_RETRY_MAX_NODES, synthesizeCallbackEdges, type SynthesisOutput } from './callback-synthesizer';
 import { createYielder, type MaybeYield } from './cooperative-yield';
 import { FlowChange, planParameterFlows } from './parameter-flow';
 import { MAX_SOURCE_FILE_SIZE_BYTES, readRegularFileSync, readSourceText, withoutLongRuns } from '../file-limits';
@@ -263,6 +263,15 @@ const SUPERTYPE_DECLARING_KINDS = new Set<Node['kind']>([
 
 /** What a Pascal typecast's name resolves to: `TFoo(x)` casts, it doesn't call (see createEdges). */
 const PASCAL_CAST_TARGET_KINDS: ReadonlySet<string> = new Set(['class', 'struct', 'interface', 'enum', 'type_alias']);
+
+/** Worker threads a sync's synthesis passes run on, beside the main thread. */
+const SYNTHESIS_WORKERS = 2;
+
+/**
+ * Indexed files from which a sync starts them. On supabase (10,700 files) they
+ * take a tenth off the passes for 190 MB, on n8n (24,000) two fifths.
+ */
+const MIN_FILES_FOR_SYNTHESIS_WORKERS = 10_000;
 
 /** The values a TypeScript type may share its name with in its file, which a call or `new` of the name means. */
 const TYPE_COMPANION_VALUE_KINDS: ReadonlySet<string> = new Set(['function', 'class', 'component', 'constant', 'variable']);
@@ -598,12 +607,36 @@ export class ReferenceResolver {
    * synthesized rows against it instead of deleting them all first. */
   lastSynthesizedEdges: Edge[] = [];
 
-  async resynthesize(onProgress?: (done: number, total: number) => void, backpressure?: () => void): Promise<number> {
-    backpressure?.();
+  /**
+   * The two worker threads {@link resynthesize} hands passes to. Null on a small
+   * project, where a thread takes longer to start than the passes do, and where
+   * {@link ResolverPool.preflight} finds no room for them.
+   */
+  private startSynthesisWorkers(): ResolverPool | null {
+    if (this.context.getAllFiles().length < MIN_FILES_FOR_SYNTHESIS_WORKERS) return null;
+    // Past this a pass that runs out of memory must not run on two threads in turn.
+    if (this.queries.getNodeCount() > MAIN_RETRY_MAX_NODES) return null;
+    const dbPath = this.queries.getDatabasePath();
+    const room = dbPath ? ResolverPool.preflight(dbPath) : null;
+    if (!dbPath || room === null) return null;
+    const workers = ResolverPool.spawn(Math.min(SYNTHESIS_WORKERS, room));
+    workers?.open(dbPath, this.projectRoot, null, false, this.getDetectedFrameworks());
+    return workers;
+  }
+
+  async resynthesize(onProgress?: (done: number, total: number) => void, backpressure?: () => Promise<void> | null): Promise<number> {
+    // Before the workers start: their reads would keep a checkpoint from ending.
+    await backpressure?.();
     this.clearCaches();
     const tagReads = new Set<string>();
     const emitted: SynthesisOutput = { tagReads };
-    const edges = await synthesizeCallbackEdges(this.queries, this.context, onProgress, undefined, undefined, emitted);
+    const workers = this.startSynthesisWorkers();
+    let edges: number;
+    try {
+      edges = await synthesizeCallbackEdges(this.queries, this.context, onProgress, workers, undefined, emitted);
+    } finally {
+      await workers?.destroy();
+    }
     this.synthesisRuns++;
     this.lastSynthesizedEdges = emitted.edges ?? [];
     // Each sync lists the files it stores that feed a pass, so only the files
@@ -1699,6 +1732,13 @@ export class ReferenceResolver {
     this.kernelResolver = next;
   }
 
+  /**
+   * Set in a pool worker that has no snapshot of the index for its kernel: it
+   * must never open the live file (see {@link initKernelResolver}), so a pass
+   * that asks the kernel fails there and runs on the main thread.
+   */
+  withoutKernel = false;
+
   /** Whether a kernel over the live db answers node lookups by query rather
    *  than loading the node table, for `refCount` pending refs. */
   private shouldQueryLookups(refCount: number): boolean {
@@ -1708,6 +1748,7 @@ export class ReferenceResolver {
 
   /** The open kernel resolver, or the live db's opened on demand. */
   private liveKernel(refCount: number): KernelResolverLike {
+    if (this.withoutKernel) throw new Error('This synthesis pass needs the native resolver, which its worker thread must not open on the live index.');
     if (!this.kernelResolver) {
       // The live db: prerequisites persist before the rest resolves, so every
       // supertype edge the walks read is already written. A small list looks
