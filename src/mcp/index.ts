@@ -926,7 +926,7 @@ export class MCPServer {
       }
     };
     await runLocalHandshakeProxy({ getDaemonSocket, makeEngine: () => this.options.preserveExisting
-      ? readOnlyFallback('preserving startup did not verify a shared daemon') : makeFallbackEngine(root), root });
+      ? readOnlyFallback(root, 'preserving startup did not verify a shared daemon') : makeFallbackEngine(root), root });
   }
 
   /** Standard SIGINT/SIGTERM handlers that route to our `stop()` (direct mode). */
