@@ -44,6 +44,8 @@ const PRELUDE = `
     return {
       ensureInitialized: async () => {},
       isReadOnly: () => { say('RETRY ' + n); return readOnly; },
+      hasDefaultCodeGraph: () => true,
+      isSteppedAside: () => false,
       getToolHandler: () => ({ execute: async () => {
         await delay(n === 1 ? callMs : 0);
         return { content: [{ type: 'text', text: 'finished ' + n }] };

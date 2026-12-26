@@ -44,6 +44,7 @@ import { getTelemetry, ClientInfo } from '../telemetry';
 import { installMainThreadWatchdog, WatchdogHandle } from './liveness-watchdog';
 import type { MCPEngine } from './engine';
 import { WORKER_START_SETTLE_MS } from '../worker-teardown';
+import { RebuildInProgressError } from './writer-lock';
 
 /** Default poll cadence for the PPID watchdog (same as the direct server). */
 const DEFAULT_PPID_POLL_MS = 5000;
@@ -326,6 +327,8 @@ export async function runLocalHandshakeProxy(deps: LocalHandshakeDeps): Promise<
     }
     const current = engine;
     await engineReady;
+    // A rebuild, or a failed open, left it without its project: try again, as a direct session does.
+    if (!current.hasDefaultCodeGraph() && !current.isSteppedAside()) current.retryInitializeSync(deps.root);
     return current;
   };
   // Stop the in-process engine once the calls it is serving have answered.
@@ -366,6 +369,13 @@ export async function runLocalHandshakeProxy(deps: LocalHandshakeDeps): Promise<
         writeClient({ jsonrpc: '2.0', id, result });
         getTelemetry().recordUsage('mcp_tool', params.name, !result.isError, clientInfo);
       } catch (err) {
+        // No engine can open the project while `codegraph index` rebuilds it.
+        // Expected and brief: guidance, never a JSON-RPC error, which an agent
+        // reads as the toolset being broken (#1325).
+        if (err instanceof RebuildInProgressError) {
+          writeClient({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: err.message }] } });
+          return;
+        }
         writeClient({ jsonrpc: '2.0', id, error: { code: -32603, message: err instanceof Error ? err.message : String(err) } });
       }
     } else if (msg.method === 'ping' && id !== undefined) {
@@ -488,6 +498,12 @@ export async function runLocalHandshakeProxy(deps: LocalHandshakeDeps): Promise<
   };
   const retryDaemon = async (): Promise<void> => {
     if (shuttingDown || daemonStatus !== 'failed') return;
+    // Aside for a rebuild of its project, the engine still serves the others. No
+    // daemon can start before the rebuild is over, nor could a new engine.
+    if (engine?.isSteppedAside()) {
+      scheduleDaemonRetry();
+      return;
+    }
     // While a writing engine owns writer.pid no daemon can start (#2277). Hand
     // the lock back first, once the calls it is serving have answered, and
     // buffer new calls until a daemon answers or we resume in-process. One
