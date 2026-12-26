@@ -51,12 +51,14 @@ function jsParameterListPattern(name: string, flags: string): RegExp {
 interface FnCode {
   code: string;
   lineEnds: number[];
+  /** By name: its declaration and its parameter list. */
+  first: Map<string, readonly FirstMatch[]>;
 }
 const JS_FN_CODE = new WeakMap<ResolutionContext, Map<string, FnCode>>();
 const JS_FN_CODE_KEEP = 64;
 
-/** The function's source through `line`, comments blanked. */
-function jsFunctionCodeThrough(fn: Node, filePath: string, line: number, context: ResolutionContext): string {
+/** The function's source, comments blanked, and where each of its lines ends. */
+function jsFunctionCode(fn: Node, filePath: string, context: ResolutionContext): FnCode {
   let fns = JS_FN_CODE.get(context);
   if (!fns) JS_FN_CODE.set(context, (fns = new Map()));
   const key = `${filePath}\0${fn.startLine}\0${fn.endLine}`;
@@ -70,22 +72,47 @@ function jsFunctionCodeThrough(fn: Node, filePath: string, line: number, context
     own = {
       code: stripCommentsForRegex(lines.join('\n'), 'javascript'),
       lineEnds: lines.map((text) => (end += text.length + 1)),
+      first: new Map(),
     };
     if (fns.size >= JS_FN_CODE_KEEP) fns.delete(fns.keys().next().value!);
   }
   fns.set(key, own);
-  // Through `line`, or the file's last when it ends sooner.
-  const last = Math.min(line, fn.startLine - 1 + own.lineEnds.length) - fn.startLine;
-  return last < 0 ? '' : own.code.slice(0, own.lineEnds[last]);
+  return own;
 }
 
 /** Whether the JS/TS function a reference sits in binds `name` in a scope it can see. */
 export function jsCodeBindsName(name: string, fn: Node, filePath: string, line: number, context: ResolutionContext): boolean {
-  const text = jsFunctionCodeThrough(fn, filePath, line, context);
-  const n = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  // A plain declaration. Destructuring re-binds what a call returns under
-  // the same name — `const { t } = useI18n()` — which is the same-named
-  // function more often than not.
-  const declared = new RegExp(`\\b(?:const|let|var)\\s+${n}(?![\\w$])(?!\\s*[,\\]}])`).test(text);
-  return declared || jsParameterListPattern(name, '').test(text);
+  const own = jsFunctionCode(fn, filePath, context);
+  // Through `line`, or the function's last when it ends sooner.
+  const last = Math.min(line, fn.startLine - 1 + own.lineEnds.length) - fn.startLine;
+  if (last < 0) return false;
+  const end = own.lineEnds[last]!;
+  let first = own.first.get(name);
+  if (!first) {
+    const n = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    // A plain declaration. Destructuring re-binds what a call returns under
+    // the same name — `const { t } = useI18n()` — which is the same-named
+    // function more often than not.
+    const declaration = `\\b(?:const|let|var)\\s+${n}(?![\\w$])`;
+    first = [
+      // (What follows the line the code is cut at can't refuse a match, so where one may start leaves that out.)
+      firstMatch(new RegExp(`${declaration}(?!\\s*[,\\]}])`), new RegExp(declaration), own.code),
+      firstMatch(jsParameterListPattern(name, ''), null, own.code),
+    ];
+    own.first.set(name, first);
+  }
+  return first.some(({ pattern, from, to }) => from < end && (to <= end || pattern.test(own.code.slice(0, end))));
+}
+
+/** A pattern, where the code's first match of it ends, and where the first match in any part of the code can start. */
+interface FirstMatch {
+  pattern: RegExp;
+  from: number;
+  to: number;
+}
+
+function firstMatch(pattern: RegExp, looser: RegExp | null, code: string): FirstMatch {
+  const found = pattern.exec(code);
+  const from = looser ? looser.exec(code)?.index : found?.index;
+  return { pattern, from: from ?? Infinity, to: found ? found.index + found[0].length : Infinity };
 }

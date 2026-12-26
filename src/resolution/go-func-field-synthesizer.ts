@@ -47,6 +47,7 @@
  * each package's tests build a binary of their own.
  */
 
+import { importNamed } from './imports-named';
 import type { Edge, Node } from '../types';
 import type { QueryBuilder } from '../db/queries';
 import type { ResolutionContext } from './types';
@@ -344,7 +345,7 @@ export async function goFuncFieldEdges(
     const key = `${file}\0${qualifier}`;
     const hit = importDirMemo.get(key);
     if (hit !== undefined) return hit;
-    const imp = ctx.getImportMappings(file, 'go').find((i) => i.localName === qualifier);
+    const imp = importNamed(ctx.getImportMappings(file, 'go'), qualifier);
     // Room for every qualifier the type scan below reads, so none is looked up twice.
     return remember(importDirMemo, 65536, key, imp ? ctx.getGoPackageDir?.(imp.source, file) ?? null : null);
   };

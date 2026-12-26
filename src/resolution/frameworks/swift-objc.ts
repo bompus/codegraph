@@ -32,6 +32,7 @@
  * (matches the django ORM dynamic-dispatch precedent — not exact, but
  * deterministic from the bridging rule).
  */
+import { linesOf } from '../synth-utils';
 import { FrameworkResolver, ResolutionContext, ResolvedRef, UnresolvedRef } from '../types';
 import type { Node } from '../../types';
 import {
@@ -157,10 +158,8 @@ const SOURCE_PROBE_LINES = 3;
 function declarationSourceWindow(node: Node, context: ResolutionContext): string {
   const content = context.readFile(node.filePath);
   if (!content) return '';
-  const lines = content.split(/\r?\n/);
   const startIdx = Math.max(0, node.startLine - 1 - SOURCE_PROBE_LINES);
-  const endIdx = Math.min(lines.length, node.startLine);
-  return lines.slice(startIdx, endIdx).join('\n');
+  return linesOf(content).slice(startIdx, node.startLine).map((line) => line.replace(/\r$/, '')).join('\n');
 }
 
 /**

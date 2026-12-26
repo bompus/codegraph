@@ -5,6 +5,8 @@ import { isLanguageSupported } from './grammars';
 import { foldScriptResult, sfcFileNode, sfcScriptLanguage, SFC_SCRIPT_ELEMENT, sfcBlockLineRanges } from './sfc-script';
 import { vueOptionsMembers } from './vue-options-api';
 import { vueTemplateCalls } from './vue-template-calls';
+import { nodesAroundLineIn } from '../resolution/nodes-around';
+import { makeLineAt } from '../resolution/synth-utils';
 
 /**
  * Vue built-in components — skipped so a `<Transition>` / `<KeepAlive>` in the
@@ -141,13 +143,13 @@ export class VueExtractor {
     if (members.length === 0) return;
     const component = this.nodes.find((n) => n.id === componentNodeId);
     const owner = component?.name ?? 'component';
-    const lineAt = (offset: number) => block.content.slice(0, offset).split('\n').length;
+    const lineOf = makeLineAt(block.content, 1);
     const colAt = (offset: number) => offset - block.content.lastIndexOf('\n', offset - 1) - 1;
     const now = Date.now();
     const created: Node[] = [];
     for (const m of members) {
-      const startLine = lineAt(m.start);
-      const endLine = lineAt(m.end);
+      const startLine = lineOf(m.start);
+      const endLine = lineOf(m.end);
       created.push({
         id: generateNodeId(this.filePath, 'method', `${owner}.${m.name}`, startLine + block.startLine),
         kind: 'method',
@@ -165,7 +167,7 @@ export class VueExtractor {
     // Innermost member for a line: `computed: { x: { get() {…} } }` is one member.
     const memberAt = (line: number): Node | undefined => {
       let best: Node | undefined;
-      for (const n of created) {
+      for (const n of nodesAroundLineIn(created, line)) {
         if (n.startLine <= line && n.endLine >= line && (!best || n.startLine >= best.startLine)) best = n;
       }
       return best;

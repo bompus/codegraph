@@ -5,6 +5,7 @@
  * Next.js pages, route handlers and navigation are `nextjs.ts`'s.
  */
 
+import { importNamed } from '../imports-named';
 import { Binding, Language, Node } from '../../types';
 import { FrameworkExtractionResult, FrameworkResolver, UnresolvedRef, ResolvedRef, ResolutionContext } from '../types';
 import { dependsOn } from './package-deps';
@@ -13,10 +14,11 @@ import { parseSourceTreeSync } from '../../extraction/parse-tree';
 import { resolveImportPath } from '../import-resolver';
 import { innermostBinding } from '../gates';
 import { stripCommentsForRegex } from '../strip-comments';
-import { FN_KINDS, makeLineAt } from '../synth-utils';
+import { FN_KINDS, makeLineAt, lineAt } from '../synth-utils';
 import { isTestPath } from '../../search/query-utils';
 import { matchBracket, skipString } from './object-literal';
 import { inReferencingFolder } from './component-folder';
+import { nodesNamedIn } from '../nodes-around';
 
 /** The languages React components, hooks and contexts are written and used in. */
 const REACT_SCRIPT_LANGUAGES: ReadonlySet<string> = new Set(['typescript', 'javascript', 'tsx', 'jsx']);
@@ -190,7 +192,7 @@ export const reactResolver: FrameworkResolver = {
     const declarations = foreignRoute ? [] : scanRouteDeclarations(content, allowsJsx(filePath));
     for (const route of declarations) {
       const { path: routePath, parts, at } = route;
-      const line = content.slice(0, at).split('\n').length;
+      const line = lineAt(content, at);
       const routeNode: Node = {
         id: `route:${filePath}:${line}:${routePath}`,
         kind: 'route',
@@ -316,15 +318,15 @@ function constantPathValue(expr: string, fromFile: string, context: ResolutionCo
   if (!root || keys.length === 0) return null;
   let file = fromFile;
   let name = root;
-  const mapping = context.getImportMappings(fromFile, 'tsx').find((m) => m.localName === root) ??
-    context.getImportMappings(fromFile, 'typescript').find((m) => m.localName === root);
+  const mapping = importNamed(context.getImportMappings(fromFile, 'tsx'), root) ??
+    importNamed(context.getImportMappings(fromFile, 'typescript'), root);
   if (mapping) {
     const resolved = resolveImportPath(mapping.source, fromFile, 'typescript', context);
     if (!resolved) return null;
     file = resolved;
     if (mapping.exportedName && mapping.exportedName !== 'default' && mapping.exportedName !== '*') name = mapping.exportedName;
   }
-  const decl = context.getNodesInFile(file).find((n) => n.name === name && (n.kind === 'constant' || n.kind === 'variable'));
+  const decl = nodesNamedIn(context.getNodesInFile(file), name).find((n) => n.name === name && (n.kind === 'constant' || n.kind === 'variable'));
   if (!decl) return null;
   const lines = context.readFile(file)?.split('\n') ?? [];
   const text = lines.slice(decl.startLine - 1, decl.endLine).join('\n');
@@ -350,8 +352,8 @@ export function configHrefExpression(expr: string, fromFile: string, context: Re
   const keys = m[2]!.split('.').map((k) => k.replace(/[?\s]/g, '')).filter(Boolean);
   let file = fromFile;
   let name = root;
-  const mapping = context.getImportMappings(fromFile, 'tsx').find((x) => x.localName === root) ??
-    context.getImportMappings(fromFile, 'typescript').find((x) => x.localName === root);
+  const mapping = importNamed(context.getImportMappings(fromFile, 'tsx'), root) ??
+    importNamed(context.getImportMappings(fromFile, 'typescript'), root);
   if (mapping) {
     const resolved = resolveImportPath(mapping.source, fromFile, 'typescript', context);
     if (!resolved) return null;
@@ -366,7 +368,7 @@ export function configHrefExpression(expr: string, fromFile: string, context: Re
     file = decl.filePath;
     name = decl.name;
   } else {
-    decl = context.getNodesInFile(file).find((n) => n.name === name && (n.kind === 'constant' || n.kind === 'variable'));
+    decl = nodesNamedIn(context.getNodesInFile(file), name).find((n) => n.name === name && (n.kind === 'constant' || n.kind === 'variable'));
   }
   if (!decl) return null;
   const lines = context.readFile(file)?.split('\n') ?? [];
@@ -620,7 +622,7 @@ export function exportedComponent(
     // Page` — is the page that import names. `export default withAuth(Page)`
     // hands over no binding of its own.
     if (binding === local && name === 'default' && !exportsBinding(bindings, local)) return null;
-    const imported = context.getImportMappings(file, language).find((m) => m.localName === binding);
+    const imported = importNamed(context.getImportMappings(file, language), binding);
     const id = imported && !imported.isNamespace ? forwarded(imported.source, imported.isDefault ? 'default' : imported.exportedName) : null;
     // A held binding that leads nowhere leaves the value itself the export.
     return id ?? exported?.id ?? null;
@@ -940,7 +942,7 @@ function layoutComponent(spec: string, ref: UnresolvedRef, context: ResolutionCo
   if (spec.startsWith(LAZY_ROUTE_PREFIX)) return lazyRouteComponent(spec.slice(LAZY_ROUTE_PREFIX.length), ref.filePath, context);
   const picked = isReactRouteRef(ref) ? PICKED_EXPORT.exec(spec) : null;
   if (picked) return pickedExport(picked[1]!, picked[2]!, ref.filePath, context);
-  const mapping = context.getImportMappings(ref.filePath, ref.language).find((m) => m.localName === spec);
+  const mapping = importNamed(context.getImportMappings(ref.filePath, ref.language), spec);
   if (!mapping) {
     // A layout the route file declares itself (`const MainLayout =
     // Loadable(lazy(…))`): no name match follows a `layout:` reference, so
@@ -955,7 +957,7 @@ function layoutComponent(spec: string, ref: UnresolvedRef, context: ResolutionCo
   // import names — never a same-named component somewhere else.
   if (mapping.isDefault || mapping.exportedName === 'default') return lazyRouteComponent(mapping.source, ref.filePath, context);
   const file = resolveImportPath(mapping.source, ref.filePath, ref.language, context);
-  return file ? context.getNodesInFile(file).find((n) => n.name === mapping.exportedName && COMPONENT_KINDS.has(n.kind))?.id ?? null : null;
+  return file ? nodesNamedIn(context.getNodesInFile(file), mapping.exportedName).find((n) => n.name === mapping.exportedName && COMPONENT_KINDS.has(n.kind))?.id ?? null : null;
 }
 
 interface RouteDeclaration {
@@ -1370,8 +1372,21 @@ function scanRoutes(
   const inherited = options.table?.layouts ?? [];
   const renders = (s: RouteScope): boolean => Boolean(s.component || s.lazy);
   const holds = (outer: RouteScope, start: number, end: number): boolean => outer.start < start && outer.end >= end;
+  // The scopes that reach each stretch of the source, in their own order: a
+  // scope around a place reaches the stretch the place is in. Looked for
+  // among every scope for each route, a table of eight thousand routes took
+  // the square of their number.
+  const STRETCH = 4096;
+  const stretches: RouteScope[][] = [];
+  const placed = scopes.every((s) => s.start >= 0 && s.end >= s.start && Number.isFinite(s.end));
+  if (placed) {
+    for (const s of scopes) {
+      for (let b = Math.floor(s.start / STRETCH); b <= Math.floor(s.end / STRETCH); b++) (stretches[b] ??= []).push(s);
+    }
+  }
+  const near = (start: number): readonly RouteScope[] => (placed && start >= 0 ? stretches[Math.floor(start / STRETCH)] ?? [] : scopes);
   const around = (start: number, end: number): RouteScope[] =>
-    scopes.filter((outer) => holds(outer, start, end)).sort((a, b) => a.start - b.start);
+    near(start).filter((outer) => holds(outer, start, end)).sort((a, b) => a.start - b.start);
   const shown = (p: RoutePart): string => p.lit ?? `{${p.expr}}`;
   const layoutOf = (s: RouteScope): string => (s.component ?? s.lazy)!;
   const partsOf = new Map<RouteScope, RoutePart[]>();
@@ -1393,14 +1408,23 @@ function scanRoutes(
   };
   const pages = new Set(scopes.filter((s) => !s.pathless && !s.opaque && (s.jsx || s.outlet || renders(s)) && addressed(s)));
   const layout = (c: RouteScope): boolean => renders(c) && !c.opaque;
+  // The pages that render something, by the path each claims.
+  const pagesAt = new Map<string, RouteScope[]>();
+  for (const inner of scopes) {
+    if (!pages.has(inner) || !renders(inner)) continue;
+    const path = pathOf.get(inner)!;
+    const same = pagesAt.get(path);
+    if (same) same.push(inner);
+    else pagesAt.set(path, [inner]);
+  }
   const routes: RouteDeclaration[] = [];
   for (const scope of pages) {
     const path = pathOf.get(scope)!;
     // A route around others is the layout they render inside; when one of
     // them claims its address, the page there is that one — not the layout,
     // nor a `<Route path>` that only groups them.
-    if (scopes.some((inner) => pages.has(inner) && !inner.jsx === !scope.jsx && renders(inner) &&
-      holds(scope, inner.start, inner.end) && pathOf.get(inner) === path)) continue;
+    if ((pagesAt.get(path) ?? []).some((inner) => !inner.jsx === !scope.jsx &&
+      holds(scope, inner.start, inner.end))) continue;
     // A route object renders inside the route objects around it; a `<Route>`,
     // inside the routes around it of either kind.
     const layouts = [...inherited, ...around(scope.start, scope.end)
@@ -2051,9 +2075,9 @@ function tableRoutes(context: ResolutionContext): FrameworkExtractionResult {
       for (const table of tableNamed(named, file, context)) enqueue(table, prefix, file, named.layouts);
     }
     if (ROUTER_CALL.test(source)) continue;
-    const lineAt = makeLineAt(source, 1);
+    const lineOf = makeLineAt(source, 1);
     for (const route of scan.routes) {
-      const line = lineAt(route.at);
+      const line = lineOf(route.at);
       const id = `route:${file}:${line}:table:${route.path}`;
       if (made.has(id)) continue;
       made.add(id);
@@ -2108,7 +2132,7 @@ function tableNamed(named: TableName, file: string, context: ResolutionContext, 
   const local = declaredTable(safe, named.name, named.call, visibleAt(named.at, safe, file, context));
   if (local.length > 0) return tablesAt(local, file, context, depth);
   const language = scriptLanguage(file);
-  const mapping = context.getImportMappings(file, language).find((m) => m.localName === named.name);
+  const mapping = importNamed(context.getImportMappings(file, language), named.name);
   if (!mapping || mapping.isNamespace || depth > 3) return [];
   const target = resolveImportPath(mapping.source, file, language, context);
   if (!target) return [];
@@ -2453,7 +2477,7 @@ const COMPONENT_KINDS = new Set(['component', 'function', 'class']);
  * owner in its qualified name; an import is no declaration.
  */
 function ownDeclarations(name: string, filePath: string, context: ResolutionContext): Node[] {
-  return context.getNodesInFile(filePath).filter((n) => n.name === name)
+  return nodesNamedIn(context.getNodesInFile(filePath), name).filter((n) => n.name === name)
     .filter((n) => n.qualifiedName === name && n.kind !== 'import' && n.kind !== 'export' && n.kind !== 'file');
 }
 

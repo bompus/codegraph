@@ -5,6 +5,7 @@ import { TreeSitterExtractor } from './tree-sitter';
 import { parseSourceTreeSync } from './parse-tree';
 import { parseTimeoutMessage, timedOutBudgetMs } from './parse-timeout';
 import { KernelUnavailableError } from './kernel/loader';
+import { lineAt } from '../resolution/synth-utils';
 
 /** Tags whose own children include an expression: `<cfset …>`, `<cfif …>`, `<cfelseif …>`, `<cfreturn …>`, and `#…#`. */
 const TAG_EXPRESSION_PARENTS: ReadonlySet<string> = new Set([
@@ -194,7 +195,7 @@ export class CfmlExtractor {
         continue;
       }
       for (const { content, unclosed } of bodies) {
-        if (unclosed) this.addBlockWarning('cfscript', this.source.slice(0, this.source.lastIndexOf('<', content.startIndex - 1)).split('\n').length);
+        if (unclosed) this.addBlockWarning('cfscript', lineAt(this.source, this.source.lastIndexOf('<', content.startIndex - 1)));
       }
       return tree;
     }

@@ -44,6 +44,7 @@
  * request onto its route, whose edges are kept out of fan-in for that reason.
  */
 
+import { importNamed } from './imports-named';
 import type { Edge, Language, Node } from '../types';
 import type { ResolutionContext } from './types';
 import type { MaybeYield } from './cooperative-yield';
@@ -343,7 +344,7 @@ function importedFacts(
   cache: Map<string, FileFacts | null>
 ): { facts: FileFacts; exportedName: string; isDefault: boolean } | null {
   const lang: Language = facts.file.endsWith('x') ? 'tsx' : 'typescript';
-  const im = ctx.getImportMappings(facts.file, lang).find((i) => i.localName === localName);
+  const im = importNamed(ctx.getImportMappings(facts.file, lang), localName);
   if (!im) return null;
   facts.live = true;
   // The mappings name the module as written; the file it is comes from the
