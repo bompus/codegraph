@@ -165,6 +165,7 @@ describe('the daemon answers a prompt hook explore (#3284)', () => {
       '',
     ].join('\n'));
     const cg = await CodeGraph.init(root, { index: true });
+    cleanups.push(() => cg.close());
     const handler = new ToolHandler(cg);
     cleanups.push(() => { handler.closeAll(); });
     vi.stubEnv('CODEGRAPH_EXPLORE_MODE', 'map');
