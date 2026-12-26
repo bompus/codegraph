@@ -1,5 +1,7 @@
 # Fork against upstream on Node, 2026-12-25
 
+> Superseded by [fork-vs-upstream-2026-12-26.md](fork-vs-upstream-2026-12-26.md), measured with both builds reading source files up to 4 MB. Kept with its original date and commits.
+
 Current fork against current upstream: full index and one-file sync. It supersedes the index and sync results in [fork-vs-upstream-2026-12-22.md](fork-vs-upstream-2026-12-22.md). It was run because the fork has since merged upstream's newer commits and landed a round of speed and memory work. The MCP server was not re-run.
 
 - Upstream: `d1dba8b8a` (`upstream/main` on 2026-12-25).
