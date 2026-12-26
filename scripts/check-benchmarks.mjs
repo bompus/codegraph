@@ -37,8 +37,13 @@ const [, upstream, fork, date] = measured;
 
 const ENGINE = ['src', ':!src/installer', ':!src/upgrade', 'codegraph-kernel/src', 'codegraph-kernel/Cargo.toml'];
 const since = (from, to, ...more) => git('log', '--no-merges', '--format=%h %s', `${from}..${to}`, ...more).split('\n').filter(Boolean);
-const forkCommits = since(fork, flag('--fork', 'origin/fork/consolidated'), '--', ...ENGINE).filter((l) => /^\S+ perf\b/.test(l));
-const upstreamCommits = since(upstream, flag('--upstream', 'upstream/main'), '--', ...ENGINE);
+const refs = { fork: flag('--fork', 'origin/fork/consolidated'), upstream: flag('--upstream', 'upstream/main') };
+// A ref fetched before the measurement would list nothing and look up to date.
+for (const [commit, ref] of [[fork, refs.fork], [upstream, refs.upstream]]) {
+  if (git('merge-base', commit, ref) !== git('rev-parse', '--verify', `${commit}^{commit}`)) stop(`${ref} does not contain ${commit}, the commit measured: fetch it first.`);
+}
+const forkCommits = since(fork, refs.fork, '--', ...ENGINE).filter((l) => /^\S+ perf\b/.test(l));
+const upstreamCommits = since(upstream, refs.upstream, '--', ...ENGINE);
 
 const list = (what, commits) => {
   if (commits.length === 0) return;
@@ -50,7 +55,7 @@ console.log(`README speed figures: fork ${fork} against upstream ${upstream}, me
 list('speed changes in the fork since', forkCommits);
 list('upstream changes to the engine since', upstreamCommits);
 if (forkCommits.length + upstreamCommits.length > 0) {
-  console.log('\nOut of date: measure again (scripts/benchmarks/runtime/README.md), then update the README, its chart and docs/benchmarks together.');
+  console.log('\nIf any of these can move a figure, measure again (scripts/benchmarks/runtime/README.md), then update the README, its chart and docs/benchmarks together.');
   process.exit(1);
 }
 console.log('Up to date.');
