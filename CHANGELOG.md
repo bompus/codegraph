@@ -20,7 +20,6 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Documentation is in the graph.** A documentation question gets the matching section of a Markdown file, not a code guess.
 - **Fewer wrong links, more right ones.** Names resolve from what each file declares and imports instead of from patterns in its text.
 - **Smaller indexes, faster syncs.** The index takes much less disk space, and a saved file is followed sooner on large projects.
-- **`codegraph ui`, your graph in a browser.** A local, read-only preview: set `CODEGRAPH_UI=1` to run it.
 - **Upgrading:** run `codegraph index --force` once in each project.
 
 ### Breaking Changes
@@ -80,7 +79,7 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `codegraph init --local-only` goes on to index the project, with a warning, when it cannot write `.codegraph/.gitignore`.
 - A file whose parsing crashes or runs out of memory is now tried a second time in more cases, instead of being recorded as a parse error straight away. A comment with thousands of blank lines no longer stalls indexing.
 - After a failed database write that SQLite has already rolled back, later writes are again saved completely or not at all.
-- `codegraph sync` and the file watcher follow an edit to the `main` of a folder's `package.json`, a `tsconfig.json` edited while a sync runs, and Shopify's `layout/theme.liquid` or `config/settings_schema.json` added or removed, even when git ignores that file.
+- `codegraph sync` follows an edit to the `main` of a folder's `package.json`, and a `tsconfig.json` edited while a sync runs. Together with the file watcher, it also follows Shopify's `layout/theme.liquid` or `config/settings_schema.json` added or removed, even when git ignores that file.
 - On Windows, indexing no longer stops partway in rare cases with exit code 0xC0000409, git sync hooks are recognized as the project's own whatever the drive letter's case or a short folder name, and `npm run build:kernel` works from PowerShell and Command Prompt.
 - In a JavaScript or JSX file, the value shown for a constant that holds a JSX element no longer has a `$` in place of a reserved attribute name (`for`, `class`) where the value is cut short; re-index such projects to correct it.
 - Indexing no longer runs out of memory on a file with an extremely long chain of nested calls.
