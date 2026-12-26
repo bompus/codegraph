@@ -62,6 +62,17 @@ export function closeWorker(effects: {
   effects.exit(0);
 }
 
+/**
+ * The pool letting a `projectPath` project go (the main thread released it, or
+ * `codegraph index` is rebuilding it): close this worker's connection to it,
+ * then say so.
+ */
+interface ReleaseMessage {
+  type: 'release';
+  id: number;
+  root: string;
+}
+
 // Mirror the engine's lazy-require of the heavy CodeGraph + tools chain. This
 // module is only ever loaded as a Worker, so the require runs once on spawn.
 const loadCodeGraph = (): typeof import('../index').default =>
@@ -107,7 +118,13 @@ if (parentPort) {
   // against its crash budget (→ fall back to in-process) without hanging.
   port.postMessage({ type: 'ready', ok: initError === null, error: initError });
 
-  port.on('message', (msg: CallMessage | CloseMessage) => {
+  port.on('message', (msg: CallMessage | CloseMessage | ReleaseMessage) => {
+    if (msg?.type === 'release') {
+      const done = (): void => { port.postMessage({ type: 'released', id: msg.id }); };
+      if (!handler) done();
+      else void handler.releaseProject(msg.root).then(done, done);
+      return;
+    }
     if (msg?.type === 'close') {
       closeWorker({
         closeProjects: () => { void handler?.closeAll(); },

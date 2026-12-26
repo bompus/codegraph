@@ -39,6 +39,8 @@ async function exercise(mode: 'connecting-wedge' | 'fallback-wedge' | 'slow-fall
       },
       makeEngine: () => ({
         ensureInitialized: async () => {},
+        hasDefaultCodeGraph: () => true,
+        isSteppedAside: () => false,
         getToolHandler: () => ({ execute: async () => {
           if (mode === 'fallback-wedge') wedge();
           // Longer than two watchdog deadlines, but yielding healthy work.
