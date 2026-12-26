@@ -40,6 +40,18 @@ export const SERVER_INSTRUCTIONS_SOURCE_MODE = SERVER_INSTRUCTIONS
   .replace('It returns a compact map: symbols, `file:line`, call path, callers.', 'It returns the line-numbered source of the relevant symbols, their call path and callers; treat that source as already read.')
   .replace(/^- Then fetch only the bodies.*\n/m, '');
 
+/** What an explore call returns, as the two variants below say it. */
+const EXPLORE_RETURNS_MAP = `a compact map of the
+relevant symbols (\`file:line\`, signatures), the call paths between them and
+what depends on them, so you read only the bodies you need.`;
+
+/** Either variant below, for a session whose explore returns source. */
+export function withSourceModeExplore(instructions: string): string {
+  return instructions.replace(EXPLORE_RETURNS_MAP, `the line-numbered
+source of the relevant symbols, the call paths between them and what depends on
+them; treat that source as already read.`);
+}
+
 /**
  * Instructions variant sent when the server's own root has NO codegraph index.
  *
@@ -55,9 +67,7 @@ export const SERVER_INSTRUCTIONS_SOURCE_MODE = SERVER_INSTRUCTIONS
 export const SERVER_INSTRUCTIONS_NO_ROOT_INDEX = `# Codegraph — available (per-project; pass projectPath)
 
 Codegraph is a SQLite knowledge graph of a codebase's symbols, edges, and
-files (30+ languages): one \`codegraph_explore\` call returns a compact map of the
-relevant symbols (\`file:line\`, signatures), the call paths between them and
-what depends on them, so you read only the bodies you need.
+files (30+ languages): one \`codegraph_explore\` call returns ${EXPLORE_RETURNS_MAP}
 
 This server started somewhere with no \`.codegraph/\` of its own, so there is no
 default project — but the tools are available and work **per project**:
@@ -93,9 +103,7 @@ export const SERVER_INSTRUCTIONS_UNINDEXED_WORKTREE = (notice: string): string =
   `# Codegraph — available (this git worktree is not indexed yet)
 
 Codegraph is a SQLite knowledge graph of a codebase's symbols, edges, and
-files (30+ languages): one \`codegraph_explore\` call returns a compact map of the
-relevant symbols (\`file:line\`, signatures), the call paths between them and
-what depends on them, so you read only the bodies you need.
+files (30+ languages): one \`codegraph_explore\` call returns ${EXPLORE_RETURNS_MAP}
 
 ${notice}
 

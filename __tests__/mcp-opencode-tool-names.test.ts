@@ -23,7 +23,7 @@ import * as path from 'path';
 import { pathToFileURL } from 'url';
 import { CodeGraph } from '../src';
 import { MCPSession, initializeInstructions } from '../src/mcp/session';
-import { SERVER_INSTRUCTIONS, SERVER_INSTRUCTIONS_NO_ROOT_INDEX } from '../src/mcp/server-instructions';
+import { SERVER_INSTRUCTIONS, SERVER_INSTRUCTIONS_NO_ROOT_INDEX, SERVER_INSTRUCTIONS_SOURCE_MODE } from '../src/mcp/server-instructions';
 import { getStaticTools, tools, type ToolDefinition } from '../src/mcp/tools';
 import type { MCPEngine } from '../src/mcp/engine';
 import type { JsonRpcTransport, JsonRpcRequest, JsonRpcNotification } from '../src/mcp/transport';
@@ -195,7 +195,7 @@ describe('tools/list names our tools the way OpenCode lists them, for OpenCode a
 
 describe('the proxy\'s local handshake says what the session says (#1267)', () => {
   /** The real proxy, with no daemon: it answers initialize and tools/list itself. */
-  async function proxyHandshake(clientInfo: object): Promise<{ init: any; list: any }> {
+  async function proxyHandshake(clientInfo: object, toolList = ALL_TOOLS): Promise<{ init: any; list: any }> {
     const proxyModule = path.resolve(__dirname, '../dist/mcp/proxy.js');
     const script = `
       const { runLocalHandshakeProxy } = require(${JSON.stringify(proxyModule)});
@@ -212,7 +212,7 @@ describe('the proxy\'s local handshake says what the session says (#1267)', () =
         CODEGRAPH_TELEMETRY: '0', DO_NOT_TRACK: '1', CODEGRAPH_NO_UPDATE_CHECK: '1', CODEGRAPH_NO_PROMPT_HOOK: '1',
         CODEGRAPH_NO_WATCHDOG: '1', CODEGRAPH_PPID_POLL_MS: '0',
         CODEGRAPH_STARTUP_HANDSHAKE_TIMEOUT_MS: '0', CODEGRAPH_DAEMON_RETRY_MS: '60000',
-        CODEGRAPH_MCP_TOOLS: ALL_TOOLS,
+        CODEGRAPH_MCP_TOOLS: toolList,
       },
       stdio: ['pipe', 'pipe', 'pipe'],
     });
@@ -263,6 +263,18 @@ describe('the proxy\'s local handshake says what the session says (#1267)', () =
       else process.env.CODEGRAPH_MCP_TOOLS = savedEnv.CODEGRAPH_MCP_TOOLS;
     }
   }, 60_000);
+
+  it("follows the explore mode the project's codegraph.json sets", async () => {
+    const config = path.join(indexedDir, 'codegraph.json');
+    fs.writeFileSync(config, JSON.stringify({ explore: { mode: 'source' } }));
+    try {
+      const proxy = await proxyHandshake(OTHER_CLIENTS[0]!, '');
+      expect(proxy.init.instructions).toBe(initializeInstructions(SERVER_INSTRUCTIONS_SOURCE_MODE));
+      expect(proxy.list.tools.map((t: ToolDefinition) => t.name)).toEqual(['codegraph_explore']);
+    } finally {
+      fs.rmSync(config);
+    }
+  }, 30_000);
 });
 
 describe('the rewrite touches whole tool names only (#1267)', () => {

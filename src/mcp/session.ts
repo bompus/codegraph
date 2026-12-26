@@ -15,13 +15,14 @@
 import * as path from 'path';
 import { JsonRpcRequest, JsonRpcNotification, JsonRpcTransport, ErrorCodes } from './transport';
 import { MCPEngine } from './engine';
-import { DEFAULT_EXPLORE_MODE, NOT_STARTED, resolveExploreMode, tools, type ToolDefinition } from './tools';
+import { DEFAULT_EXPLORE_MODE, exploreModeOption, exploreModeWithoutProject, NOT_STARTED, resolveExploreMode, tools, type ToolDefinition } from './tools';
 import { PROMPT_EXPLORE_BUSY, PROMPT_EXPLORE_METHOD } from './prompt-explore';
 import {
   SERVER_INSTRUCTIONS,
   SERVER_INSTRUCTIONS_NO_ROOT_INDEX,
   SERVER_INSTRUCTIONS_SOURCE_MODE,
   SERVER_INSTRUCTIONS_UNINDEXED_WORKTREE,
+  withSourceModeExplore,
   openCodeInstructions,
 } from './server-instructions';
 import { isOpenCodeClient, withOpenCodeToolNames } from './opencode-tool-names';
@@ -400,9 +401,11 @@ export class MCPSession {
    */
   private noRootIndexInstructions(startPath: string): string {
     const unindexed = detectUnindexedWorktree(startPath, isInitialized);
-    return unindexed
+    const instructions = unindexed
       ? SERVER_INSTRUCTIONS_UNINDEXED_WORKTREE(unindexedWorktreeNotice(unindexed))
       : SERVER_INSTRUCTIONS_NO_ROOT_INDEX;
+    const mode = this.exploreMode === undefined ? exploreModeWithoutProject() : exploreModeOption(this.exploreMode);
+    return mode === 'source' ? withSourceModeExplore(instructions) : instructions;
   }
 
   private async handleToolsList(request: JsonRpcRequest): Promise<void> {

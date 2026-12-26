@@ -9,6 +9,7 @@ import {
   SERVER_INSTRUCTIONS_NO_ROOT_INDEX,
   SERVER_INSTRUCTIONS_SOURCE_MODE,
   SERVER_INSTRUCTIONS_UNINDEXED_WORKTREE,
+  withSourceModeExplore,
 } from '../src/mcp/server-instructions';
 import { getStaticTools } from '../src/mcp/tools';
 
@@ -48,6 +49,9 @@ describe('MCP context cost', () => {
     for (const text of [SERVER_INSTRUCTIONS_NO_ROOT_INDEX, SERVER_INSTRUCTIONS_UNINDEXED_WORKTREE('')]) {
       expect(text).toContain('compact map');
       expect(text).not.toContain('verbatim');
+      // And source, not a map, where the environment sets source mode.
+      expect(withSourceModeExplore(text)).toContain('line-numbered');
+      expect(withSourceModeExplore(text)).not.toContain('compact map');
     }
   });
 });
