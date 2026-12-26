@@ -134,6 +134,46 @@ describe('references by symbol row number', () => {
     expect(conn.getSchemaVersion()?.version).toBe(26);
   });
 
+  it('drops the views of an older index once a writer has converted it', () => {
+    toSchema26(conn.getDb());
+    conn.close();
+    const reader = DatabaseConnection.open(file, { readOnly: true });
+    try {
+      const old = new QueryBuilder(reader.getDb());
+      const before = [old.getStats().edgeCount, old.getOutgoingEdges('alpha')];
+      conn = DatabaseConnection.open(file);
+      expect([old.getStats().edgeCount, old.getOutgoingEdges('alpha')]).toEqual(before);
+      expect(reader.getDb().prepare('SELECT name FROM sqlite_temp_master').all()).toEqual([]);
+    } finally {
+      reader.close();
+    }
+  });
+
+  it('reads an index from before edges had a provenance', () => {
+    const edges = queries.getOutgoingEdges('alpha');
+    toSchema26(conn.getDb());
+    conn.getDb().exec(`
+      DROP INDEX idx_edges_provenance;
+      ALTER TABLE edges DROP COLUMN provenance;
+      DELETE FROM schema_versions;
+      INSERT INTO schema_versions (version, applied_at, description) VALUES (1, 0, 'schema 1');
+    `);
+    conn.close();
+    conn = DatabaseConnection.open(file, { readOnly: true });
+    const old = new QueryBuilder(conn.getDb());
+    expect([...old.getExistingNodeIds(['alpha', 'nobody'])]).toEqual(['alpha']);
+    expect(old.getOutgoingEdges('alpha')).toEqual(edges);
+  });
+
+  it('refuses a single edge with an end the index does not hold, and leaves it out of a batch', () => {
+    const lost = { source: 'alpha', target: 'nobody', kind: 'calls' as const };
+    expect(() => queries.insertEdge(lost)).toThrow(/FOREIGN KEY constraint failed/);
+    queries.insertEdges([lost]);
+    queries.insertEdge({ source: 'beta', target: 'alpha', kind: 'calls', line: 2, column: 0 });
+    queries.insertEdge({ source: 'beta', target: 'alpha', kind: 'calls', line: 2, column: 0 });
+    expect(queries.getStats().edgeCount).toBe(2);
+  });
+
   // A fresh index is read before it has planner statistics, and an older one,
   // read-only, through views of the connection's own.
   it.each(['a fresh index', 'an older index, read-only'])('reaches the edges of given symbols by index in %s', (made) => {

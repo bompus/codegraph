@@ -4,6 +4,7 @@
  * Handles SQLite database initialization and connection management.
  */
 
+import { readOldEdgesAsLinks } from './old-edges';
 import { SqliteDatabase, SqliteBackend, createDatabase } from './sqlite-adapter';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -55,21 +56,6 @@ function configureConnection(db: SqliteDatabase, readOnly = false, compact = fal
   // the file back down. Killed-process leftovers are handled separately by
   // healOversizedWal() at open. (#1431)
   db.pragma(`journal_size_limit = ${WAL_HEAL_THRESHOLD_BYTES}`);
-}
-
-/**
- * Before schema 28 an edge named its symbols by id. A read-only open leaves such
- * an index as it is, so this connection gets the table queries read now, `links`,
- * and the row numbers in `edges`, as views of its own.
- */
-function readOldEdgesAsLinks(db: SqliteDatabase): void {
-  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'edges'").get()) return;
-  db.exec(`
-    CREATE TEMP VIEW edges AS SELECT e.id, e.source, e.target, e.kind, e.metadata, e.line, e.col, e.provenance,
-        s.rowid AS source_seq, t.rowid AS target_seq
-      FROM main.edges e JOIN main.nodes s ON s.id = e.source JOIN main.nodes t ON t.id = e.target;
-    CREATE TEMP VIEW links AS SELECT * FROM temp.edges;
-  `);
 }
 
 /**

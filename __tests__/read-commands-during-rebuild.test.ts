@@ -197,9 +197,9 @@ describe('read commands while another process writes the index (#2913)', () => {
       const before = edgeCount();
       const queries = new QueryBuilder(db);
       // The endpoint read is private; hook it as the issue's reproduction did.
-      const hooked = queries as unknown as { getExistingNodeIds: (ids: readonly string[]) => Set<string> };
-      const readEndpoints = hooked.getExistingNodeIds.bind(queries);
-      hooked.getExistingNodeIds = (endpointIds) => {
+      const hooked = queries as unknown as { nodeRowNumbers: (ids: readonly string[]) => Map<string, number> };
+      const readEndpoints = hooked.nodeRowNumbers.bind(queries);
+      hooked.nodeRowNumbers = (endpointIds) => {
         const existing = readEndpoints(endpointIds);
         observe();
         return existing;

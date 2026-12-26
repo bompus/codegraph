@@ -140,10 +140,10 @@ describe('codegraph status during an index rebuild (#2913)', () => {
       const before = edgeCount();
       const queries = new QueryBuilder(db);
       // The endpoint read is private; hook it as the issue's reproduction did.
-      const hooked = queries as unknown as { getExistingNodeIds: (ids: readonly string[]) => Set<string> };
-      const readEndpoints = hooked.getExistingNodeIds.bind(queries);
+      const hooked = queries as unknown as { nodeRowNumbers: (ids: readonly string[]) => Map<string, number> };
+      const readEndpoints = hooked.nodeRowNumbers.bind(queries);
       let status: Record<string, unknown> | undefined;
-      hooked.getExistingNodeIds = (endpointIds) => {
+      hooked.nodeRowNumbers = (endpointIds) => {
         const existing = readEndpoints(endpointIds);
         status = statusJson(dir);
         return existing;

@@ -24,6 +24,7 @@ import { parseQuery, boundedEditDistance } from '../search/query-parser';
 import { isGeneratedFile } from '../extraction/generated-detection';
 import { CROSS_PROCESS_EDGE_SQL } from '../resolution/cross-process-links';
 import { splitIdentifierSegments } from '../search/identifier-segments';
+import { dropOldEdgeViews } from './old-edges';
 import { isModuleKey, referenceNameTail, MEMBER_TAIL_SQL, MODULE_PARKED_SQL } from './reference-tail';
 import { OBJECT_DATA_MEMBER_SQL } from '../resolution/object-members';
 import { findListedMembers, listedMemberId, memberNameWords } from '../search/object-member-names';
@@ -1461,7 +1462,13 @@ export class QueryBuilder {
     return out;
   }
 
-  getExistingNodeIds(ids: readonly string[]): Map<string, number> {
+  /** Those of `ids` the index holds. */
+  getExistingNodeIds(ids: readonly string[]): Set<string> {
+    return new Set(this.nodeRowNumbers(ids).keys());
+  }
+
+  /** The row number of each of `ids` the index holds. */
+  private nodeRowNumbers(ids: readonly string[]): Map<string, number> {
     const out = new Map<string, number>();
     if (ids.length === 0) return out;
 
@@ -1473,10 +1480,10 @@ export class QueryBuilder {
       let stmt: SqliteStatement;
       if (chunk.length === SQLITE_PARAM_CHUNK_SIZE) {
         stmt = this.stmts.existingNodeIdsFull ??= this.db.prepare(
-          `SELECT id, seq FROM nodes WHERE id IN (${new Array(SQLITE_PARAM_CHUNK_SIZE).fill('?').join(',')})`
+          `SELECT id, rowid AS seq FROM nodes WHERE id IN (${new Array(SQLITE_PARAM_CHUNK_SIZE).fill('?').join(',')})`
         );
       } else {
-        stmt = this.db.prepare(`SELECT id, seq FROM nodes WHERE id IN (${chunk.map(() => '?').join(',')})`);
+        stmt = this.db.prepare(`SELECT id, rowid AS seq FROM nodes WHERE id IN (${chunk.map(() => '?').join(',')})`);
       }
       const rows = stmt.all(...chunk) as { id: string; seq: number }[];
       for (const row of rows) {
@@ -1628,6 +1635,7 @@ export class QueryBuilder {
    * recompute, which only costs time, never a stale answer.
    */
   private getChangeStamp(): string {
+    dropOldEdgeViews(this.db);
     if (!this.stmts.getChangeStamp) {
       this.stmts.getChangeStamp = this.db.prepare(
         'SELECT total_changes() AS changes, (SELECT data_version FROM pragma_data_version) AS version'
@@ -2809,10 +2817,15 @@ export class QueryBuilder {
   // ===========================================================================
 
   /**
-   * Insert a new edge
+   * Insert a new edge. Unlike {@link insertEdges}, which leaves out an edge
+   * with an end the index does not hold, this throws on one.
    */
   insertEdge(edge: Edge): void {
-    this.insertEdges([edge]);
+    const seqs = this.nodeRowNumbers([edge.source, edge.target]);
+    for (const id of [edge.source, edge.target]) {
+      if (!seqs.has(id)) throw new Error(`FOREIGN KEY constraint failed: no node ${id}`);
+    }
+    this.insertLinkRows([edge], seqs);
   }
 
   /**
@@ -2827,7 +2840,7 @@ export class QueryBuilder {
         endpointIds.add(edge.source);
         endpointIds.add(edge.target);
       }
-      this.insertLinkRows(edges, this.getExistingNodeIds([...endpointIds]));
+      this.insertLinkRows(edges, this.nodeRowNumbers([...endpointIds]));
     })();
   }
 
@@ -6114,6 +6127,7 @@ export class QueryBuilder {
    * Get graph statistics
    */
   getStats(): GraphStats {
+    dropOldEdgeViews(this.db);
     // Single query for all three aggregate counts
     const counts = this.db.prepare(`
       SELECT
