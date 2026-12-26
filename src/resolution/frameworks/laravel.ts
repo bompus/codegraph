@@ -8,6 +8,8 @@ import { posix } from 'path';
 import { Node } from '../../types';
 import { FrameworkResolver, UnresolvedRef, ResolvedRef, ResolutionContext } from '../types';
 import { stripCommentsForRegex } from '../strip-comments';
+import { lineAt } from '../synth-utils';
+import { nodesNamedIn } from '../nodes-around';
 
 /**
  * Laravel facade mappings to underlying classes
@@ -131,7 +133,7 @@ export const laravelResolver: FrameworkResolver = {
     let match: RegExpExecArray | null;
     while ((match = routeRegex.exec(safe)) !== null) {
       const [, method, routePath, handlerExpr] = match;
-      const line = safe.slice(0, match.index).split('\n').length;
+      const line = lineAt(safe, match.index);
       const upper = method!.toUpperCase();
       const inFile = joinRoutePath(prefixAt(groups, match.index), routePath!);
       const routeNode: Node = {
@@ -167,7 +169,7 @@ export const laravelResolver: FrameworkResolver = {
     const resourceRegex = /Route::(resource|apiResource)\s*\(\s*['"]([^'"]+)['"]\s*(?:,\s*([^)]+))?\)/g;
     while ((match = resourceRegex.exec(safe)) !== null) {
       const [, _fn, resourceName, handlerExpr] = match;
-      const line = safe.slice(0, match.index).split('\n').length;
+      const line = lineAt(safe, match.index);
       const inFile = joinRoutePath(prefixAt(groups, match.index), resourceName!);
       const routeNode: Node = {
         id: `route:${filePath}:${line}:RESOURCE:${resourceName}`,
@@ -694,7 +696,7 @@ function resolveControllerMethod(
 ): string | null {
   const owner = findController(controller, context);
   if (!owner) return null;
-  const methods = context.getNodesInFile(owner.filePath).filter((n) =>
+  const methods = nodesNamedIn(context.getNodesInFile(owner.filePath), method).filter((n) =>
     n.kind === 'method' && n.name === method &&
     n.qualifiedName === `${owner.qualifiedName}::${method}`);
   return methods.length === 1 ? methods[0]!.id : null;

@@ -48,6 +48,7 @@ import {
   FrameworkExtractionResult,
   FrameworkResolver,
 } from '../types';
+import { lineAt, firstIndexOfEach } from '../synth-utils';
 
 const CODEGEN_DECL_RE =
   /\b(codegenNativeComponent|requireNativeComponent)\s*(?:<[^>]+>)?\s*\(\s*['"]([A-Za-z_][A-Za-z0-9_]*)['"]/g;
@@ -196,8 +197,7 @@ function extractLegacyViewManagerNodes(filePath: string, source: string): Node[]
     const propName = m[1]!;
     if (seen.has(propName)) continue;
     seen.add(propName);
-    const propBefore = source.slice(0, m.index);
-    const propLine = propBefore.split('\n').length;
+    const propLine = lineAt(source, m.index);
     nodes.push({
       id: `fabric-prop:${filePath}:${propName}:${propLine}`,
       kind: 'property',
@@ -271,8 +271,7 @@ function extractJvmViewManagerNodes(filePath: string, source: string): Node[] {
     const propName = m[1]!;
     if (seen.has(propName)) continue;
     seen.add(propName);
-    const propBefore = source.slice(0, m.index);
-    const propLine = propBefore.split('\n').length;
+    const propLine = lineAt(source, m.index);
     nodes.push({
       id: `fabric-prop:${filePath}:${propName}:${propLine}`,
       kind: 'property',
@@ -303,9 +302,8 @@ function extractFabricNodes(filePath: string, source: string): Node[] {
   while ((m = CODEGEN_DECL_RE.exec(source)) !== null) {
     const declaredWith = m[1]!;
     const componentName = m[2]!;
-    const before = source.slice(0, m.index);
-    const startLine = before.split('\n').length;
-    const startColumn = before.length - before.lastIndexOf('\n') - 1;
+    const startLine = lineAt(source, m.index);
+    const startColumn = m.index - source.lastIndexOf('\n', m.index - 1) - 1;
 
     // The component itself — kind: 'component' so the existing
     // reactJsxChildEdges synthesizer matches `<MyComponent>` JSX tags to
@@ -338,10 +336,11 @@ function extractFabricNodes(filePath: string, source: string): Node[] {
   const body = findNativePropsBody(source);
   if (body) {
     const props = extractPropNames(body);
+    const bodyAt = source.indexOf(body);
+    const firstAt = firstIndexOfEach(source.slice(bodyAt), props);
     for (const propName of props) {
-      const propBefore = source.indexOf(propName, source.indexOf(body));
-      const propLine =
-        propBefore >= 0 ? source.slice(0, propBefore).split('\n').length : 1;
+      const at = firstAt.get(propName);
+      const propLine = at === undefined ? 1 : lineAt(source, bodyAt + at);
       nodes.push({
         id: `fabric-prop:${filePath}:${propName}:${propLine}`,
         kind: 'property',

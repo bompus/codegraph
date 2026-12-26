@@ -39,6 +39,7 @@
  * A nested `children:` route joins its path onto its parent's.
  */
 
+import { importNamed } from '../imports-named';
 import type { Language, Node } from '../../types';
 import type {
   FrameworkExtractionResult,
@@ -65,6 +66,7 @@ import {
 } from './expo-router';
 import { destinationsForHref } from './nextjs';
 import { resolveImportPath } from '../import-resolver';
+import { lineAt } from '../synth-utils';
 
 const ROUTE_LANGUAGES: readonly Language[] = ['typescript', 'javascript', 'vue'];
 
@@ -139,7 +141,7 @@ export function parseVueRoutes(content: string, filePath = ''): VueRouteEntry[] 
   const out: VueRouteEntry[] = [];
   const seen = new Set<string>();
   const walked = new Set<number>();
-  const lineOf = (at: number) => safe.slice(0, at).split('\n').length;
+  const lineOf = (at: number) => lineAt(safe, at);
 
   const visit = (obj: { start: number; end: number }, prefix: string | null, layouts: VueLayout[], depth: number): void => {
     const fields = readFields(safe, obj.start, obj.end);
@@ -365,7 +367,7 @@ function routeComponent(encoded: string, fromFile: string, context: ResolutionCo
   const lazy = /^import:(.+)#([^#]+)$/.exec(encoded);
   // `component: Layout` — the file's own import of it says which file that is
   // (`import Layout from '@/layout'`, a `layout/index.vue`).
-  const spec = lazy ? lazy[1]! : (context.getImportMappings(fromFile, languageForFile(fromFile)).find((m) => m.localName === encoded)?.source ?? null);
+  const spec = lazy ? lazy[1]! : (importNamed(context.getImportMappings(fromFile, languageForFile(fromFile)), encoded)?.source ?? null);
   const name = lazy ? lazy[2]! : encoded;
   if (spec !== null) {
     const file = resolveImportPath(spec, fromFile, 'vue', context) ?? fileBySuffix(spec, fromFile, context);

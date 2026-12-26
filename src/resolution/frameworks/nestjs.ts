@@ -30,7 +30,7 @@ import {
   ResolutionContext,
 } from '../types';
 import { stripCommentsForRegex } from '../strip-comments';
-import { makeLineAt } from '../synth-utils';
+import { makeLineAt, lineAt } from '../synth-utils';
 import { declaredDependencies } from './package-deps';
 
 // ---------------------------------------------------------------------------
@@ -680,11 +680,17 @@ function buildClassScopes(safe: string): ClassScope[] {
   }));
 }
 
+/** The scope holding `index`: they follow one another in the file, each up to the next. */
 function scopeFor(scopes: ClassScope[], index: number): ClassScope | null {
-  for (const s of scopes) {
-    if (index >= s.start && index < s.end) return s;
+  let after = 0;
+  let past = scopes.length;
+  while (after < past) {
+    const mid = (after + past) >> 1;
+    if (scopes[mid]!.start <= index) after = mid + 1;
+    else past = mid;
   }
-  return null;
+  const scope = scopes[after - 1];
+  return scope && index < scope.end ? scope : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -733,10 +739,6 @@ function joinHttpPath(prefix: string, sub: string): string {
     .map((p) => p.trim().replace(/^\/+|\/+$/g, ''))
     .filter((p) => p.length > 0);
   return '/' + parts.join('/');
-}
-
-function lineAt(safe: string, index: number): number {
-  return safe.slice(0, index).split('\n').length;
 }
 
 function detectLanguage(filePath: string): JsLang {

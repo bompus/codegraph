@@ -17,6 +17,7 @@
  * too, as deep as the resolver chases a name through such modules.
  */
 
+import { importNamed } from './imports-named';
 import * as path from 'path';
 import { readRegularFileSync } from '../file-limits';
 import type { QueryBuilder } from '../db/queries';
@@ -368,7 +369,7 @@ export function reopenNameMatchedImports(
     for (const edge of queries.getImportBindingEdges([...importers])) {
       const name = edge.metadata?.refName;
       if (typeof name !== 'string' || edge.edgeId > resolvedUpToEdgeId) continue;
-      const binding = reader.mappings(edge.sourceFilePath, edge.sourceLanguage).find((m) => m.localName === name);
+      const binding = importNamed(reader.mappings(edge.sourceFilePath, edge.sourceLanguage), name);
       if (!binding || binding.isNamespace) continue;
       if (resolveModule(binding.source, edge.sourceFilePath, edge.sourceLanguage) !== file.path) continue;
       const ref = resurrectRefFromDroppedEdge(edge);

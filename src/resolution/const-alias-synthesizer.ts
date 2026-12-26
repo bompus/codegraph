@@ -25,6 +25,7 @@
  * name that ends on data (`win32.sep`, `Color.Red`, a class) links nothing.
  */
 
+import { importNamed } from './imports-named';
 import type { Edge, Node } from '../types';
 import type { QueryBuilder } from '../db/queries';
 import type { ResolutionContext, UnresolvedRef } from './types';
@@ -207,7 +208,7 @@ function aliasTarget(path: string, alias: Node, ctx: ResolutionContext): Node | 
     language: alias.language,
   };
   const [root, ...members] = path.split('.') as [string, ...string[]];
-  const binding = ctx.getImportMappings(alias.filePath, alias.language).find((m) => m.localName === root);
+  const binding = importNamed(ctx.getImportMappings(alias.filePath, alias.language), root);
   let target: Node | null;
   if (binding) {
     // `ns.f` is the module's export `f`, and an import of a symbol is that symbol.

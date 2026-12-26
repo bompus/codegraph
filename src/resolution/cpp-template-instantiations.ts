@@ -52,6 +52,7 @@ import { cppSpecializationArguments, cppTemplateArgumentKey } from './cpp-specia
 import { escapeRegExp } from '../utils';
 import { LRUCache } from './lru-cache';
 import { makeLineAt } from './synth-utils';
+import { nodesNamedIn } from './nodes-around';
 
 /**
  * How many classes one parameter may reach before it reaches none. A template
@@ -862,7 +863,7 @@ class TemplateInstantiations {
     if (!segments) return null;
     const fn = place.fromNodeId ? this.ctx.getNodeById?.(place.fromNodeId) : null;
     if (segments.length === 1 && !isGlobalCppName(text) && fn && FUNCTION_KINDS.has(fn.kind)) {
-      const local = this.ctx.getNodesInFile(place.filePath).filter((n) => CLASS_KINDS.has(n.kind) && n.name === segments[0] &&
+      const local = nodesNamedIn(this.ctx.getNodesInFile(place.filePath), segments[0]).filter((n) => CLASS_KINDS.has(n.kind) && n.name === segments[0] &&
         n.startLine >= fn.startLine && endOf(n) <= endOf(fn) && n.startLine <= place.line);
       if (local.length > 0) return local[local.length - 1]!;
     }

@@ -24,6 +24,7 @@ export class LiquidExtractor {
   private errors: ExtractionError[] = [];
   /** Where Liquid runs nothing — see `silentRegions`. Computed once per file. */
   private silent?: Array<[start: number, end: number]>;
+  private lineStarts?: number[];
 
   constructor(filePath: string, source: string) {
     this.filePath = filePath;
@@ -165,7 +166,17 @@ export class LiquidExtractor {
 
   /** The silent region (see `silentRegions`) holding `index`, if any. */
   private silentRegionAt(index: number): [start: number, end: number] | undefined {
-    return this.silentRegions().find(([start, end]) => index >= start && index < end);
+    // (They stand in order, apart from each other: the last that starts by `index`.)
+    const regions = this.silentRegions();
+    let lo = 0;
+    let hi = regions.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (regions[mid]![0] <= index) lo = mid + 1;
+      else hi = mid;
+    }
+    const region = regions[lo - 1];
+    return region && index < region[1] ? region : undefined;
   }
 
   /**
@@ -517,19 +528,28 @@ export class LiquidExtractor {
    * Get the line number for a character index
    */
   private getLineNumber(index: number): number {
-    const substring = this.source.substring(0, index);
-    return (substring.match(/\n/g) || []).length + 1;
+    let line = 0;
+    let past = this.starts().length;
+    while (line < past) {
+      const mid = (line + past) >> 1;
+      if (this.starts()[mid]! <= index) line = mid + 1;
+      else past = mid;
+    }
+    return line;
   }
 
   /**
    * Get the character index of the start of a line
    */
   private getLineStart(lineNumber: number): number {
-    const lines = this.source.split('\n');
-    let index = 0;
-    for (let i = 0; i < lineNumber - 1 && i < lines.length; i++) {
-      index += lines[i]!.length + 1; // +1 for newline
-    }
-    return index;
+    return this.starts()[lineNumber - 1]!;
+  }
+
+  /** The character index each line starts at, read once. */
+  private starts(): number[] {
+    if (this.lineStarts) return this.lineStarts;
+    const starts = [0];
+    for (let i = this.source.indexOf('\n'); i !== -1; i = this.source.indexOf('\n', i + 1)) starts.push(i + 1);
+    return (this.lineStarts = starts);
   }
 }

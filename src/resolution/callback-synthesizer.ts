@@ -21,6 +21,7 @@
  * names like 'error' skipped). All synthesized edges are tagged
  * `provenance:'heuristic'`. See docs/design/callback-edge-synthesis.md.
  */
+import { importNamed } from './imports-named';
 import { isCppFileName } from '../extraction/grammars';
 import { withoutLongRuns } from '../file-limits';
 import type { Edge, Language, Node, NodeKind } from '../types';
@@ -61,6 +62,7 @@ import { overrideFilter } from './override-parameters';
 import { declaredComponent, exportedComponent, wrappedComponentName } from './frameworks/react';
 import { jsxCode } from './jsx-code';
 import { goPackageReader, type GoPackageOf } from '../graph/go-package';
+import { nodesNamedIn } from './nodes-around';
 
 const REGISTRAR_NAME = /^(on[A-Z]\w*|subscribe|addListener|addEventListener|register|watch|listen|addCallback)$/;
 const DISPATCHER_NAME = /(emit|trigger|notify|dispatch|fire|publish|flush)/i;
@@ -2318,7 +2320,7 @@ function importedFrom(ctx: ResolutionContext, file: string, language: Language):
  */
 function importedFromPackage(ctx: ResolutionContext, name: string, file: string): boolean {
   const language = languageForJsxFile(file);
-  const binding = ctx.getImportMappings(file, language).find((m) => m.localName === name);
+  const binding = importNamed(ctx.getImportMappings(file, language), name);
   return !!binding && ctx.isOutOfRepoImport?.(binding.source, file, language) === true;
 }
 
@@ -2330,7 +2332,7 @@ function importedFromPackage(ctx: ResolutionContext, name: string, file: string)
  */
 function projectImport(ctx: ResolutionContext, name: string, file: string): { module: string; exported: string } | undefined {
   const language = languageForJsxFile(file);
-  const binding = ctx.getImportMappings(file, language).find((m) => m.localName === name);
+  const binding = importNamed(ctx.getImportMappings(file, language), name);
   if (!binding || binding.isNamespace) return undefined;
   const module = binding.resolvedPath ?? resolveImportPath(binding.source, file, language, ctx);
   if (!module || !ctx.getNodesInFile(module).some((n) => n.kind === 'file')) return undefined;
@@ -2479,7 +2481,7 @@ function wrappedChild(
   exportOf: (module: string, exported: string) => Node | null
 ): Node | undefined {
   const declared = ownValueOf(name) !== undefined ||
-    ctx.getNodesInFile(file).filter((n) => n.name === name)
+    nodesNamedIn(ctx.getNodesInFile(file), name).filter((n) => n.name === name)
       .some((n) => JSX_CHILD_KINDS.has(n.kind));
   if (!declared && !projectImport(ctx, name, file)) return undefined;
   return jsxChild(ctx, name, file, importsOf, ownValueOf, exportOf);
@@ -2561,17 +2563,34 @@ function spanTags(src: string, startLine: number): SpanTags {
   const names: SpanTags = { tags: new Map<string, number>(), bare: new Set<string>(), src, destructured: new Map<string, boolean>() };
   if (src.includes('</') || src.includes('/>')) {
     let line = startLine;
-    let counted = 0;
+    let nl = src.indexOf('\n');
     JSX_TAG_RE.lastIndex = 0;
     let m: RegExpExecArray | null;
     while ((m = JSX_TAG_RE.exec(src))) {
-      for (let nl = src.indexOf('\n', counted); nl !== -1 && nl < m.index; nl = src.indexOf('\n', nl + 1)) line++;
-      counted = m.index;
+      for (; nl !== -1 && nl < m.index; nl = src.indexOf('\n', nl + 1)) line++;
       if (!names.tags.get(m[1]!)) names.tags.set(m[1]!, opensTag(src, m.index, m[1]!) ? line : 0);
     }
-    for (const [name, first] of names.tags) if (first && writtenBare(src, name)) names.bare.add(name);
+    // Every word the code writes outside a tag, read once when the tags are
+    // many: searched for name by name, a file of eight thousand components
+    // read itself that many times.
+    const bare = names.tags.size > 16 ? wordsWrittenBare(src) : null;
+    for (const [name, first] of names.tags) {
+      if (first && (bare && /^[\w$]+$/.test(name) ? bare.has(name) : writtenBare(src, name))) names.bare.add(name);
+    }
   }
   return names;
+}
+
+/** Every word (a run of `[\w$]`) `src` writes other than in a tag: what writtenBare answers for each of them. */
+function wordsWrittenBare(src: string): Set<string> {
+  const words = new Set<string>();
+  const word = /[\w$]+/g;
+  for (let m = word.exec(src); m; m = word.exec(src)) {
+    const at = m.index;
+    if (src[at - 1] === '<' || (src[at - 1] === '/' && src[at - 2] === '<')) continue;
+    words.add(m[0]);
+  }
+  return words;
 }
 
 /**
@@ -3371,12 +3390,12 @@ function constantEventName(expr: string, file: string, ctx: ResolutionContext, m
       const m = /^\s*(?::[^=;]*)?[=:]\s*@?(["'`])([^"'`]+)\1/.exec(rest) ?? /^\s+@?(")([^"]+)"/.exec(rest);
       return m ? m[2]! : null;
     };
-    const declaredIn = (f: string) => ctx.getNodesInFile(f).filter((n) => n.name === name && CONSTANT_KINDS.has(n.kind));
+    const declaredIn = (f: string) => nodesNamedIn(ctx.getNodesInFile(f), name).filter((n) => n.name === name && CONSTANT_KINDS.has(n.kind));
     const js = /\.(?:[cm]?[jt]sx?)$/.test(file);
     const language: Language = /\.tsx$/.test(file) ? 'tsx' : /\.[cm]?ts$/.test(file) ? 'typescript' : file.endsWith('.jsx') ? 'jsx' : 'javascript';
     const importedFile = (local: string): string | null => {
       if (!js) return null;
-      const binding = ctx.getImportMappings(file, language).find((m) => m.localName === local);
+      const binding = importNamed(ctx.getImportMappings(file, language), local);
       return binding ? resolveImportPath(binding.source, file, language, ctx) : null;
     };
     let decls: Node[] = [];
@@ -5181,7 +5200,7 @@ async function celeryDispatchEdges(ctx: ResolutionContext, onYield: MaybeYield):
   const bindingTarget = (info: CeleryFileInfo, name: string, file: string): Node | null => {
     const boundFn = info.taskFnBindings.get(name);
     if (boundFn) {
-      const bcands = ctx.getNodesInFile(file).filter((n) => n.kind === 'function' && n.name === boundFn);
+      const bcands = nodesNamedIn(ctx.getNodesInFile(file), boundFn).filter((n) => n.kind === 'function' && n.name === boundFn);
       return bcands.length === 1 ? bcands[0]! : null;
     }
     const boundCls = info.valueBindings.get(name);
@@ -5207,10 +5226,10 @@ async function celeryDispatchEdges(ctx: ResolutionContext, onYield: MaybeYield):
       const t =
         bindingTarget(fileInfo(f), name, f) ??
         (() => {
-          const cls = ctx.getNodesInFile(f).find((n) => n.kind === 'class' && n.name === name && taskClassRun(n));
+          const cls = nodesNamedIn(ctx.getNodesInFile(f), name).find((n) => n.kind === 'class' && n.name === name && taskClassRun(n));
           return cls ? taskClassRun(cls) : null;
         })() ??
-        ctx.getNodesInFile(f).find((n) => n.kind === 'function' && n.name === name && isCeleryTask(n)) ??
+        nodesNamedIn(ctx.getNodesInFile(f), name).find((n) => n.kind === 'function' && n.name === name && isCeleryTask(n)) ??
         null;
       if (t) hits.push(t);
     }
@@ -5295,7 +5314,7 @@ async function celeryDispatchEdges(ctx: ResolutionContext, onYield: MaybeYield):
       }
       // `x = app.task(fn)` registers `fn` under the module's dotted path.
       for (const fnName of info.taskFnBindings.values()) {
-        const fn = ctx.getNodesInFile(file).find((n) => n.kind === 'function' && n.name === fnName);
+        const fn = nodesNamedIn(ctx.getNodesInFile(file), fnName).find((n) => n.kind === 'function' && n.name === fnName);
         if (fn) register(`${mod}.${fnName}`, fn);
       }
     }

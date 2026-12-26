@@ -35,6 +35,7 @@
  * would be wrong without it.
  */
 
+import { importNamed } from '../imports-named';
 import type { Node } from '../../types';
 import type { FrameworkResolver, ResolutionContext, UnresolvedRef } from '../types';
 import { blankStringContents, stripCommentsForRegex } from '../strip-comments';
@@ -242,8 +243,49 @@ function boundName(safe: string, at: number): string | null {
   return m ? m[1]! : null;
 }
 
-/** Where the block around `at` ends: its `}`, or the end of the file at the top level. */
-function blockEnd(search: string, at: number): number {
+/**
+ * Where the block around a place ends: its `}`, or the end of the file at the
+ * top level. The braces are read once for all places.
+ */
+function blockEndsOf(search: string): (at: number) => number {
+  // Each brace, the block that what follows it stands in, and each block's end.
+  const braces = [-1];
+  const blocks = [0];
+  const ends = [search.length];
+  const open = [0];
+  // The regex literals the reading steps over.
+  const skipped: Array<[start: number, end: number]> = [];
+  for (let i = 0; i < search.length; i++) {
+    const c = search[i];
+    if (c === '{' || c === '}') {
+      if (c === '}') ends[open.pop()!] = i;
+      // (Past a `}` that closes nothing, the top level goes on.)
+      if (c === '{' || open.length === 0) open.push(ends.push(search.length) - 1);
+      braces.push(i);
+      blocks.push(open[open.length - 1]!);
+    } else if (c === '/') {
+      const end = regexLiteralEndAt(search, i);
+      if (end > i) {
+        skipped.push([i, end]);
+        i = end;
+      }
+    }
+  }
+  return (at) => {
+    // A constructor spelled inside a regex literal: read on from it.
+    if (skipped.some(([start, end]) => start < at && at <= end)) return blockEndFrom(search, at);
+    let lo = 0;
+    let hi = braces.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (braces[mid]! < at) lo = mid;
+      else hi = mid - 1;
+    }
+    return ends[blocks[lo]!]!;
+  };
+}
+
+function blockEndFrom(search: string, at: number): number {
   let depth = 0;
   for (let i = at; i < search.length; i++) {
     if (search[i] === '{') depth++;
@@ -324,6 +366,8 @@ function walkElysia(safe: string): ElysiaFile {
   // Starts are looked for where no string is: an example in a template
   // literal is not a route.
   const search = blankStringContents(safe);
+  let ends: ((at: number) => number) | undefined;
+  const blockEnd = (at: number): number => (ends ??= blockEndsOf(search))(at);
   const lineAt = makeLineAt(safe, 1);
   const top = topLevelOwners(search);
   const file: ElysiaFile = { routes: [], mounts: [], owners: new Set(top.names), aliases: aliasesOf(search), exports: exportsOf(search), lazyImports: new Map() };
@@ -383,7 +427,7 @@ function walkElysia(safe: string): ElysiaFile {
         const scope = instanceScope(m.index, m[0].length);
         const bound = boundName(safe, m.index);
         if (bound) {
-          hidden.push({ until: blockEnd(search, m.index), name: bound, scope: local.get(bound) });
+          hidden.push({ until: blockEnd(m.index), name: bound, scope: local.get(bound) });
           local.set(bound, scope);
         }
         end = walkChain(ctor.close + 1, scope, local);
@@ -714,7 +758,7 @@ function mountedInstance(target: string, file: string, walks: ReadonlyMap<string
   if (!ref) return null;
   const head = ref[1]!;
   const member = ref[2];
-  const mapping = context.getImportMappings(file, language).find((im) => im.localName === head);
+  const mapping = importNamed(context.getImportMappings(file, language), head);
   if (mapping) {
     const resolved = mapping.resolvedPath ?? resolveImportPath(mapping.source, file, language, context);
     if (!resolved) return null;

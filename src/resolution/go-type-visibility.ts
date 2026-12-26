@@ -1,4 +1,5 @@
 /** Final target and written-name validation for Go framework results. */
+import { importNamed } from './imports-named';
 import * as path from 'path';
 import type { Node } from '../types';
 import type { ImportMapping, ResolutionContext, ResolvedRef, UnresolvedRef } from './types';
@@ -7,7 +8,7 @@ function lineAt(ref: UnresolvedRef, context: ResolutionContext): string | undefi
 }
 function goPackageDir(file: string): string { const dir = path.posix.dirname(file.replace(/\\/g, '/')); return dir === '.' ? '' : dir; }
 function goImportPackageDir(name: string, file: string, context: ResolutionContext): string | null | undefined {
-  const imp = context.getImportMappings(file, 'go').find((m) => m.localName === name);
+  const imp = importNamed(context.getImportMappings(file, 'go'), name);
   return imp ? context.getGoPackageDir?.(imp.source, file) ?? null : undefined;
 }
 function goPackageTypes(name: string, dir: string, context: ResolutionContext): Node[] {
@@ -114,7 +115,7 @@ export function goRefQualification(ref: UnresolvedRef, context: ResolutionContex
   // through `chunks` too: the ellipsis is no receiver.
   const written = line.startsWith(name, at) ? /(?:^|[^\w.]|\.{3})([A-Za-z_]\w*)\.$/.exec(line.slice(0, at))?.[1]
     : !new RegExp(`(?<![\\w.])${name}\\b`).test(line) ? new RegExp(`(?:^|[^\\w.]|\\.{3})([A-Za-z_]\\w*)\\.${name}\\b`).exec(line)?.[1] : undefined;
-  const imported = written ? context.getImportMappings(ref.filePath, 'go').find((m) => m.localName === written) : undefined;
+  const imported = written ? importNamed(context.getImportMappings(ref.filePath, 'go'), written) : undefined;
   const found = { written, imported };
   return found;
 }

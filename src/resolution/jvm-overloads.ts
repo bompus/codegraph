@@ -8,6 +8,7 @@
  * TypeScript versions here.
  */
 
+import { importNamed } from './imports-named';
 import type { Node } from '../types';
 import type { ResolutionContext, ResolvedRef, UnresolvedRef } from './types';
 import { escapeRegExp } from '../utils';
@@ -18,7 +19,7 @@ const JVM_TYPE_KINDS: ReadonlySet<string> = new Set(['class', 'interface', 'enum
 const JVM_PACKAGES = new WeakMap<ResolutionContext, Set<string>>();
 
 export function isJavaOutsideImport(name: string, ref: UnresolvedRef, context: ResolutionContext): boolean {
-  const binding = context.getImportMappings(ref.filePath, ref.language).find((m) => m.localName === name);
+  const binding = importNamed(context.getImportMappings(ref.filePath, ref.language), name);
   if (!binding) return false;
   // A member the file declares itself is in scope before any import —
   // Exposed's `toLocalDateTime(value)` inside the column type that defines it —

@@ -39,7 +39,7 @@
  */
 import type { Node } from '../../types';
 import { innermostBinding } from '../gates';
-import { matchBalanced } from '../synth-utils';
+import { matchBalanced, lineAt } from '../synth-utils';
 import {
   FrameworkExtractionResult,
   FrameworkResolver,
@@ -123,15 +123,14 @@ function extractExpoMethods(filePath: string, source: string, language: 'swift' 
     const kind = m[1]!;
     const methodName = m[2]!;
     // Compute line number from match index.
-    const before = source.slice(0, m.index);
-    const startLine = before.split('\n').length;
+    const startLine = lineAt(source, m.index);
     // Avoid duplicates if the same method literal appears twice in one
     // file (e.g., declared and re-declared inside a `View {...}` block).
     const dedupKey = `${methodName}:${startLine}`;
     if (seenAtLine.has(dedupKey)) continue;
     seenAtLine.add(dedupKey);
 
-    const startColumn = before.length - before.lastIndexOf('\n') - 1;
+    const startColumn = m.index - source.lastIndexOf('\n', m.index - 1) - 1;
 
     // Extend the node's range over the trailing closure — `AsyncFunction("x")
     // { …body… }`, possibly behind a chained modifier like
@@ -159,7 +158,7 @@ function extractExpoMethods(filePath: string, source: string, language: 'swift' 
         cursor = close;
       }
     }
-    const endLine = endIdx === -1 ? startLine : source.slice(0, endIdx + 1).split('\n').length;
+    const endLine = endIdx === -1 ? startLine : lineAt(source, endIdx + 1);
     const endBefore = endIdx === -1 ? null : source.slice(0, endIdx + 1);
     const endColumn = endBefore
       ? endBefore.length - endBefore.lastIndexOf('\n') - 1

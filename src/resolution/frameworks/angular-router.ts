@@ -63,6 +63,8 @@ import {
   type RouteTable,
 } from './expo-router';
 import { destinationsForHref } from './nextjs';
+import { lineAt, linesOf } from '../synth-utils';
+import { nodesNamedIn } from '../nodes-around';
 
 // =============================================================================
 // Reading a routes array
@@ -296,7 +298,7 @@ export function parseAngularRoutes(content: string): { routes: AngularRoute[]; m
   const redirects: AngularRedirect[] = [];
   if (!ROUTER_IMPORT.test(content)) return { routes, mounts, redirects };
   const safe = stripCommentsForRegex(content, 'typescript');
-  const lineOf = (at: number) => safe.slice(0, at).split('\n').length;
+  const lineOf = (at: number) => lineAt(safe, at);
   const seenPaths = new Set<string>();
   const walked = new Set<number>();
 
@@ -445,7 +447,7 @@ function lazyComponent(spec: string, member: string | null, fromFile: string, co
     }
   }
   if (!name) return null;
-  return context.getNodesInFile(file).find((n) => n.kind === 'class' && n.name === name) ?? null;
+  return nodesNamedIn(context.getNodesInFile(file), name).find((n) => n.kind === 'class' && n.name === name) ?? null;
 }
 
 /** A path's segments with each `{expr}` read from the constant it names, as seen from `file` — where the route (or the mount) is written. */
@@ -468,7 +470,7 @@ function routeComponent(encoded: string, fromFile: string, context: ResolutionCo
   const lazy = LAZY_COMPONENT_REF.exec(encoded);
   if (lazy) return lazyComponent(lazy[1]!, lazy[2] === 'default' ? null : lazy[2]!, fromFile, context);
   const file = declaringFile(encoded, fromFile, context);
-  return file ? (context.getNodesInFile(file).find((n) => n.kind === 'class' && n.name === encoded) ?? null) : null;
+  return file ? (nodesNamedIn(context.getNodesInFile(file), encoded).find((n) => n.kind === 'class' && n.name === encoded) ?? null) : null;
 }
 
 // =============================================================================
@@ -918,7 +920,18 @@ export function namesSomewhere(href: HrefLiteral | null): HrefLiteral | null {
 
 /** A class property's initializer, read from its body: `routerLinkAbout = publicRoutes.about.routerLink;`. */
 export function propertyInitializer(owner: Node, name: string, content: string): string | null {
-  const body = content.split('\n').slice(owner.startLine - 1, owner.endLine).join('\n');
+  // A class asks for one property from many places.
+  let known = INITIALIZERS.get(owner);
+  if (known?.content !== content) INITIALIZERS.set(owner, (known = { content, byName: new Map() }));
+  let found = known.byName.get(name);
+  if (found === undefined) known.byName.set(name, (found = readInitializer(owner, name, content)));
+  return found;
+}
+
+const INITIALIZERS = new WeakMap<Node, { content: string; byName: Map<string, string | null> }>();
+
+function readInitializer(owner: Node, name: string, content: string): string | null {
+  const body = linesOf(content).slice(owner.startLine - 1, owner.endLine).join('\n');
   const decl = new RegExp(String.raw`(?:^|[\s;{])(?:(?:public|private|protected|readonly|static|override)\s+)*${regexIdent(name)}\s*(?::[^=;\n]+)?=\s*`).exec(body);
   if (!decl) return null;
   let i = decl.index + decl[0].length;

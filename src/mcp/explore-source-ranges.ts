@@ -3,6 +3,7 @@ import { parseSourceTree, type TreeNode as SyntaxNode } from '../extraction/pars
 import { seedLiteralsInQuery } from '../extraction/literal-capture';
 import { extractSearchTerms, isTestPath } from '../search/query-utils';
 import { QUOTED_SPAN } from './source-scan';
+import { lineAt } from '../resolution/synth-utils';
 
 export interface RequestedSourceRange {
   start: number;
@@ -81,7 +82,7 @@ export async function requestedSourceRanges(
     // Small style blocks are a useful unit: the selector alone does not show
     // its widths. Large blocks still use the matching-line windows above.
     for (const match of source.matchAll(/<style(?:\s[^>]*)?>[\s\S]*?<\/style\s*>/gi)) {
-      const start = source.slice(0, match.index).split('\n').length;
+      const start = lineAt(source, match.index);
       const end = start + match[0].split('\n').length - 1;
       const hit = score(match[0]);
       if (hit > 0 && end - start < 200) ranges.push({ start, end, name: 'style', score: hit });

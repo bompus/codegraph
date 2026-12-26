@@ -301,6 +301,10 @@ export const users = new Elysia({ prefix: '/users' })
   .post('/', createUser)
 `;
 
+  it('keeps the instance past a regex literal that spells another', async () => {
+    expect(names("import { Elysia } from 'elysia'\nconst app = new Elysia({ prefix: '/api' })\nconst pattern = /const app = new Elysia(.*)[^}]+/\napp.get('/users', h)\n")).toEqual(['GET /api/users']);
+  });
+
   it('reads routes a function above the instance registers on it', async () => {
     expect(names("import { Elysia } from 'elysia'\nfunction register() { app.get('/x', h) }\nconst app = new Elysia({ prefix: '/api' })\nregister()\n")).toEqual(['GET /api/x']);
     // Nor does a nested instance of the name, in a function called that or in a callback, stand for the module's.
