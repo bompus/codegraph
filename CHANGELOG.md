@@ -179,6 +179,9 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - New `codegraph cycles` command lists the groups of files that import each other in a circle, as text or `--json`, and exits 1 when it finds any, so it works as a pre-commit or CI check (#888). Thanks @jiangyq9 and @goutham80808.
 - CodeGraph's MCP server now gives agents and editors its display name and icon, so one that shows them, like the Codex app, lists CodeGraph by name and logo instead of a plain `codegraph`. Thanks @fedosov.
 - `codegraph init --local-only` keeps `.codegraph/` out of git entirely, so nothing of CodeGraph's shows in `git status`, and it works on a project that's already set up, leaving a `.codegraph/.gitignore` you've edited or committed alone (#910). Thanks @jadchene, @jiangyq9, @Wood-Q and @walterf3.
+- COBOL files with Windows (CRLF) line endings no longer lose the paragraphs and `PERFORM` calls below an `EXEC SQL INCLUDE … END-EXEC` written without a period; re-index such projects to pick them up.
+- `codegraph install` no longer fails with a JavaScript error, or reports "Updated" without writing anything, when the config file of Claude Code, Cursor, Gemini CLI, Kiro, Antigravity or GitHub Copilot CLI holds JSON that is not an object, such as `null` or a list: the file is copied to a `.backup` beside it and replaced with a working config, and `install --refresh` and `uninstall` now leave such a file alone instead of failing.
+- When the installer replaces a config file it cannot use, an earlier `.backup` of that file is no longer overwritten (the new copy is named `.backup.1`, `.backup.2` and so on), and if no backup can be made the file is left as it is and that agent is reported as not installed.
 
 ### Fixes
 
