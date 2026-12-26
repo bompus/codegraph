@@ -28,7 +28,7 @@ import {
   writePromptHookEntry as writeCodexPromptHook,
   removePromptHookEntry as removeCodexPromptHook,
 } from '../src/installer/targets/codex';
-import { configDirFromEnv, replaceOrAppendMarkedSection, removeMarkedSection } from '../src/installer/targets/shared';
+import { atomicWriteFileSync, configDirFromEnv, replaceOrAppendMarkedSection, removeMarkedSection } from '../src/installer/targets/shared';
 import {
   CODEGRAPH_INSTRUCTIONS_BLOCK,
   CODEGRAPH_QUERY_FIRST_SENTENCE,
@@ -6038,5 +6038,27 @@ describe('Installer — a config that is JSON but not an object', () => {
     expect(reports[1].status).toBe('refreshed');
     expect(reports[1].changedPaths).toContain(claudeMd);
     expect(fs.readFileSync(claudeMd, 'utf-8')).toContain('codegraph_explore');
+  });
+});
+
+// A config can hold another server's token; umask decides nothing for a file that exists.
+describe.skipIf(process.platform === 'win32')('Installer — a rewritten config keeps its permissions', () => {
+  it.each([0o600, 0o640, 0o664])('mode %o', (mode) => {
+    const dir = mkTmpDir('mode');
+    const umask = process.umask(0o022);
+    try {
+      const file = path.join(dir, 'mcp.json');
+      fs.writeFileSync(file, '{}');
+      fs.chmodSync(file, mode);
+      // Left by a run that died, open to everyone.
+      fs.writeFileSync(`${file}.tmp.${process.pid}`, 'old', { mode: 0o666 });
+      atomicWriteFileSync(file, '{"a":1}');
+      expect(fs.readFileSync(file, 'utf-8')).toBe('{"a":1}');
+      expect(fs.statSync(file).mode & 0o777).toBe(mode);
+      expect(fs.readdirSync(dir)).toEqual(['mcp.json']);
+    } finally {
+      process.umask(umask);
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
