@@ -417,6 +417,8 @@ fn node_span(node: tree_sitter::Node<'_>) -> NodeSpan {
 
 /// The nodes hidden from a reference: class expressions' members, mocks.
 type NodeView = (bool, bool);
+/// The supertypes a Swift type's declarations write, and whether the project declares it.
+type SwiftDecl = (Vec<String>, bool);
 type LineTypeKey = (String, i64, bool, NodeView);
 
 /// A cached source file: its text, plus its lines and other whole-file
@@ -743,9 +745,11 @@ impl SourceFile {
                 });
                 let first = words.partition_point(|w| **w < *word);
                 let mut at: Vec<u32> = words[first..].iter().take_while(|w| w.starts_with(word))
-                    .flat_map(|w| index[w].iter().copied()).filter(|&i| lines[i as usize].contains(needle)).collect();
+                    .flat_map(|w| index[w].iter().copied()).collect();
                 at.sort_unstable();
                 at.dedup();
+                // (Read once each: many such words can stand on one long line.)
+                at.retain(|&i| lines[i as usize].contains(needle));
                 let hits: Rc<[u32]> = at.into();
                 self.needle_lines.borrow_mut().insert(needle.to_string(), hits.clone());
                 return hits;
@@ -1289,7 +1293,7 @@ pub struct KernelResolver {
     upstream_rust_deps: Option<HashSet<String>>,
     /// isSwiftExtension (swift-type-visibility.ts) memo, by node id.
     swift_extension_memo: HashMap<String, bool>,
-    swift_decl_memo: HashMap<String, Rc<(Vec<String>, bool)>>,
+    swift_decl_memo: HashMap<(NodeView, String), Rc<SwiftDecl>>,
     /// swiftExtendedConformances memo, by node id.
     swift_conformance_memo: HashMap<String, Rc<Vec<String>>>,
     /// The type path a Swift member is declared on (ownerPath), by node id.
@@ -2210,6 +2214,18 @@ mod tests {
             let found: Vec<usize> = pattern.captures_iter(line).map(|m| m.get(1).unwrap().start()).collect();
             assert_eq!(opened_names(line, "go", "$", &["(", "<", "{", "[", "!", "::<"]).collect::<Vec<_>>(), found, "{line:?}");
         }
+    }
+
+    #[test]
+    fn lines_containing_answers_the_same_from_the_word_index() {
+        let mut text = vec!["const data = {}".to_string(); INDEXED_LINES];
+        text[7] = (0..3000).map(|i| format!("item{i}: 1,")).collect();
+        text[9] = "$item.run()".into();
+        text[11] = "a.$items = b$item".into();
+        let source = SourceFile::new(text.join("\n"));
+        for i in 0..32 { source.lines_containing(&format!("n{i}")); }
+        assert_eq!(*source.lines_containing("$item"), [9, 11]);
+        assert!(source.word_lines.get().is_some());
     }
 
     #[test]
