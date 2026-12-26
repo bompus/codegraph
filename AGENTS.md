@@ -18,6 +18,7 @@ Canonical project guidance for coding agents working in this repository (Codex/A
 - An upstream commit that moves its own code to Rust: leave out the move, and port every fix, edge case and test it carries.
 - Upstream's new tests are the checklist: each passes here or has a recorded reason.
 - When everything is ported, record upstream as merged while keeping our tree, as `070e3d34` did (`git merge -s ours <upstream commit>`). A plain merge would bring the TypeScript resolver back.
+- That merge keeps our `CHANGELOG.md` too, so rebuild it before the merge lands: `bun scripts/changelog-reconcile.mjs` brings in upstream's new release sections. Then drop our unreleased entries that the new release already covers in other words.
 
 ## Skills
 

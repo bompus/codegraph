@@ -56,7 +56,7 @@ Run the focused tests while you work, then `npm test` before opening a pull requ
 - Name commits `type(scope): what now works`, such as `fix(go): a constant in a const ( … ) group keeps its own doc comment`. Types in use are `feat`, `fix`, `docs`, `test`, `perf`, `chore` and `ci`.
 - In the description, explain the problem, the resulting behavior, and what you ran, including any failures and any platform you couldn't test.
 - Keep existing CLI commands and the default MCP tools working, unless the pull request exists to change them and says why.
-- Add a line to `CHANGELOG.md` under `## [Unreleased]`, in `### New Features` or `### Fixes`, for anything a user would notice. Write one plain sentence about what changed for them, without internal file names or benchmark numbers. Changes to the `codegraph ui` viewer, which isn't released yet, go in [`docs/viewer-launch-changelog.md`](docs/viewer-launch-changelog.md) instead.
+- Add a line to `CHANGELOG.md` under `## [Unreleased]`, in `### New Features` or `### Fixes`, for anything a user would notice since the newest release in the file; change the line that is there when it covers the same behavior. Write one plain sentence about what changed for them, without internal file names or benchmark numbers. Changes to the `codegraph ui` viewer, which isn't released yet, go in [`docs/viewer-launch-changelog.md`](docs/viewer-launch-changelog.md) instead.
 - Don't bump the version, and change `package-lock.json` only when you add or remove a dependency.
 - Use public or made-up examples. Keep local paths, private code and machine-specific settings out of fixtures.
 
