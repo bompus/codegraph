@@ -339,6 +339,38 @@ describe('an engine that holds the project on its own', () => {
     expect(readWriterLock(inner)).toBeNull();
   });
 
+  it('keeps another project right when the closing handler and the new one both hold it', async () => {
+    const root = await project('heldSymbol');
+    const other = await project('otherSymbol');
+    engine = new MCPEngine({ writerLockRoot: root, rebuildHandover: { root } });
+    await engine.ensureInitialized(root);
+    const closing = engine.getToolHandler();
+    const ask = (handler: typeof closing) => handler.execute('codegraph_search', { query: 'otherSymbol', projectPath: other });
+    await ask(closing);
+    await until(() => readWriterLock(other)?.ready);
+
+    // A call still running on the handler that has to close.
+    const calls = closing as unknown as { activeCalls: number; trimProjects(): void };
+    calls.activeCalls++;
+    const rebuild = rebuildHolding(root);
+    await until(() => rebuild.said().includes('holding'));
+    await until(() => engine!.isSteppedAside());
+    expect(engine.getToolHandler()).not.toBe(closing);
+    expect(text(await ask(engine.getToolHandler()))).toContain('otherSymbol');
+    calls.activeCalls--;
+    calls.trimProjects();
+    await until(() => readWriterLock(root) === null);
+    expect(text(await ask(engine.getToolHandler()))).toContain('otherSymbol');
+
+    // Now a rebuild of the other one: its slot is let go of, and it is served again after.
+    const second = rebuildHolding(other);
+    await until(() => second.said().includes('holding'));
+    await until(() => readWriterLock(other) === null, 20000);
+    second.kill('SIGKILL');
+    await until(() => second.exitCode !== null || second.signalCode !== null);
+    expect(text(await ask(engine.getToolHandler()))).toContain('otherSymbol');
+  }, 60_000);
+
   it('while aside, still steps aside for another project it opens by projectPath', async () => {
     const root = await project('heldSymbol');
     const other = await project('otherSymbol');

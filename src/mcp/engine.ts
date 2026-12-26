@@ -155,8 +155,8 @@ export class MCPEngine {
   private watcherStarted = false;
   /** Set when this engine holds writer.pid (#1740). */
   private writerLockRoot: string | null = null;
-  // Retained synchronization ownership for each cached explicit project.
-  private explicitProjects = new Map<CodeGraph, ProjectLease>();
+  // Every lease the handlers hold on a project opened by `projectPath`.
+  private explicitLeases = new Set<ProjectLease>();
   private defaultLease: ProjectLease | null = null;
   private opts: Required<Omit<MCPEngineOptions, 'writerLockRoot' | 'queryPoolDefaultMax' | 'ownedProject' | 'onWorkBegins' | 'rebuildHandover'>> & Pick<MCPEngineOptions, 'queryPoolDefaultMax' | 'rebuildHandover'>;
   private ownedProjectRoot: string | null;
@@ -205,6 +205,10 @@ export class MCPEngine {
    */
   private makeToolHandler(): ToolHandler {
     const handler = new ToolHandler(null);
+    // This handler's own leases. While the engine steps aside, the handler that
+    // is closing and the one that took over can each hold one on the same
+    // project, which share its CodeGraph.
+    const leases = new Map<CodeGraph, ProjectLease>();
     handler.setProjectLifecycle({
       open: (root, open) => {
         // Explicit projects and read-only fallbacks also hold SQLite handles.
@@ -213,11 +217,16 @@ export class MCPEngine {
         if (this.opts.readOnly) return loadCodeGraph().openSync(root, { readOnly: true });
         if (!this.opts.watch) return open();
         const lease = acquireProject(root, open, this.watchOptions(), this.opts.preserveExisting);
-        this.explicitProjects.set(lease.cg, lease);
+        leases.set(lease.cg, lease);
+        this.explicitLeases.add(lease);
         return lease.cg;
       },
-      activate: (cg) => this.explicitProjects.get(cg)?.ready() ?? Promise.resolve(),
-      release: (cg) => this.releaseExplicitProject(cg),
+      activate: (cg) => leases.get(cg)?.ready() ?? Promise.resolve(),
+      release: (cg) => {
+        const lease = leases.get(cg);
+        leases.delete(cg);
+        return this.releaseExplicitProject(cg, lease);
+      },
     });
     // A tool call found the default project's database replaced on disk (a
     // `codegraph index` rebuild) and reopened it (#1902). Reconcile the new
@@ -445,7 +454,7 @@ export class MCPEngine {
     // Stepping aside for a rebuild: let it finish closing what it closes, so
     // nothing is closed twice. The way back sees `closed` and stops.
     const steppedAside = this.handover?.closed ?? Promise.resolve();
-    if (!this.cg && !this.initPromise && this.explicitProjects.size === 0 && this.writerLockRoot) {
+    if (!this.cg && !this.initPromise && this.explicitLeases.size === 0 && this.writerLockRoot) {
       releaseWriterLock(this.writerLockRoot);
       this.writerLockRoot = null;
     }
@@ -751,9 +760,8 @@ export class MCPEngine {
    * (on Windows one makes the rebuild's delete fail).
    */
 
-  private releaseExplicitProject(cg: CodeGraph): void | Promise<void> {
-    const lease = this.explicitProjects.get(cg);
-    this.explicitProjects.delete(cg);
+  private releaseExplicitProject(cg: CodeGraph, lease: ProjectLease | undefined): void | Promise<void> {
+    if (lease) this.explicitLeases.delete(lease);
     let root: string | null = null;
     try { root = cg.getProjectRoot(); } catch { root = null; }
     const first: Promise<void>[] = [];
