@@ -447,12 +447,7 @@ impl KernelResolver {
         {
             return None;
         }
-        let at = source
-            .iter()
-            .take((r.line - 1).max(0) as usize)
-            .map(|l| l.len() + 1)
-            .sum::<usize>()
-            + column;
+        let at = source.line_start((r.line - 1).max(0) as usize) + column;
         self.dart_locals
             .files
             .get(&r.file_path)?

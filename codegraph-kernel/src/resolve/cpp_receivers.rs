@@ -24,6 +24,8 @@ impl KernelResolver {
         if r.reference_name.contains("()") { return self.cpp_chain_on_written_type(r); }
         let method = r.reference_name.rsplit(['.', '>', ':']).next().unwrap_or(&r.reference_name);
         if !re!(r"^[A-Za-z_]\w*$").is_match(method) { return Ok(None); }
+        // A name nothing in the project has, a library's or a macro's, needs no reading of its site.
+        if self.nodes_by_name(method)?.is_empty() { return Ok(None); }
         let Some(source) = self.read_file(&r.file_path) else { return Ok(None) };
         let Some(tree) = self.parsed_tree(&source, r) else { return Ok(None) };
         let mut at = descendant_for_position(tree.root_node(), source.text(), ((r.line - 1).max(0) as usize, r.column.max(0) as usize));
@@ -334,6 +336,7 @@ impl KernelResolver {
 
     pub(super) fn cpp_complex_call(&mut self, r: &ResolveRefIn) -> Res<Option<Option<KCand>>> {
         if r.language != "cpp" || r.reference_kind != "calls" || !re!(r"^[A-Za-z_]\w*$").is_match(&r.reference_name) { return Ok(None); }
+        if self.nodes_by_name(&r.reference_name)?.is_empty() { return Ok(None); }
         let Some(source) = self.read_file(&r.file_path) else { return Ok(None) };
         let Some(tree) = self.parsed_tree(&source, r) else { return Ok(None) };
         let mut node = descendant_for_position(tree.root_node(), source.text(), ((r.line - 1).max(0) as usize, r.column.max(0) as usize));
@@ -690,13 +693,66 @@ pub(super) fn cpp_declarator_name<'a>(mut node: tree_sitter::Node, source: &'a S
     if matches!(node.kind(), "identifier" | "field_identifier") { &source.text()[node.start_byte()..node.end_byte()] } else { "" }
 }
 
+/// Every name `cpp_declarator_binds` finds in `node`.
+fn cpp_declarator_names<'a>(node: tree_sitter::Node, source: &'a SourceFile, names: &mut Vec<&'a str>) {
+    names.push(cpp_declarator_name(node, source));
+    if matches!(node.kind(), "init_declarator" | "reference_declarator" | "pointer_declarator" | "parenthesized_declarator") {
+        if let Some(inner) = node.child_by_field_name("declarator").or_else(|| node.named_child(0)) { cpp_declarator_names(inner, source, names); }
+    }
+    if node.kind() == "structured_binding_declarator" {
+        names.extend(named_children(node).iter().map(|n| &source.text()[n.byte_range()]));
+    }
+}
+
+/// Children from which a block's declarations are looked up by name: a call
+/// asks every block around it.
+const LARGE_BLOCK: usize = 64;
+
+/// The declarations of a block, or a statement's initializer, that end before
+/// `at`, the last first: in a large block, only those that may bind `name`.
+fn cpp_declarations_before<'t>(parent: tree_sitter::Node<'t>, at: tree_sitter::Node, name: &str, source: &SourceFile) -> Vec<tree_sitter::Node<'t>> {
+    let before = |n: &tree_sitter::Node| n.kind() == "declaration" && n.end_byte() <= at.start_byte();
+    if !matches!(parent.kind(), "compound_statement" | "declaration_list" | "translation_unit") {
+        return super::cpp_range_for::statement_initializer(parent).into_iter().filter(before).collect();
+    }
+    if parent.child_count() < LARGE_BLOCK {
+        return named_children(parent).into_iter().rev().filter(before).collect();
+    }
+    let block = source.cpp_blocks.borrow_mut().entry((parent.id(), parent.start_byte(), parent.end_byte())).or_insert_with(|| {
+        let mut binding: HashMap<String, Vec<usize>> = HashMap::new();
+        for declaration in named_children(parent).into_iter().filter(|n| n.kind() == "declaration") {
+            let mut names = Vec::new();
+            for child in declaration.children_by_field_name("declarator", &mut declaration.walk()) {
+                cpp_declarator_names(child, source, &mut names);
+                if child.kind() == "function_declarator" {
+                    names.extend(child.child_by_field_name("declarator").map(|n| cpp_declarator_name(n, source)));
+                }
+            }
+            names.sort_unstable();
+            names.dedup();
+            for bound in names { binding.entry(bound.to_string()).or_default().push(declaration.start_byte()); }
+        }
+        Rc::new(binding)
+    }).clone();
+    let mut cursor = parent.walk();
+    block.get(name).into_iter().flatten().rev()
+        .filter(|&&start| start < at.start_byte())
+        .filter_map(|&start| {
+            cursor.goto_first_child_for_byte(start)?;
+            let mut child = cursor.node();
+            // (An empty node may stand at the declaration's first byte.)
+            while child.start_byte() <= start && child.kind() != "declaration" && cursor.goto_next_sibling() { child = cursor.node(); }
+            cursor.goto_parent();
+            (child.start_byte() == start).then_some(child)
+        })
+        .filter(before)
+        .collect()
+}
+
 pub(super) fn cpp_binding_type(parent: tree_sitter::Node, at: tree_sitter::Node, name: &str, source: &SourceFile) -> Option<String> {
     // A `for` or `if` statement's initializer declares a name for the statement, as a block's declaration does.
-    let block = matches!(parent.kind(), "compound_statement" | "declaration_list" | "translation_unit");
-    let initializer = super::cpp_range_for::statement_initializer(parent);
-    if block || initializer.is_some() {
-        let children = if block { named_children(parent) } else { initializer.into_iter().collect() };
-        for declaration in children.into_iter().rev().filter(|n| n.kind() == "declaration" && n.end_byte() <= at.start_byte()) {
+    {
+        for declaration in cpp_declarations_before(parent, at, name, source) {
             // C++ parses a parenthesized initializer as a function declarator: `SharedState
             // shared(n);`, `std::unique_ptr<Foo> owned(raw);`. Where each of its parameters is a
             // bare name a declaration in scope binds as a variable, it is an object constructed
@@ -759,15 +815,10 @@ pub(super) fn cpp_declared_const(node: tree_sitter::Node, source: &SourceFile) -
     });
     let mut at = node;
     while let Some(parent) = at.parent() {
-        let block = matches!(parent.kind(), "compound_statement" | "declaration_list" | "translation_unit");
-        let initializer = super::cpp_range_for::statement_initializer(parent);
-        if block || initializer.is_some() {
-            let children = if block { named_children(parent) } else { initializer.into_iter().collect() };
-            for declaration in children.into_iter().rev().filter(|n| n.kind() == "declaration" && n.end_byte() <= at.start_byte()) {
-                let mut cursor = declaration.walk();
-                if declaration.children(&mut cursor).enumerate().any(|(i, child)| declaration.field_name_for_child(i as u32) == Some("declarator") && cpp_declarator_binds(child, name, source)) {
-                    return leading(declaration);
-                }
+        for declaration in cpp_declarations_before(parent, at, name, source) {
+            let mut cursor = declaration.walk();
+            if declaration.children(&mut cursor).enumerate().any(|(i, child)| declaration.field_name_for_child(i as u32) == Some("declarator") && cpp_declarator_binds(child, name, source)) {
+                return leading(declaration);
             }
         }
         if parent.kind() == "for_range_loop" && parent.child_by_field_name("body").is_some_and(|body| body.id() == at.id())

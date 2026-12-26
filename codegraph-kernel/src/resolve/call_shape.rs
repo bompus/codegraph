@@ -367,7 +367,7 @@ impl KernelResolver {
         };
         if factory.is_none() {
             let callee_ref = r.clone().naming(name, "calls");
-            let imported = self.import_mappings(&r.file_path)?.iter().any(|m| m.local_name == name);
+            let imported = self.import_mappings(&r.file_path)?.named(&name).any(|m| m.local_name == name);
             if imported {
                 factory = self.resolve_via_import(&callee_ref)?.map(|c| c.node);
                 if factory.is_none() {
@@ -378,7 +378,7 @@ impl KernelResolver {
                     for candidate in self.nodes_by_name(name)?.iter().filter(|c| c.language == "kotlin" && c.kind == "method") {
                         let pkg = self.kotlin_file_scope(&candidate.file_path).pkg.clone();
                         let imported_name = format!("{pkg}.{}", candidate.name);
-                        if !mappings.iter().any(|m| m.local_name == name && m.source == imported_name) { continue; }
+                        if !mappings.named(&name).any(|m| m.local_name == name && m.source == imported_name) { continue; }
                         if self.nodes_in_file(&candidate.file_path)?.iter().any(|c| {
                             type_kind(&c.kind) && c.kind != "namespace" && c.kind != "module"
                                 && c.start_line <= candidate.start_line && c.end_line >= candidate.end_line
@@ -597,7 +597,10 @@ impl KernelResolver {
         (supers, &head[1] == "extension")
     }
 
-    pub(super) fn swift_decl(&mut self, name: &str) -> Res<(Vec<String>, bool)> {
+    /// The supertypes every declaration and extension of `name` writes, and whether the project
+    /// declares it. Kept: a name with thousands of declarations is asked about by each call in one.
+    pub(super) fn swift_decl(&mut self, name: &str) -> Res<Rc<(Vec<String>, bool)>> {
+        if let Some(known) = self.swift_decl_memo.get(name) { return Ok(known.clone()); }
         let mut supers: Vec<String> = match name {
             "RandomAccessCollection" => vec!["BidirectionalCollection"],
             "BidirectionalCollection" | "MutableCollection" | "RangeReplaceableCollection" => vec!["Collection"],
@@ -616,7 +619,9 @@ impl KernelResolver {
             supers.extend(parents);
             project |= !extension;
         }
-        Ok((supers, project))
+        let read = Rc::new((supers, project));
+        self.swift_decl_memo.insert(name.to_string(), read.clone());
+        Ok(read)
     }
 
     fn swift_hierarchy(&mut self, r: &ResolveRefIn) -> Res<HashMap<String, usize>> {
@@ -628,7 +633,7 @@ impl KernelResolver {
             let Some((name, depth)) = queue.pop_front() else { break };
             if seen.contains_key(&name) { continue; }
             seen.insert(name.clone(), depth);
-            queue.extend(self.swift_decl(&name)?.0.into_iter().map(|s| (s, depth + 1)));
+            queue.extend(self.swift_decl(&name)?.0.iter().map(|s| (s.clone(), depth + 1)));
         }
         Ok(seen)
     }

@@ -90,11 +90,11 @@ impl KernelResolver {
             let written: String = text_of(decorator, file.text()).trim_start_matches('@').split_whitespace().collect();
             match written.rsplit_once('.') {
                 Some((module, "overload")) => {
-                    is_typing(module) || imports.iter().any(|m| m.is_namespace && m.local_name == module && is_typing(&m.source))
+                    is_typing(module) || imports.named(&module).any(|m| m.is_namespace && m.local_name == module && is_typing(&m.source))
                 }
                 Some(_) => false,
                 // Not imported by name at all (`from typing import *`): the bare name is typing's.
-                None => match imports.iter().find(|m| !m.is_namespace && m.local_name == written) {
+                None => match imports.named(&written).find(|m| !m.is_namespace && m.local_name == written) {
                     Some(m) => m.exported_name == "overload" && is_typing(&m.source),
                     None => written == "overload",
                 },
@@ -243,7 +243,7 @@ impl KernelResolver {
         let Some(file) = self.read_file(&r.file_path) else { return Ok(None) };
         // Asked for every call of a name the file binds, so what most lack is looked for first.
         let rows = self.bindings(&r.file_path)?;
-        if !rows.iter().any(|b| b.name == binding.name && b.kind == "import") {
+        if !rows.named(&binding.name).any(|b| b.kind == "import") {
             return Ok(None);
         }
         let Some((_, code)) = file.python_file().stmt((binding.line - 1).max(0) as usize).filter(|(_, code)| code.contains("None")) else { return Ok(None) };
@@ -252,7 +252,7 @@ impl KernelResolver {
         if !none.is_match(code) {
             return Ok(None);
         }
-        for row in rows.iter().filter(|b| b.name == binding.name && b.kind == "import") {
+        for row in rows.named(&binding.name).filter(|b| b.kind == "import") {
             let same_scope = row.scope_start == binding.scope_start && row.scope_end == binding.scope_end;
             if same_scope || (!self.python_function_scope(binding, &r.file_path) && self.python_declares_global(row, &r.file_path)) {
                 return Ok(Some(row.clone()));
@@ -284,7 +284,7 @@ impl KernelResolver {
             }
         }
         Ok(!star
-            && !self.import_mappings(&r.file_path)?.iter().any(|m| m.local_name == r.reference_name)
+            && !self.import_mappings(&r.file_path)?.named(&r.reference_name).any(|m| m.local_name == r.reference_name)
             && !self.python_function_binding(&r.reference_name, r)?
             && !self.python_expression_binds(&r.reference_name, r)
             && !self.python_module_binds(&r.file_path, &r.reference_name)?)
@@ -329,7 +329,7 @@ impl KernelResolver {
         // What that function binds the name to: a definition of it, `target`
         // or one like it in another branch, else the last binding above the
         // call. `handler = wrap(handler)` is still what the name meant before.
-        let own: Vec<_> = rows.iter().filter(|b| b.name == name && b.scope_start == innermost.scope_start && b.scope_end == innermost.scope_end).collect();
+        let own: Vec<_> = rows.named(name).filter(|b| b.scope_start == innermost.scope_start && b.scope_end == innermost.scope_end).collect();
         let defs = own.iter().filter_map(|b| b.node_id.clone()).collect();
         let mut above: Vec<_> = own.iter().filter(|b| b.line <= r.line && !self.python_annotation_only(b, r)).collect();
         above.sort_by_key(|b| b.line);
@@ -396,7 +396,8 @@ impl KernelResolver {
     /// defined in it included.
     fn python_function_binding(&mut self, name: &str, r: &ResolveRefIn) -> Res<bool> {
         let rows = self.bindings(&r.file_path)?;
-        Ok(rows.iter().any(|b| b.name == name && b.scope_start <= r.line && b.scope_end >= r.line && self.python_function_scope(b, &r.file_path)))
+        let bound = rows.named(name).any(|b| b.scope_start <= r.line && b.scope_end >= r.line && self.python_function_scope(b, &r.file_path));
+        Ok(bound)
     }
 
     /// Whether a binding's scope is a function's, not a class body's or the module's.

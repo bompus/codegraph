@@ -75,10 +75,10 @@ impl<'t> Walker<'t> {
     pub(super) fn has_static_storage(&self, node: Node<'t>) -> bool {
         let mut cur = Some(node);
         while let Some(n) = cur {
-            for c in named_kids(n) {
-                if c.kind() == "storage_class_specifier" && self.text(c) == "static" {
-                    return true;
-                }
+            let read = || named_kids(n).any(|c| c.kind() == "storage_class_specifier" && self.text(c) == "static");
+            let holds = if n.id() == node.id() { read() } else { *self.static_holders.borrow_mut().entry(n.id()).or_insert_with(read) };
+            if holds {
+                return true;
             }
             if matches!(n.kind(), "function_definition" | "declaration" | "type_definition") {
                 return false;

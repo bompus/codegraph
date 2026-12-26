@@ -352,7 +352,7 @@ impl KernelResolver {
         } else {
             let mut pins: Vec<String> = self
                 .import_mappings(file_path)?
-                .iter()
+                .named(&outer)
                 .filter(|i| i.local_name == outer)
                 .map(|i| i.source.clone())
                 .collect();

@@ -263,12 +263,35 @@ fn class_head_macro_spans(code: &[u8], spans: &mut Vec<(usize, usize)>) {
     }
 }
 
+/// Lines on end of nothing but a macro that are a generated list of them.
+const MACRO_LIST: usize = 256;
+
+/// Each macro but the first of a long list of them, one to a line: tree-sitter reads the list as one declaration and takes the
+/// square of its length. (`blankLoneMacroLines` in c-cpp.ts blanks them before
+/// extraction parses, by what stands around each.)
+fn macro_list_spans(code: &[u8], spans: &mut Vec<(usize, usize)>) {
+    let mut alone = Vec::new();
+    let mut at = 0;
+    for (row, line) in code.split(|&b| b == b'\n').enumerate() {
+        let from = at + line.iter().take_while(|b| b.is_ascii_whitespace()).count();
+        if macro_name_end(code, from).is_some_and(|end| skip_space(line, end - at) == line.len()) {
+            alone.push((row, from, at + line.trim_ascii_end().len()));
+        }
+        at += line.len() + 1;
+    }
+    for run in alone.chunk_by(|a, b| a.0 + 1 == b.0).filter(|run| run.len() >= MACRO_LIST) {
+        spans.extend(run[1..].iter().map(|&(_, from, to)| (from, to)));
+    }
+}
+
 /// C++ `text` with the annotation macros extraction blanks before parsing replaced by spaces.
 pub(super) fn cpp_without_annotations(text: &str) -> Cow<'_, str> {
     let class_head = re!(r"\b(?:class|struct)\s+[A-Z][A-Z0-9_]").is_match(text);
-    if !class_head && !re!(r"[*&]\s*[A-Z][A-Z0-9]*_|[\w\]]\s+[A-Z][A-Z0-9]*_[A-Z0-9_]*\s*[(;=,)]").is_match(text) { return Cow::Borrowed(text); }
+    let macro_list = re!(r"(?m)^[ \t]*[A-Z][A-Z0-9]*_[A-Z0-9_]*[ \t]*\r?$").find_iter(text).nth(MACRO_LIST - 1).is_some();
+    if !class_head && !macro_list && !re!(r"[*&]\s*[A-Z][A-Z0-9]*_|[\w\]]\s+[A-Z][A-Z0-9]*_[A-Z0-9_]*\s*[(;=,)]").is_match(text) { return Cow::Borrowed(text); }
     let code = masked_code(text);
     let mut spans = Vec::new();
+    if macro_list { macro_list_spans(&code, &mut spans); }
     if class_head { class_head_macro_spans(&code, &mut spans); }
     pointer_annotation_spans(&code, text, &mut spans);
     declarator_attribute_spans(&code, &mut spans);

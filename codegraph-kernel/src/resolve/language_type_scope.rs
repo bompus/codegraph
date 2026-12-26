@@ -815,7 +815,7 @@ impl KernelResolver {
         let name = r.reference_name.split('.').next().unwrap_or("");
         let mapping = self
             .import_mappings(&r.file_path)?
-            .iter()
+            .named(&name)
             .find(|m| m.local_name == name)
             .cloned();
         let Some(mapping) = mapping else {

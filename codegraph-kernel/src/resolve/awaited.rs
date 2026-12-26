@@ -663,7 +663,7 @@ impl KernelResolver {
             }
         }
 
-        let imported = self.import_mappings(&r.file_path)?.iter().any(|m| m.local_name == callee);
+        let imported = self.import_mappings(&r.file_path)?.named(&callee).any(|m| m.local_name == callee);
         let declaring: Option<Arc<KNode>> = if imported {
             if self.import_shadowed_at(&callee, &binding_ref)? {
                 return unknown();
@@ -724,7 +724,7 @@ impl KernelResolver {
 
         let type_import = self
             .import_mappings(&declaring.file_path)?
-            .iter()
+            .named(&returned)
             .any(|m| m.local_name == returned);
         let type_node = if type_import {
             let mut type_ref = binding_ref.clone();

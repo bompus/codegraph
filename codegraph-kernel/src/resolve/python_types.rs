@@ -678,7 +678,7 @@ impl KernelResolver {
             }
             if self
                 .import_mappings(&r.file_path)?
-                .iter()
+                .named(&head)
                 .any(|m| m.local_name == head && m.is_namespace)
                 && !self.python_binds_locally(head, &r.file_path, r.line, false)?
             {

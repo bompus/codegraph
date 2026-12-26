@@ -34,7 +34,7 @@ impl KernelResolver {
     /// isGoOutsidePackage — `pkg` names an import of `file` whose package is
     /// no project directory.
     pub(super) fn go_is_outside_package(&mut self, pkg: &str, file: &str) -> Res<bool> {
-        Ok(self.import_mappings(file)?.iter().any(|i| i.local_name == pkg)
+        Ok(self.import_mappings(file)?.named(&pkg).any(|i| i.local_name == pkg)
             && self.go_imported_package_dir(file, pkg)?.is_none())
     }
 
@@ -154,7 +154,7 @@ impl KernelResolver {
         if decls.is_empty() {
             return Ok(None);
         }
-        if self.import_mappings(&r.file_path)?.iter().any(|i| i.local_name == receiver) {
+        if self.import_mappings(&r.file_path)?.named(&receiver).any(|i| i.local_name == receiver) {
             return Ok(None);
         }
         if self

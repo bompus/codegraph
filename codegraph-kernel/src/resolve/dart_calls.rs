@@ -661,11 +661,7 @@ impl KernelResolver {
             return Ok(None);
         };
         let t = source.dart_tokens();
-        let start = source
-            .iter()
-            .take((r.line - 1).max(0) as usize)
-            .map(|l| l.len() + 1)
-            .sum::<usize>();
+        let start = source.line_start((r.line - 1).max(0) as usize);
         let line_end = start
             + source
                 .get((r.line - 1).max(0) as usize)
@@ -682,12 +678,14 @@ impl KernelResolver {
             + source.get((r.line - 1).max(0) as usize).map_or(0, |l| {
                 super::names::js_unit_to_byte(l, r.column.max(0) as usize)
             });
-        let Some(at) = t
+        let first = t.partition_point(|n| n.start < start);
+        let Some(at) = t[first..]
             .iter()
             .enumerate()
-            .filter(|(_, n)| !n.string && n.text == name && start <= n.start && n.start <= line_end)
+            .take_while(|(_, n)| n.start <= line_end)
+            .filter(|(_, n)| !n.string && n.text == name)
             .min_by_key(|(_, n)| n.end.abs_diff(expected).min(n.start.abs_diff(expected)))
-            .map(|(i, _)| i)
+            .map(|(i, _)| first + i)
         else {
             return Ok(None);
         };
@@ -946,15 +944,9 @@ fn dart_expr_end(t: &[DartToken]) -> usize {
 
 // Token offsets refer to the normalized whole file; reference columns use UTF-16.
 fn token_position(source: &SourceFile, byte: usize) -> Option<(i64, i64)> {
-    let mut start = 0;
-    for (row, line) in source.iter().enumerate() {
-        if byte <= start + line.len() {
-            let prefix = line.get(..byte - start)?;
-            return Some((row as i64 + 1, names::utf16_len(prefix) as i64));
-        }
-        start += line.len() + 1;
-    }
-    None
+    let row = source.line_starts().partition_point(|&start| start <= byte).checked_sub(1)?;
+    let prefix = source.line(row)?.get(..byte - source.line_start(row))?;
+    Some((row as i64 + 1, names::utf16_len(prefix) as i64))
 }
 
 #[cfg(test)]

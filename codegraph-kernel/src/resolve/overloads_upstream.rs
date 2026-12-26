@@ -190,7 +190,7 @@ impl KernelResolver {
             .map(|(o, _)| o)
             .unwrap_or("");
         let siblings: Vec<_> = self
-            .nodes_in_file(&hit.node.file_path)?
+            .nodes_named_in_file(&hit.node.file_path, &hit.node.name)?
             .iter()
             .filter(|n| {
                 n.id != hit.node.id

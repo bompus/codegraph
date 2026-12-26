@@ -112,7 +112,7 @@ impl KernelResolver {
             return Ok(hit.clone());
         }
         let mut found = GoDotImports::default();
-        for import in self.import_mappings(file_path)?.iter().filter(|i| i.local_name == ".") {
+        for import in self.import_mappings(file_path)?.named(&".").filter(|i| i.local_name == ".") {
             if let Some(dir) = self.go_package_dir(&import.source, file_path) {
                 found.dirs.push(dir);
             } else if !import.source.starts_with('.') && !import.source.contains("/internal/") {
@@ -255,7 +255,7 @@ impl KernelResolver {
     /// `None` when `pkg` is no import there or names a package outside the
     /// module.
     pub(super) fn go_imported_package_dir(&mut self, file_path: &str, pkg: &str) -> Res<Option<String>> {
-        let source = self.import_mappings(file_path)?.iter()
+        let source = self.import_mappings(file_path)?.named(&pkg)
             .find(|i| i.local_name == pkg).map(|i| i.source.clone());
         Ok(source.and_then(|src| self.go_package_dir(&src, file_path)))
     }
@@ -680,7 +680,7 @@ impl KernelResolver {
     /// argument, as vscode's `IInstantiationService` does.
     fn ts_injects_instance(&mut self, cls: &KNode, injector: TsInjector) -> Res<bool> {
         if injector == TsInjector::Inject {
-            return Ok(self.import_mappings(&cls.file_path)?.iter().any(|i| i.local_name == "inject" && i.source == "@angular/core"));
+            return Ok(self.import_mappings(&cls.file_path)?.named(&"inject").any(|i| i.local_name == "inject" && i.source == "@angular/core"));
         }
         if let Some(declared) = self.ts_create_instance_declared {
             return Ok(declared);
@@ -1538,7 +1538,7 @@ impl KernelResolver {
     /// file: the one that file imports under it, followed through re-exports
     /// and aliases, or else a class the file declares.
     fn ts_named_class(&mut self, name: &str, from: &KNode, r: &ResolveRefIn) -> Res<Option<Arc<KNode>>> {
-        let imported = self.import_mappings(&from.file_path)?.iter().any(|m| m.local_name == name);
+        let imported = self.import_mappings(&from.file_path)?.named(&name).any(|m| m.local_name == name);
         if imported {
             let mut at = r.clone().naming(name, "references");
             at.from_node_id = from.id.clone();
@@ -1552,7 +1552,7 @@ impl KernelResolver {
                 .filter(|n| matches!(n.kind.as_str(), "class" | "component")));
         }
         Ok(self
-            .nodes_in_file(&from.file_path)?
+            .nodes_named_in_file(&from.file_path, name)?
             .iter()
             .find(|n| n.kind == "class" && n.name == name)
             .cloned())
@@ -1562,7 +1562,7 @@ impl KernelResolver {
     /// named `ty` from the project, or declare one?
     fn ts_type_visible_in(&mut self, ty: &str, r: &ResolveRefIn) -> Res<bool> {
         let head = ty.split('.').next().unwrap_or("");
-        if self.import_mappings(&r.file_path)?.iter().any(|m| m.local_name == head) {
+        if self.import_mappings(&r.file_path)?.named(&head).any(|m| m.local_name == head) {
             return Ok(true);
         }
         Ok(self.nodes_in_file(&r.file_path)?.iter().any(|n| {
@@ -1573,7 +1573,11 @@ impl KernelResolver {
 
 /// The class heading up to its body, type parameters removed: `class A<T extends X>`
 /// does not extend anything, `class A extends B` does.
-pub(super) fn ts_class_head(source: &SourceFile, owner: &KNode) -> String {
+pub(super) fn ts_class_head(source: &SourceFile, owner: &KNode) -> Rc<str> {
+    source.ts_heads.borrow_mut().entry((owner.start_line, owner.name.clone())).or_insert_with(|| read_ts_class_head(source, owner).into()).clone()
+}
+
+fn read_ts_class_head(source: &SourceFile, owner: &KNode) -> String {
     // The head may run over several lines and sit below decorators, whose own
     // braces are not the body.
     let start = (owner.start_line - 1).max(0) as usize;
