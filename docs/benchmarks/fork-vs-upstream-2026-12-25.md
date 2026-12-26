@@ -13,6 +13,17 @@ The host's memory ran at 5800 MT/s, down from 6000 MT/s in the 2026-12-22 run. C
 
 **The two builds do not make the same graph.** The fork indexes Markdown, which upstream does not, and leaves out links it cannot confirm. The graph table below gives the sizes.
 
+**The fork reads less on five of these projects.** Upstream indexes source files up to 4 MB, the fork up to 1 MB. The files in between, in languages both builds index, are `Parser/parser.c` and `Modules/unicodename_db.h` in CPython, `pdf.worker.js` in pretix, `viz-3.0.1.js` in discourse and `editor.main.js` in supabase, and data files in supabase and n8n. A trial build of the fork with a 4 MB limit (2026-12-26, `0b538b1a8` with only the limit changed, two runs beside two of the fork as it is) took:
+
+| Corpus | 1 MB limit, first run, s ↓ | 1 MB limit, second run, s ↓ | 4 MB limit, first run, s ↓ | 4 MB limit, second run, s ↓ |
+|---|---:|---:|---:|---:|
+| pretix | 4.40 | 4.49 | 5.54 | 5.44 |
+| CPython | 18.36 | 18.13 | 19.08 | 18.50 |
+| discourse | 13.88 | 12.32 | 18.39 | 16.73 |
+| supabase | 15.86 | 11.42 | 74.60 | 70.48 |
+
+So most of the fork's lead on supabase below, and most of its lead on discourse, comes from files it does not read.
+
 ## Full index
 
 | Corpus | Upstream | Fork | Fork / upstream | Verdict (spread upstream / fork) | Upstream memory | Fork memory |
