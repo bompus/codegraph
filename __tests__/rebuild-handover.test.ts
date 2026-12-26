@@ -317,6 +317,28 @@ describe('an engine that holds the project on its own', () => {
     await until(() => readWriterLock(root)?.pid === process.pid);
   });
 
+  it('does not take up a sub-project when the rebuild left no database', async () => {
+    const root = await project('outerSymbol');
+    engine = new MCPEngine({ writerLockRoot: root, rebuildHandover: { root } });
+    await engine.ensureInitialized(root);
+    await until(() => readWriterLock(root)?.ready);
+    const inner = path.join(root, 'inner');
+    fs.mkdirSync(inner);
+    fs.writeFileSync(path.join(inner, 'inner.ts'), 'export function innerSymbol() {}\n');
+    const made = CodeGraph.initSync(inner);
+    await made.indexAll();
+    made.close();
+
+    const rebuild = rebuildHolding(root);
+    await until(() => rebuild.said().includes('holding'));
+    await until(() => engine!.isSteppedAside() && readWriterLock(root) === null);
+    for (const f of fs.readdirSync(path.join(root, '.codegraph'))) if (f.startsWith('codegraph.db')) fs.rmSync(path.join(root, '.codegraph', f));
+    rebuild.kill('SIGKILL');
+    await until(() => !engine!.isSteppedAside(), 20000);
+    expect(engine.hasDefaultCodeGraph()).toBe(false);
+    expect(readWriterLock(inner)).toBeNull();
+  });
+
   it('while aside, still steps aside for another project it opens by projectPath', async () => {
     const root = await project('heldSymbol');
     const other = await project('otherSymbol');
@@ -406,6 +428,21 @@ describe('a project held by projectPath', () => {
 });
 
 describe('a handler closing while it lets a project go', () => {
+  it('answers a call that was already past its first look with the guidance, not an error', async () => {
+    const root = await project('fencedSymbol');
+    const cg = CodeGraph.openSync(root);
+    const handler = new ToolHandler(cg);
+    try {
+      handler.setRebuildFence(root);
+      const result = await handler.executeReadTool('codegraph_search', { query: 'fencedSymbol' });
+      expect(result.isError).not.toBe(true);
+      expect(text(result)).toContain('is being built right now');
+    } finally {
+      await handler.closeAll();
+      cg.close();
+    }
+  });
+
   it('waits for that project to close', async () => {
     const root = await project('goingSymbol');
     __setLoadCodeGraphForTests(CodeGraph);

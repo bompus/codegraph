@@ -674,7 +674,8 @@ export class MCPEngine {
       }
       // A rebuild that failed before it made a database left nothing to serve:
       // holding the slot would only refuse the next `codegraph init`.
-      if (writerMode && isInitialized(root)) {
+      const indexed = isInitialized(root);
+      if (writerMode && indexed) {
         const writer = tryAcquireWriterLock(root, writerMode, 'writer.pid', { preserveUncertain: this.opts.preserveExisting });
         if (writer.kind === 'acquired') {
           this.returnedWriterRoot = root;
@@ -698,7 +699,9 @@ export class MCPEngine {
         }
       }
       handover.phase = 'returning';
-      if (wasOpen) {
+      // Never opened from a root with no index: that would look for one above or
+      // below it, and serve another project as this one.
+      if (wasOpen && indexed) {
         this.initPromise = this.doInitialize(root).finally(() => { this.initPromise = null; });
         await this.initPromise;
       }

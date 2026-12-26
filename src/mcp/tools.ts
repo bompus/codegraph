@@ -4358,7 +4358,7 @@ export class ToolHandler {
     try {
       return await this.dispatchTool(toolName, args);
     } catch (err) {
-      if (err instanceof NotIndexedError) {
+      if (err instanceof NotIndexedError || err instanceof RebuildInProgressError) {
         return this.textResult(err.message);
       }
       if (err instanceof WslSharedIndexError) {
