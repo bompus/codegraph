@@ -868,8 +868,8 @@ export function fitsRaisedLimit(file: { size: number; errors?: ReadonlyArray<{ c
  * file-level language: it has no symbols to miss, and a lock file of over 4 MB
  * would be named on every run.
  */
-export function isLeftOutForSize(file: { language: Language; errors?: Array<{ code?: string }> }): boolean {
-  return !isFileLevelOnlyLanguage(file.language) && (file.errors ?? []).some((e) => e.code === 'size_exceeded');
+export function isLeftOutForSize(file: { language: Language; size: number; errors?: Array<{ code?: string }> }): boolean {
+  return !isFileLevelOnlyLanguage(file.language) && !fitsRaisedLimit(file) && (file.errors ?? []).some((e) => e.code === 'size_exceeded');
 }
 
 /**

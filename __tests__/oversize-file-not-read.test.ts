@@ -1,3 +1,4 @@
+import { execFileSync } from 'child_process';
 import { afterEach, describe, expect, it } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -56,8 +57,13 @@ describe('oversize files are stat-gated, never read (#1910)', () => {
   it('indexes, on the next sync, a file an older engine left out under a lower limit', async () => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'codegraph-oversize-raised-'));
     fs.writeFileSync(path.join(dir, 'big.ts'), 'export function visible() { return 1; }\n');
+    const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: dir, stdio: 'ignore' });
+    git('init', '-q');
+    git('add', '.');
+    git('commit', '-qm', 'one');
     const cg = await CodeGraph.init(dir, { index: true });
     try {
+      expect(cg.getChangedFiles().modified).toEqual([]);
       // The row such an engine stored: the file's own size and time, never read.
       const { size } = cg.getFile('big.ts')!;
       const db = (cg as unknown as { db: { getDb(): { prepare(sql: string): { run(...args: unknown[]): unknown } } } }).db.getDb();
@@ -67,8 +73,15 @@ describe('oversize files are stat-gated, never read (#1910)', () => {
         JSON.stringify([{ message: 'File exceeds max size', filePath: 'big.ts', severity: 'warning', code: 'size_exceeded' }]),
         'big.ts',
       );
+      // Until then it is a file to re-index, not one over the limit, though git sees no change.
+      expect(cg.getIndexHealth()).toMatchObject({ needsReindex: ['big.ts'], oversize: [] });
+      expect(cg.getChangedFiles().modified).toEqual(['big.ts']);
+      const view = await new ToolHandler(cg).execute('codegraph_node', { file: 'big.ts', symbolsOnly: true });
+      expect(JSON.stringify(view)).toContain('Not indexed yet');
       expect((await cg.sync()).filesModified).toBe(1);
       expect(cg.getNodesInFile('big.ts').some((n) => n.name === 'visible')).toBe(true);
+      expect(cg.getIndexHealth()).toMatchObject({ needsReindex: [], oversize: [] });
+      expect(cg.getChangedFiles().modified).toEqual([]);
       expect((await cg.sync()).filesModified).toBe(0);
     } finally {
       cg.close();
