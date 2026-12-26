@@ -32,6 +32,7 @@
  *
  * See docs/design/callback-edge-synthesis.md.
  */
+import { importNamed } from './imports-named';
 import type { Edge, Language, Node } from '../types';
 import type { QueryBuilder } from '../db/queries';
 import type { ResolutionContext } from './types';
@@ -1032,7 +1033,7 @@ function findExportedBinding(env: Env, module: string, exported: string, depth: 
 
 /** The module `name` is imported from in `facts.file` (null for a package), and the export the import names. */
 function importedModule(env: Env, facts: FileFacts, name: string): { module: string | null; source: string; exported: string } | null {
-  const binding = env.ctx.getImportMappings(facts.file, facts.language).find((m) => m.localName === name);
+  const binding = importNamed(env.ctx.getImportMappings(facts.file, facts.language), name);
   if (!binding) return null;
   const module = binding.resolvedPath ?? resolveImportPath(binding.source, facts.file, facts.language, env.ctx);
   const exported = binding.isNamespace ? '*' : binding.isDefault || binding.exportedName === 'default' ? 'default' : binding.exportedName;

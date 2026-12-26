@@ -54,6 +54,8 @@ import { dependsOn } from './frameworks/package-deps';
 import { appRootFor, HOLE, toHref, type HrefLiteral } from './frameworks/expo-router';
 import { destinationsForHref } from './frameworks/nextjs';
 import { angularDestination, angularRouteTable, angularRoutesFor, namesSomewhere, staticString, templatePathFor } from './frameworks/angular-router';
+import { lineAt, linesOf } from './synth-utils';
+import { nodesNamedIn } from './nodes-around';
 
 interface AngularComponent {
   node: Node;
@@ -69,12 +71,6 @@ const MAX_CHILDREN_PER_COMPONENT = 40;
 
 /** An element selector: `app-article-list`, not `[appDirective]` or `button[app-x]`. */
 const ELEMENT_SELECTOR = /^[a-zA-Z][\w-]*$/;
-
-const lineOfOffset = (text: string, at: number): number => {
-  let line = 1;
-  for (let i = 0; i < at && i < text.length; i++) if (text.charCodeAt(i) === 10) line++;
-  return line;
-};
 
 /** Every `@Component` class a file declares, with its selectors and template. */
 function componentsIn(file: string, content: string, nodes: readonly Node[], ctx: ResolutionContext): AngularComponent[] {
@@ -93,7 +89,7 @@ function componentsIn(file: string, content: string, nodes: readonly Node[], ctx
     if (objEnd < 0) continue;
     const cls = /^\s*(?:export\s+)?(?:default\s+)?(?:abstract\s+)?class\s+([A-Za-z_$][\w$]*)/.exec(safe.slice(close + 1, close + 400));
     if (!cls) continue;
-    const node = nodes.find((n) => n.kind === 'class' && n.name === cls[1]);
+    const node = nodesNamedIn(nodes, cls[1]).find((n) => n.kind === 'class' && n.name === cls[1]);
     if (!node) continue;
     const fields = readFields(safe, open, objEnd);
     const selectorText = fields.get('selector')?.text;
@@ -118,7 +114,7 @@ function componentsIn(file: string, content: string, nodes: readonly Node[], ctx
         const quoteAt = content.indexOf(inline.text.trim()[0] ?? '`', inline.at + 'template'.length);
         const end = quoteAt < 0 ? -1 : skipString(content, quoteAt);
         if (end > quoteAt) {
-          template = { file, text: content.slice(quoteAt + 1, end), firstLine: lineOfOffset(content, quoteAt + 1), inline: true };
+          template = { file, text: content.slice(quoteAt + 1, end), firstLine: lineAt(content, quoteAt + 1), inline: true };
         }
       }
     }
@@ -629,6 +625,28 @@ function bindingTarget(
 // The pass
 // =============================================================================
 
+/** By a file's nodes: each class's methods and properties, by the class's qualified name. */
+const MEMBERS = new WeakMap<readonly Node[], Map<string, Node[]>>();
+
+/** The methods and properties whose qualified names are under `cls`'s, in the file's order. */
+function membersIn(nodes: readonly Node[], cls: Node): readonly Node[] {
+  let byOwner = MEMBERS.get(nodes);
+  if (!byOwner) {
+    byOwner = new Map();
+    for (const n of nodes) {
+      if (n.kind !== 'method' && n.kind !== 'property') continue;
+      for (let at = n.qualifiedName.indexOf('::'); at >= 0; at = n.qualifiedName.indexOf('::', at + 1)) {
+        const owner = n.qualifiedName.slice(0, at);
+        const members = byOwner.get(owner);
+        if (members) members.push(n);
+        else byOwner.set(owner, [n]);
+      }
+    }
+    MEMBERS.set(nodes, byOwner);
+  }
+  return byOwner.get(cls.qualifiedName) ?? [];
+}
+
 export async function angularTemplateEdges(ctx: ResolutionContext, onYield: MaybeYield): Promise<Edge[]> {
   if (!dependsOn(ctx, '@angular/core')) return [];
   const components = angularComponents(ctx);
@@ -663,8 +681,8 @@ export async function angularTemplateEdges(ctx: ResolutionContext, onYield: Mayb
     const text = template.text;
     // Where an edge is written: the tag's own line for an inline template;
     // for a template file, the class — the file the edge's source is in.
-    const siteLine = (at: number) => (template.inline ? template.firstLine + lineOfOffset(text, at) - 1 : component.node.startLine);
-    const registeredAt = (at: number) => `${template.file}:${template.firstLine + lineOfOffset(text, at) - 1}`;
+    const siteLine = (at: number) => (template.inline ? template.firstLine + lineAt(text, at) - 1 : component.node.startLine);
+    const registeredAt = (at: number) => `${template.file}:${template.firstLine + lineAt(text, at) - 1}`;
 
     let children = 0;
     TAG.lastIndex = 0;
@@ -689,9 +707,7 @@ export async function angularTemplateEdges(ctx: ResolutionContext, onYield: Mayb
     // Event bindings: `(click)="toggleFavorite()"` runs the component's own
     // method when the user acts. The binding is the trigger Steps draws —
     // known only from the template, so it rides on the edge.
-    const own = ctx
-      .getNodesInFile(component.file)
-      .filter((n) => (n.kind === 'method' || n.kind === 'property') && n.qualifiedName.startsWith(`${component.node.qualifiedName}::`));
+    const own = membersIn(ctx.getNodesInFile(component.file), component.node);
     const members = new Map(own.filter((n) => n.kind === 'method').map((n) => [n.name, n]));
     /** Members this template already links — only the first edge between two nodes survives the merge. */
     const linked = new Set<string>();
@@ -731,12 +747,12 @@ export async function angularTemplateEdges(ctx: ResolutionContext, onYield: Mayb
     // Bindings: `[name]="icon()"`, `{{ label() }}`, `@if (loading())` read the
     // component every time it renders, so the hop carries no trigger. At most
     // one edge per member and kind, so the class's own size bounds them.
-    let declaration: string[] | null = null;
+    let declaration: readonly string[] | null = null;
     const shapes = new Map<string, MemberShape>();
     const shape = (n: Node): MemberShape => {
       const known = shapes.get(n.id);
       if (known) return known;
-      declaration ??= (ctx.readFile(component.file) ?? '').split('\n');
+      declaration ??= linesOf(ctx.readFile(component.file) ?? '');
       const read = memberShape(declaration, n);
       shapes.set(n.id, read);
       return read;
@@ -775,7 +791,7 @@ export async function angularTemplateEdges(ctx: ResolutionContext, onYield: Mayb
     // in a loop. The destination is the field this class wrote.
     const source = ctx.readFile(component.file);
     if (source) {
-      const lines = source.split('\n');
+      const lines = linesOf(source);
       const body = lines.slice(component.node.startLine - 1, component.node.endLine).join('\n');
       ROUTER_LINK_FIELD.lastIndex = 0;
       let f: RegExpExecArray | null;
@@ -783,7 +799,7 @@ export async function angularTemplateEdges(ctx: ResolutionContext, onYield: Mayb
         const value = fieldValue(body, f.index + f[0].length);
         const href = value ? angularDestination(value, component.file, component.node, ctx) : null;
         if (!href || !href.path.startsWith('/')) continue;
-        const line = component.node.startLine + lineOfOffset(body, f.index) - 1;
+        const line = component.node.startLine + lineAt(body, f.index) - 1;
         for (const dest of destinationsForHref(href, routes)) {
           const key = `${component.node.id}>${dest.node.id}`;
           if (seen.has(key)) continue;

@@ -89,17 +89,22 @@ pub(super) fn named_children<'t>(node: TsNode<'t>) -> Vec<TsNode<'t>> {
 
 /// A node's named children that have text on a row, found without going through those before it.
 pub(super) fn children_on_row<'t>(node: TsNode<'t>, row: usize) -> Vec<TsNode<'t>> {
+    children_on_rows(node, row, row)
+}
+
+/// [`children_on_row`] for the rows `first` to `last`.
+pub(super) fn children_on_rows<'t>(node: TsNode<'t>, first: usize, last: usize) -> Vec<TsNode<'t>> {
     let mut cursor = node.walk();
     let mut out = Vec::new();
-    if cursor.goto_first_child_for_point(tree_sitter::Point::new(row, 0)).is_none() && !cursor.goto_first_child() {
+    if cursor.goto_first_child_for_point(tree_sitter::Point::new(first, 0)).is_none() && !cursor.goto_first_child() {
         return out;
     }
     loop {
         let child = cursor.node();
-        if child.start_position().row > row {
+        if child.start_position().row > last {
             break;
         }
-        if child.is_named() && child.end_position().row >= row {
+        if child.is_named() && child.end_position().row >= first {
             out.push(child);
         }
         if !cursor.goto_next_sibling() {
@@ -431,7 +436,7 @@ impl KernelResolver {
             return Ok(true);
         }
         let package = |this: &mut Self, file: &str| -> Res<Option<String>> {
-            Ok(this.nodes_in_file(file)?.iter().find(|n| n.kind == "namespace").map(|n| n.qualified_name.clone()))
+            Ok(this.namespace_in_file(file)?.map(|n| n.qualified_name.clone()))
         };
         let theirs = package(self, &n.file_path)?;
         if theirs == package(self, &r.file_path)? {
@@ -550,7 +555,9 @@ impl KernelResolver {
         // binding and the call, next to the name.
         let from = (binding_line.max(1) - 1) as usize;
         let to = (r.line.max(0) as usize).min(lines.len());
-        if from >= to || !lines[from..to].iter().any(|l| l.contains("->") && has_word(l, receiver)) {
+        let arrows = lines.lines_containing("->");
+        let first = arrows.partition_point(|&i| (i as usize) < from);
+        if !arrows[first..].iter().take_while(|&&i| (i as usize) < to).any(|&i| has_word(&lines[i as usize], receiver)) {
             return Ok(false);
         }
         let text = lines.text();

@@ -57,10 +57,23 @@ impl RustScopeBinding {
 
 #[derive(Default)]
 pub(super) struct RustScopeFacts {
-    bindings: Vec<RustScopeBinding>,
+    /// By name, in the order they start, and where each holds.
+    bindings: HashMap<String, (Vec<RustScopeBinding>, Spans)>,
 }
 
 impl RustScopeFacts {
+    fn new(bindings: Vec<RustScopeBinding>) -> Self {
+        let mut by_name: HashMap<String, (Vec<RustScopeBinding>, Spans)> = HashMap::new();
+        for b in bindings {
+            by_name.entry(b.name.clone()).or_default().0.push(b);
+        }
+        for (named, spans) in by_name.values_mut() {
+            named.sort_by_key(|b| b.start);
+            *spans = Spans::new(named.iter().map(|b| (b.start as i64, b.end as i64 - 1)));
+        }
+        Self { bindings: by_name }
+    }
+
     /// The innermost binding of `name` at `offset`, preferring a local over
     /// an outer `use` and a later `let` over an earlier one.
     pub(super) fn at(
@@ -69,14 +82,12 @@ impl RustScopeFacts {
         owner: Option<usize>,
         name: &str,
     ) -> Option<&RustBound> {
-        self.bindings
-            .iter()
-            .filter(|b| {
-                b.name == name
-                    && b.start <= offset
-                    && offset < b.end
-                    && (!b.is_local() || b.owner == owner)
-            })
+        let (named, spans) = self.bindings.get(name)?;
+        spans
+            .around(offset as i64)
+            .into_iter()
+            .map(|k| &named[k])
+            .filter(|b| !b.is_local() || b.owner == owner)
             .max_by_key(|b| (b.depth, b.start))
             .map(|b| &b.bound)
     }
@@ -371,7 +382,7 @@ pub(super) fn build_rust_scopes(text: &str, tree: &tree_sitter::Tree) -> RustSco
         true,
         None,
     );
-    RustScopeFacts { bindings: walk.out }
+    RustScopeFacts::new(walk.out)
 }
 
 /// Names a pattern binds. Type positions (`Some`, `Point` in a struct
@@ -547,7 +558,7 @@ impl KernelResolver {
                         continue;
                     }
                     let wanted = format!("{}::{variant}", node.qualified_name);
-                    for member in self.nodes_in_file(&node.file_path)?.iter() {
+                    for member in self.nodes_named_in_file(&node.file_path, variant)?.iter() {
                         if member.kind == "enum_member"
                             && member.name == *variant
                             && member.qualified_name == wanted
@@ -578,7 +589,7 @@ impl KernelResolver {
 
     fn rust_fn_node(&mut self, file: &str, line: i64, name: &str) -> Res<Option<Arc<KNode>>> {
         Ok(self
-            .nodes_in_file(file)?
+            .nodes_named_in_file(file, name)?
             .iter()
             .find(|n| {
                 matches!(n.kind.as_str(), "function" | "method")

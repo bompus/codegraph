@@ -445,7 +445,7 @@ impl KernelResolver {
         let mut inherent = Vec::new();
         for n in candidates {
             if local_only && n.file_path != r.file_path { continue; }
-            if trait_body && !self.nodes_in_file(&n.file_path)?.iter().any(|t| t.kind == "trait"
+            if trait_body && !self.nodes_around(&n.file_path, n.start_line)?.iter().any(|t| t.kind == "trait"
                 && t.name == owner && t.start_line <= n.start_line && t.end_line >= n.start_line) { continue; }
             if !self.is_rust_trait_impl_method(&n)? { inherent.push(n.clone()); }
             all.push(n);

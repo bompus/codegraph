@@ -9,6 +9,7 @@ import { FrameworkResolver, UnresolvedRef, ResolvedRef, ResolutionContext } from
 import { blankStringContents, stripCommentsForRegex } from '../strip-comments';
 import { pickByNameAndKind } from './name-heuristic';
 import { type AspnetDeclared, type AspnetInherit, aspnetAttributeRoutes, aspnetDeclaredTemplates, aspnetRoutePath } from './aspnet-routes';
+import { lineAt } from '../synth-utils';
 
 export const aspnetResolver: FrameworkResolver = {
   name: 'aspnet',
@@ -191,7 +192,7 @@ export const aspnetResolver: FrameworkResolver = {
       // `app.MapGet("api/todos", …)` serves `/api/todos`.
       const routePath = joinCsPath('', rawPath!);
       const method = verb!.toUpperCase();
-      const line = safe.slice(0, match.index).split('\n').length;
+      const line = lineAt(safe, match.index);
 
       const routeNode: Node = {
         id: `route:${filePath}:${line}:${method}:${routePath}`,
@@ -236,12 +237,16 @@ export const aspnetResolver: FrameworkResolver = {
     // `RoutePrefix` literal; here the route is named under the class.
     const groupRegex = /\.Map(Get|Post|Put|Patch|Delete)\s*\(\s*([A-Za-z_]\w*)\s*(?:,\s*"([^"]*)")?\s*\)/g;
     const routePrefixLiteral = /\bRoutePrefix\s*(?:=>|=)\s*"([^"]+)"/.exec(safe);
+    let classes: RegExpMatchArray[] | undefined;
+    let classesAbove = 0;
     while ((match = groupRegex.exec(safe)) !== null) {
       const [, verb, handlerName, sub] = match;
       const method = verb!.toUpperCase();
-      const line = safe.slice(0, match.index).split('\n').length;
-      const before = safe.slice(0, match.index);
-      const classMatch = [...before.matchAll(/\bclass\s+([A-Za-z_]\w*)/g)].pop();
+      const line = lineAt(safe, match.index);
+      // (The matches come in order, and so do the classes above them.)
+      classes ??= [...safe.matchAll(/\bclass\s+([A-Za-z_]\w*)/g)];
+      while (classesAbove < classes.length && classes[classesAbove]!.index! + classes[classesAbove]![0].length <= match.index) classesAbove++;
+      const classMatch = classes[classesAbove - 1];
       if (!classMatch) continue;
       const group = classMatch[1]!;
       const routePath = joinCsPath(routePrefixLiteral ? routePrefixLiteral[1]! : `/${group}`, sub ?? '');
@@ -299,7 +304,7 @@ export const aspnetResolver: FrameworkResolver = {
         const literals = [...args.matchAll(/"([^"]+)"/g)].map((l) => joinCsPath('', l[1]!.replace(/\{\s*nameof\s*\(\s*(\w+)\s*\)\s*\}/g, '$1')));
         const constant = /^([A-Za-z_]\w*)\.([A-Za-z_]\w*)$/.exec(args);
         const targets = literals.length > 0 ? literals.map((p) => ({ name: p, key: p })) : constant ? [{ name: `${constant[1]}.${constant[2]}`, key: `const:${constant[1]}.${constant[2]}` }] : [];
-        const line = safe.slice(0, configureOpen + 1 + verb.index).split('\n').length;
+        const line = lineAt(safe, configureOpen + 1 + verb.index);
         for (const t of targets) {
           const id = `route:${filePath}:${line}:${method}:${t.name}`;
           nodes.push({

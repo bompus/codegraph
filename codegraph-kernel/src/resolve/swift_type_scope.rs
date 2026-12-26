@@ -9,7 +9,7 @@ impl KernelResolver {
             if !seen.insert(name.clone()) {
                 continue;
             }
-            queue.extend(self.swift_decl(&name)?.0);
+            queue.extend(self.swift_decl(&name)?.0.iter().cloned());
         }
         Ok(seen)
     }
@@ -23,7 +23,7 @@ impl KernelResolver {
             return Ok(None);
         }
         let classes: Vec<_> = self
-            .nodes_in_file(&r.file_path)?
+            .nodes_around(&r.file_path, r.line)?
             .iter()
             .filter(|n| {
                 n.language == "swift"
@@ -43,7 +43,7 @@ impl KernelResolver {
                 r"\b(?:var|let)\s+{}\s*:\s*([A-Z]\w*(?:\.[A-Z]\w*)*)(?:\s*[<!?]|\b)",
                 regex::escape(name)
             ))?;
-            for declaration in self.nodes_in_file(&class.file_path)?.iter().filter(|n| {
+            for declaration in self.nodes_named_in_file(&class.file_path, name)?.iter().filter(|n| {
                 n.name == name
                     && matches!(
                         n.kind.as_str(),

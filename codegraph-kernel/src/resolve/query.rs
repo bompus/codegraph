@@ -4,7 +4,7 @@ use super::*;
 
 /// src/file-limits.ts MAX_SOURCE_FILE_SIZE_BYTES: extraction skips anything
 /// larger, so resolution does not read it either.
-const MAX_SOURCE_FILE_SIZE_BYTES: u64 = 1024 * 1024;
+const MAX_SOURCE_FILE_SIZE_BYTES: u64 = 4 * 1024 * 1024;
 
 /// A source file's text, or None for a missing file, a non-file, or one over
 /// the size limit. The size check comes before the read, so a package archive
@@ -26,14 +26,6 @@ pub(super) fn read_source(path: impl AsRef<std::path::Path>) -> Option<String> {
 pub(super) struct MockNames {
     pub names: HashSet<String>,
     pub lower: HashSet<String>,
-}
-
-/// The mockless view's node filter: `__mocks__/` nodes out, order kept.
-fn drop_mock_nodes(list: NodeList) -> NodeList {
-    if !list.iter().any(|n| is_manual_mock_path(&n.file_path)) {
-        return list;
-    }
-    Arc::new(list.iter().filter(|n| !is_manual_mock_path(&n.file_path)).cloned().collect())
 }
 
 /// classExpressions' payload (#2499): the classes named class expressions
@@ -66,6 +58,15 @@ fn written_in(n: &KNode, r: &ResolveRefIn) -> bool {
     n.file_path == r.file_path
         && (r.line > n.start_line || (r.line == n.start_line && r.column >= n.start_column))
         && (r.line < n.end_line || (r.line == n.end_line && r.column <= n.end_column))
+}
+
+/// What `derived_list` leaves out.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum Derived {
+    NoClassExpressions,
+    NoMocks,
+    NoImports,
+    NotCallable,
 }
 
 impl KernelResolver {
@@ -104,10 +105,30 @@ impl KernelResolver {
         let Some(idx) = self.class_expr_index()? else {
             return Ok(list);
         };
-        if !list.iter().any(|n| idx.hidden_ids.contains(&n.id)) {
-            return Ok(list);
+        Ok(self.derived_list(list, Derived::NoClassExpressions, |n| !idx.hidden_ids.contains(&n.id)))
+    }
+
+    /// The mockless view's node filter: `__mocks__/` nodes out, order kept.
+    fn drop_mock_nodes(&self, list: NodeList) -> NodeList {
+        self.derived_list(list, Derived::NoMocks, |n| !is_manual_mock_path(&n.file_path))
+    }
+
+    /// `list` without the nodes `keep` refuses, kept for the next call when it is
+    /// long: a name or a file with thousands of nodes is asked for by each of its
+    /// references. `keep` says the same for as long as the resolver lives.
+    pub(super) fn derived_list(&self, list: NodeList, what: Derived, keep: impl Fn(&KNode) -> bool) -> NodeList {
+        let read = |list: &NodeList| {
+            if list.iter().all(|n| keep(n)) { list.clone() } else { Arc::new(list.iter().filter(|n| keep(n)).cloned().collect()) }
+        };
+        if list.len() < 64 {
+            return read(&list);
         }
-        Ok(Arc::new(list.iter().filter(|n| !idx.hidden_ids.contains(&n.id)).cloned().collect()))
+        let mut kept = self.derived_lists.borrow_mut();
+        if kept.len() >= 1024 {
+            kept.clear();
+        }
+        // The list itself is held beside the answer, so its address stays its own.
+        kept.entry((Arc::as_ptr(&list) as usize, what)).or_insert_with(|| { let answer = read(&list); (list, answer) }).1.clone()
     }
 
     /// queries.getNodesByName — ORDER BY file_path, start_line.
@@ -120,7 +141,7 @@ impl KernelResolver {
         };
         // Only a name some mock declares can lose a node (mocklessContextFor).
         if self.mockless.get() && self.manual_mock_names()?.is_some_and(|m| m.names.contains(name)) {
-            list = drop_mock_nodes(list);
+            list = self.drop_mock_nodes(list);
         }
         if self.class_expr_free.get() && self.class_expr_index()?.is_some_and(|idx| idx.hidden_names.contains(name)) {
             list = self.drop_class_expr_nodes(list)?;
@@ -140,7 +161,7 @@ impl KernelResolver {
         if self.mockless.get()
             && self.manual_mock_names()?.is_some_and(|m| m.lower.contains(&name.to_lowercase()))
         {
-            list = drop_mock_nodes(list);
+            list = self.drop_mock_nodes(list);
         }
         if self.class_expr_free.get() {
             list = self.drop_class_expr_nodes(list)?;
@@ -157,7 +178,7 @@ impl KernelResolver {
             t.by_qname.get(qname).cloned().unwrap_or_else(|| t.empty.clone())
         };
         if self.mockless.get() && self.manual_mock_names()?.is_some() {
-            list = drop_mock_nodes(list);
+            list = self.drop_mock_nodes(list);
         }
         if self.class_expr_free.get() {
             list = self.drop_class_expr_nodes(list)?;
@@ -327,6 +348,46 @@ impl KernelResolver {
         Ok(list)
     }
 
+    /// The index of `nodes_in_file`; None in a file with few, whose nodes the
+    /// caller reads itself.
+    fn file_index(&self, list: &NodeList) -> Option<Rc<FileIndex>> {
+        if list.len() < INDEXED_NODES {
+            return None;
+        }
+        let mut kept = self.file_indexes.borrow_mut();
+        if kept.len() >= 256 {
+            kept.clear();
+        }
+        // The index holds the list, so its address stays its own.
+        Some(kept.entry(Arc::as_ptr(list) as usize).or_insert_with(|| Rc::new(FileIndex::new(list.clone()))).clone())
+    }
+
+    /// The nodes of `nodes_in_file` whose lines hold `line`, in order. (These
+    /// three give all of a file's nodes when it has few: the caller's own
+    /// conditions stay.)
+    pub(super) fn nodes_around(&self, file_path: &str, line: i64) -> Res<NodeList> {
+        let all = self.nodes_in_file(file_path)?;
+        Ok(self.file_index(&all).map_or(all, |index| index.around(line)))
+    }
+
+    /// The first namespace of a file: a JVM file's package.
+    pub(super) fn namespace_in_file(&self, file_path: &str) -> Res<Option<Arc<KNode>>> {
+        let all = self.nodes_in_file(file_path)?;
+        Ok(match self.file_index(&all) { Some(index) => index.namespace(), None => first_namespace(&all) })
+    }
+
+    /// The nodes of `nodes_in_file` named `name`, in order.
+    pub(super) fn nodes_named_in_file(&self, file_path: &str, name: &str) -> Res<NodeList> {
+        let all = self.nodes_in_file(file_path)?;
+        Ok(self.file_index(&all).map_or(all, |index| index.called(name, false)))
+    }
+
+    /// The nodes of `nodes_in_file` whose qualified name is `name`, in order.
+    pub(super) fn nodes_qualified_in_file(&self, file_path: &str, name: &str) -> Res<NodeList> {
+        let all = self.nodes_in_file(file_path)?;
+        Ok(self.file_index(&all).map_or(all, |index| index.called(name, true)))
+    }
+
     /// `nodes_in_file` before either resolution view filters it — what the
     /// indexes and the export lookups read.
     pub(super) fn nodes_in_file_unfiltered(&self, file_path: &str) -> Res<NodeList> {
@@ -489,12 +550,12 @@ impl KernelResolver {
 
     /// getImportMappings equivalent — bindings-backed, no source fallback
     /// needed (extractImportMappings is a stub returning []).
-    pub(super) fn import_mappings(&mut self, file_path: &str) -> Res<Rc<Vec<KImport>>> {
+    pub(super) fn import_mappings(&mut self, file_path: &str) -> Res<Rc<Imports>> {
         if let Some(v) = self.import_map_cache.get(file_path) {
             return Ok(v.clone());
         }
         let rows = self.bindings(file_path)?;
-        let v = Rc::new(self.import_mappings_from_bindings(&rows));
+        let v = Rc::new(Imports::new(self.import_mappings_from_bindings(&rows)));
         self.import_map_cache.insert(file_path.to_string(), v.clone());
         Ok(v)
     }
@@ -938,7 +999,7 @@ impl KernelResolver {
         }
         let local = self.bindings(file)?.iter().find(|b| b.kind == "import" && b.exported_as.as_deref() == Some(name)).map(|b| b.name.clone());
         let Some(local) = local else { return Ok(None) };
-        let import = self.import_mappings(file)?.iter().find(|m| m.is_namespace && m.local_name == local).cloned();
+        let import = self.import_mappings(file)?.named(&local).find(|m| m.is_namespace && m.local_name == local).cloned();
         import.map_or(Ok(None), |import| self.resolve_import_path(&import.source, file, language))
     }
 
@@ -946,7 +1007,7 @@ impl KernelResolver {
     /// root`, or an import of a name another module exports as one, that no
     /// parameter or local hides there.
     pub(super) fn is_namespace_import(&mut self, r: &ResolveRefIn, root: &str) -> Res<bool> {
-        let Some(import) = self.import_mappings(&r.file_path)?.iter().find(|m| m.local_name == root).cloned() else { return Ok(false) };
+        let Some(import) = self.import_mappings(&r.file_path)?.named(&root).find(|m| m.local_name == root).cloned() else { return Ok(false) };
         if self.receiver_binding(root, r)?.is_some_and(|b| matches!(b.kind.as_str(), "param" | "local")) {
             return Ok(false);
         }

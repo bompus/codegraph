@@ -328,7 +328,7 @@ impl KernelResolver {
         }
         if hits.is_empty() { return Ok(ObjectPathMatch::Refused); }
         let root = path.split('.').next().unwrap_or(path);
-        let imported = host.is_none() && self.import_mappings(&r.file_path)?.iter().any(|m| m.local_name == root);
+        let imported = host.is_none() && self.import_mappings(&r.file_path)?.named(&root).any(|m| m.local_name == root);
         let bound = self.js_object_facts(&r.file_path).is_some_and(|f| f.binds_at(host.unwrap_or(root),r));
         if imported || bound { return Ok(ObjectPathMatch::Refused); }
         let targets: HashSet<_> = hits.iter().map(|(_,hit)| hit.node.id.clone()).collect();
@@ -354,7 +354,7 @@ impl KernelResolver {
             else { (None,path) };
         if path.is_empty() { return Ok(None); }
         let root = path.split('.').next().unwrap_or(path);
-        if host.is_none() && self.import_mappings(&r.file_path)?.iter().any(|m| m.local_name == root) {
+        if host.is_none() && self.import_mappings(&r.file_path)?.named(&root).any(|m| m.local_name == root) {
             return Ok(None);
         }
         Ok(match self.resolve_object_path_member(path,member,r,host)? {

@@ -22,6 +22,23 @@ pub(in super::super) fn rust_children(n: tree_sitter::Node<'_>) -> Vec<tree_sitt
     // A cursor steps between siblings; `named_child(i)` counts from the first each time.
     n.named_children(&mut n.walk()).filter(|c| !matches!(c.kind(), "line_comment" | "block_comment")).collect()
 }
+/// The children of `n` of one kind. Every path of a file asks its module for
+/// these, so of a wide node they are found once.
+fn rust_children_of_kind<'t>(source: &SourceFile, n: tree_sitter::Node<'t>, kind: &'static str) -> Vec<tree_sitter::Node<'t>> {
+    if n.child_count() < 64 {
+        return rust_children(n).into_iter().filter(|c| c.kind() == kind).collect();
+    }
+    let starts = source.rust_kinds.borrow_mut().entry((node_span(n), kind))
+        .or_insert_with(|| rust_children(n).iter().filter(|c| c.kind() == kind).map(|c| c.start_byte()).collect())
+        .clone();
+    let mut cursor = n.walk();
+    starts.iter().filter_map(|&start| {
+        cursor.goto_first_child_for_byte(start)?;
+        let child = cursor.node();
+        cursor.goto_parent();
+        Some(child)
+    }).filter(|c| c.kind() == kind).collect()
+}
 pub(in super::super) fn rust_text<'a>(n: tree_sitter::Node<'_>, text: &'a str) -> &'a str {
     &text[n.byte_range()]
 }
@@ -437,22 +454,21 @@ impl KernelResolver {
         let mut file_mods: Vec<(Option<String>, bool)> = Vec::new();
         let mut inline = false;
         if let Some((source, tree)) = self.rust_tree_for(&m.file) {
-            let text = source.text().to_string();
-            let body = Self::rust_module_body(&tree, text.as_str(), &m.inline)?;
-            for n in rust_children(body) {
-                if n.kind() != "mod_item"
-                    || !n
-                        .child_by_field_name("name")
-                        .is_some_and(|x| rust_text(x, text.as_str()) == name)
+            let text = source.text();
+            let body = Self::rust_module_body(&tree, text, &m.inline)?;
+            for n in rust_children_of_kind(&source, body, "mod_item") {
+                if !n
+                    .child_by_field_name("name")
+                    .is_some_and(|x| rust_text(x, text) == name)
                 {
                     continue;
                 }
                 if n.child_by_field_name("body").is_some() {
                     inline = true;
                 } else {
-                    let attrs = Self::rust_attributes(n, text.as_str());
+                    let attrs = Self::rust_attributes(n, text);
                     let cfg_attr = attrs.iter().any(|a| a.contains("cfg_attr"));
-                    file_mods.push((Self::rust_mod_path(n, text.as_str()), cfg_attr));
+                    file_mods.push((Self::rust_mod_path(n, text), cfg_attr));
                 }
             }
         }
@@ -687,9 +703,8 @@ impl KernelResolver {
         }
         let (source, tree) = self.rust_tree_for(&m.file)?;
         let mut globs = Vec::new();
-        for n in rust_children(Self::rust_module_body(&tree, source.text(), &m.inline)?) {
-            if n.kind() == "use_declaration"
-                && rust_text(n, source.text()).contains('*')
+        for n in rust_children_of_kind(&source, Self::rust_module_body(&tree, source.text(), &m.inline)?, "use_declaration") {
+            if rust_text(n, source.text()).contains('*')
                 && (!public_only || Self::rust_is_public(n))
             {
                 let mut leaves = Vec::new();
@@ -786,14 +801,12 @@ impl KernelResolver {
             let (source, tree) = self.rust_tree_for(&m.file)?;
             let body = Self::rust_module_body(&tree, source.text(), &m.inline)?;
             let mut alias = None;
-            for child in rust_children(body) {
-                if child.kind() == "use_declaration" {
-                    let mut leaves = Vec::new();
-                    rust_use_leaves(child, source.text(), &[], &mut leaves);
-                    if let Some((_, p)) = leaves.into_iter().find(|(n, _)| n == seg) {
-                        alias = Some(p);
-                        break;
-                    }
+            for child in rust_children_of_kind(&source, body, "use_declaration") {
+                let mut leaves = Vec::new();
+                rust_use_leaves(child, source.text(), &[], &mut leaves);
+                if let Some((_, p)) = leaves.into_iter().find(|(n, _)| n == seg) {
+                    alias = Some(p);
+                    break;
                 }
             }
             if let Some(mut p) = alias {
@@ -841,7 +854,7 @@ impl KernelResolver {
             return Ok(Vec::new());
         }
         let mut own = Vec::new();
-        let nodes = self.nodes_in_file(&m.file)?;
+        let nodes = self.nodes_named_in_file(&m.file, name)?;
         for node in nodes.iter().filter(|n| {
             n.language == "rust"
                 && n.name == name
@@ -1059,13 +1072,17 @@ impl KernelResolver {
             cursor = p;
         }
         if path.is_none() && !line[col..].starts_with(name) {
-            let pat = Self::cached_regex(&format!(
-                r"((?:[A-Za-z_]\w*\s*::\s*)+){}\b",
-                regex::escape(name)
-            ))
-            .ok()?;
-            if let Some(c) = pat.captures(&line[col..]) {
-                path = Some(format!("{}{}", &c[1], name));
+            let rest = &line[col..];
+            // (The pattern is compiled for each name: only where a path leads up to it.)
+            if occurrences(rest, name, 0).any(|at| rest[..at].trim_end().ends_with("::")) {
+                let pat = Self::cached_regex(&format!(
+                    r"((?:[A-Za-z_]\w*\s*::\s*)+){}\b",
+                    regex::escape(name)
+                ))
+                .ok()?;
+                if let Some(c) = pat.captures(rest) {
+                    path = Some(format!("{}{}", &c[1], name));
+                }
             }
         }
         if path.is_none() && r.reference_name.contains("::") {

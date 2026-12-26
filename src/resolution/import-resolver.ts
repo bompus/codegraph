@@ -4,6 +4,7 @@
  * Resolves import paths to actual files and symbols.
  */
 
+import { importNamed } from './imports-named';
 import * as fs from 'fs';
 import * as path from 'path';
 import { moduleTail, moduleReferenceKeys } from '../db/reference-tail';
@@ -1357,7 +1358,7 @@ export function importBindingTail(ref: UnresolvedRef, context: ResolutionContext
   // A receiver typed by another file's signature waits for that file, whose
   // edit may give it a project type.
   if (typeFile && receiver) return moduleTail(typeFile) || undefined;
-  const binding = mappings.find((m) => m.localName === name) ??
+  const binding = importNamed(mappings, name) ??
     (receiver && ref.referenceKind === 'calls' ? localTypeBinding(typeHead, mappings) : undefined);
   if (!binding) return undefined;
   // The importing file passes its nearest tsconfig aliases (`#/views/…` in a monorepo app).
@@ -1405,7 +1406,7 @@ export function importBindingTail(ref: UnresolvedRef, context: ResolutionContext
  */
 function pythonImportBindingTail(ref: UnresolvedRef, context: ResolutionContext): string | undefined {
   if (!IDENTIFIER.test(ref.referenceName)) return undefined;
-  const binding = context.getImportMappings(ref.filePath, 'python').find((m) => m.localName === ref.referenceName);
+  const binding = importNamed(context.getImportMappings(ref.filePath, 'python'), ref.referenceName);
   if (!binding || isExternalImport(binding.source, 'python', context)) return undefined;
   const declared = binding.isNamespace ? binding.source.slice(binding.source.lastIndexOf('.') + 1) : binding.exportedName;
   if (isExternalImport(binding.source, 'python', context, ref.filePath)) return undefined;
@@ -1481,7 +1482,7 @@ export function pythonModulePath(source: string, fromFile: string): string | nul
  * of the type's module does.
  */
 function localTypeBinding(typeHead: string | undefined, mappings: ImportMapping[]): ImportMapping | undefined {
-  return typeHead === undefined ? undefined : mappings.find((m) => m.localName === typeHead);
+  return typeHead === undefined ? undefined : importNamed(mappings, typeHead);
 }
 
 const IDENTIFIER = /^[A-Za-z_$][\w$]*$/;

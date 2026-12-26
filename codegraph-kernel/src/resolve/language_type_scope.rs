@@ -195,7 +195,7 @@ impl KernelResolver {
         }
         if r.language == "dart" && n.kind == "method" && !self.dart_same_library(&r.file_path, &n.file_path) {
             if let Some((owner, _)) = n.qualified_name.rsplit_once("::") {
-                let decl = self.nodes_in_file(&n.file_path)?.iter()
+                let decl = self.nodes_qualified_in_file(&n.file_path, owner)?.iter()
                     .find(|p| p.kind == "class" && p.qualified_name == owner).cloned();
                 if decl.is_some_and(|decl| self.dart_unnamed_extension(&decl)) {
                     return Ok(false);
@@ -532,7 +532,7 @@ impl KernelResolver {
             return Ok(true);
         };
         let owner_node = self
-            .nodes_in_file(&n.file_path)?
+            .nodes_qualified_in_file(&n.file_path, owner)?
             .iter()
             .find(|p| p.qualified_name == owner && visible_type(&p.kind))
             .cloned();
@@ -540,7 +540,7 @@ impl KernelResolver {
             return Ok(true);
         };
         let enclosing: Vec<_> = self
-            .nodes_in_file(&r.file_path)?
+            .nodes_around(&r.file_path, r.line)?
             .iter()
             .filter(|p| visible_type(&p.kind) && p.start_line <= r.line && p.end_line >= r.line)
             .cloned()
@@ -577,7 +577,7 @@ impl KernelResolver {
             if let Some((owner, _)) = n.qualified_name.rsplit_once("::") {
                 if super::call_shape::owner(n) == Some(n.name.as_str()) {
                     let ty = self
-                        .nodes_in_file(&n.file_path)?
+                        .nodes_qualified_in_file(&n.file_path, owner)?
                         .iter()
                         .find(|p| p.qualified_name == owner && visible_type(&p.kind))
                         .cloned();
@@ -633,7 +633,7 @@ impl KernelResolver {
         }
         let owner = n.qualified_name.rsplit_once("::").map(|(owner, _)| owner);
         let nested = owner.is_some_and(|owner| {
-            self.nodes_in_file(&n.file_path).is_ok_and(|nodes| {
+            self.nodes_qualified_in_file(&n.file_path, owner).is_ok_and(|nodes| {
                 nodes
                     .iter()
                     .any(|p| p.qualified_name == owner && visible_type(&p.kind))
@@ -815,14 +815,14 @@ impl KernelResolver {
         let name = r.reference_name.split('.').next().unwrap_or("");
         let mapping = self
             .import_mappings(&r.file_path)?
-            .iter()
+            .named(&name)
             .find(|m| m.local_name == name)
             .cloned();
         let Some(mapping) = mapping else {
             return Ok(false);
         };
         let call = r.reference_kind == "calls" && name == r.reference_name;
-        if self.nodes_in_file(&r.file_path)?.iter().any(|n| {
+        if self.nodes_named_in_file(&r.file_path, name)?.iter().any(|n| {
             n.name == name
                 && if call {
                     matches!(n.kind.as_str(), "method" | "function")
@@ -869,7 +869,7 @@ impl KernelResolver {
         if method.language == "dart" {
             if let Some((owner, _)) = method.qualified_name.rsplit_once("::") {
                 let declaration = self
-                    .nodes_in_file(&method.file_path)?
+                    .nodes_qualified_in_file(&method.file_path, owner)?
                     .iter()
                     .find(|n| n.qualified_name == owner && n.kind == "class")
                     .cloned();

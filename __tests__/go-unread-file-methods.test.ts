@@ -1,9 +1,9 @@
 /**
  * A Go method a type declares in a file the index couldn't read.
  *
- * kubernetes' core/v1 generated.pb.go is 1.7 MB, over the index's 1 MB
- * limit, so `Pod`'s own `String`, `Marshal` and `Unmarshal` are not in the
- * graph. Resolving `pod.String()` on a `*v1.Pod`, the walk over the types
+ * A generated .pb.go can be over the index's size limit. With kubernetes'
+ * core/v1 one left out, `Pod`'s own `String`, `Marshal` and `Unmarshal` are not
+ * in the graph. Resolving `pod.String()` on a `*v1.Pod`, the walk over the types
  * `Pod` embeds found the `String` its `TypeMeta` has and linked that, a
  * method the call never runs. Every typed Go receiver took that walk: a
  * parameter, a local, a field, an assertion, a package-level variable.
@@ -52,13 +52,13 @@ type Pod struct {
 	Spec string
 }
 `,
-    // Over the index's 1 MB limit, so none of it is read.
+    // Over the index's 4 MB limit, so none of it is read.
     'api/generated.pb.go': `package api
 
 func (m *Pod) String() string { return "" }
 
 func (m *Pod) Unmarshal(dAtA []byte) error { return nil }
-${'// generated padding, never read by the indexer\n'.repeat(24_000)}`,
+${'// generated padding, never read by the indexer\n'.repeat(96_000)}`,
     'caller/caller.go': `package caller
 
 import "example.com/app/api"

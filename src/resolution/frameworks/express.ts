@@ -4,6 +4,7 @@
  * Handles Express and general Node.js patterns.
  */
 
+import { importNamed } from '../imports-named';
 import { Node } from '../../types';
 import { FrameworkResolver, UnresolvedRef, ResolvedRef, ResolutionContext } from '../types';
 import { stripCommentsForRegex } from '../strip-comments';
@@ -761,7 +762,7 @@ function mountTarget(expr: string, safe: string, file: string, lang: 'typescript
   const ident = /^([A-Za-z_$][\w$]*)(?:\.(?:default|router|routes))?$/.exec(expr);
   if (!ident) return null;
   const name = ident[1]!;
-  const mapping = context.getImportMappings(file, lang).find((im) => im.localName === name);
+  const mapping = importNamed(context.getImportMappings(file, lang), name);
   if (mapping) return resolveImportPath(mapping.source, file, lang, context);
   const required = new RegExp(`\\b(?:const|let|var)\\s+${name.replace(/\$/g, '\\$')}\\s*=\\s*require\\s*\\(\\s*(['"])([^'"]+)\\1\\s*\\)`).exec(safe);
   return required ? resolveImportPath(required[2]!, file, lang, context) : null;

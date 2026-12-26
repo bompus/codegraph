@@ -484,6 +484,7 @@ impl KernelResolver {
             (n.end_line - 1).max(0) as usize,
             super::names::js_unit_to_byte(last, n.end_column.max(0) as usize),
         );
+        let (first_row, last_row) = ((n.start_line - 1).max(0) as usize, n.end_line.max(n.start_line).max(1) as usize - 1);
         let mut queue = vec![tree.root_node()];
         let mut best = None;
         while let Some(node) = queue.pop() {
@@ -511,7 +512,7 @@ impl KernelResolver {
                     }
                 }
             }
-            queue.extend(super::iteration::named_children(node));
+            queue.extend(super::iteration::children_on_rows(node, first_row, last_row));
         }
         let macro_frames = self.namespace_frames(&n.file_path).ok()?;
         let raw = best

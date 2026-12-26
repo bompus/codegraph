@@ -522,7 +522,7 @@ impl KernelResolver {
         if let Some(bind) = file.bind_at(name, at) {
             return Ok(file.is_one_function(name, bind).then(|| (file.clone(), bind.node)));
         }
-        if !self.import_mappings(&file.path)?.iter().any(|m| m.local_name == name) {
+        if !self.import_mappings(&file.path)?.named(&name).any(|m| m.local_name == name) {
             return Ok(None);
         }
         let mut site = r.clone().naming(name, "calls");
@@ -647,13 +647,13 @@ impl KernelResolver {
     /// to, whatever that file calls it, or one the file itself declares.
     fn named_alias(&mut self, written: &str, at: &ResolveRefIn) -> Res<Option<Arc<KNode>>> {
         let head = written.split('.').next().unwrap_or(written);
-        let (file, name) = if self.import_mappings(&at.file_path)?.iter().any(|i| i.local_name == head) {
+        let (file, name) = if self.import_mappings(&at.file_path)?.named(&head).any(|i| i.local_name == head) {
             let Some(hit) = self.resolve_via_import(&at.clone().naming(written, "references"))? else { return Ok(None) };
             (hit.node.file_path.clone(), hit.node.name.clone())
         } else {
             (at.file_path.clone(), written.to_string())
         };
-        Ok(self.nodes_in_file(&file)?.iter().find(|n| n.name == name && n.kind == "type_alias").cloned())
+        Ok(self.nodes_named_in_file(&file, &name)?.iter().find(|n| n.name == name && n.kind == "type_alias").cloned())
     }
 
     /// What the member `name` of a type says it returns, its own or else the
@@ -942,17 +942,16 @@ impl KernelResolver {
             TsTypedLocal::Pass(file) => file.unwrap_or_else(|| read.file.clone()),
         };
         // An object type's own members: `type Action = Base & { perform: () => void }`.
-        let nodes = self.nodes_in_file(&file)?;
-        if nodes.iter().any(|n| n.kind == "type_alias" && n.name == ty) {
+        if self.nodes_named_in_file(&file, &ty)?.iter().any(|n| n.kind == "type_alias" && n.name == ty) {
             let member = format!("{ty}::{method}");
-            if let Some(node) = nodes.iter().find(|n| n.kind == "method" && n.qualified_name == member).cloned() {
+            if let Some(node) = self.nodes_qualified_in_file(&file, &member)?.iter().find(|n| n.kind == "method" && n.qualified_name == member).cloned() {
                 return Ok(Some(Some(KCand { node, confidence: 0.9, resolved_by: "instance-method" })));
             }
         }
         // A name the file neither imports nor any project file declares is the
         // platform's (`MouseEvent`), which has no project method.
         let platform = !read.raw.contains('.')
-            && !self.import_mappings(&read.file)?.iter().any(|m| m.local_name == read.raw)
+            && !self.import_mappings(&read.file)?.named(&read.raw).any(|m| m.local_name == read.raw)
             && !self.nodes_by_name(&ty)?.iter().any(|n| matches!(n.kind.as_str(), "class" | "interface" | "type_alias" | "enum"));
         Ok(platform.then_some(None))
     }

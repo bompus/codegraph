@@ -43,6 +43,9 @@ pub(super) struct PyAttrWriters {
 #[derive(Default)]
 pub(super) struct PyGlobalsMemo {
     modules: Option<Rc<python_modules::PythonModules>>,
+    /// `python_module_path` from one file, the last that asked, by specifier.
+    paths_from: String,
+    paths: HashMap<String, Option<String>>,
     types: python_types::PythonTypesMemo,
     /// The classes a global can hold (`None`: unknown), by global id.
     classes: HashMap<String, Option<Rc<Vec<Arc<KNode>>>>>,
@@ -116,14 +119,14 @@ impl KernelResolver {
         if segments.len() > 2 {
             // `import pkg.settings as pkg` binds `pkg` to the settings module.
             let module = &receiver[..receiver.rfind('.').unwrap_or(0)];
-            let plain = self.import_mappings(&r.file_path)?.iter().any(|m| m.is_namespace && m.local_name == segments[0] && m.source == module);
+            let plain = self.import_mappings(&r.file_path)?.named(&segments[0]).any(|m| m.is_namespace && m.local_name == segments[0] && m.source == module);
             if !plain || self.python_explicit_alias(&r.file_path, module, segments[0])? {
                 return Ok(None);
             }
         }
         // `import calendar; calendar.main`: the receiver is the module, not
         // the module's own `calendar` global.
-        if segments.len() == 1 && self.import_mappings(&r.file_path)?.iter().any(|m| m.local_name == receiver && m.is_namespace) {
+        if segments.len() == 1 && self.import_mappings(&r.file_path)?.named(&receiver).any(|m| m.local_name == receiver && m.is_namespace) {
             return Ok(None);
         }
         let Some(hit) = self.resolve_via_import(&r.clone().naming(receiver, "references"))? else {
@@ -147,7 +150,7 @@ impl KernelResolver {
     /// functions don't bind. `None`: no such global.
     pub(super) fn python_same_file_global(&mut self, receiver: &str, member: &str, r: &ResolveRefIn) -> Res<Option<Option<KCand>>> {
         let candidates: Vec<Arc<KNode>> =
-            self.nodes_in_file(&r.file_path)?.iter().filter(|n| n.name == receiver).cloned().collect();
+            self.nodes_named_in_file(&r.file_path, receiver)?.iter().filter(|n| n.name == receiver).cloned().collect();
         for global in candidates {
             if self.is_python_module_global(&global)? {
                 if !self.python_global_typed(&global, r)? || self.python_binds_locally(receiver, &r.file_path, r.line, true)? {
@@ -165,16 +168,20 @@ impl KernelResolver {
         if node.language != "python" || !(node.kind == "variable" || node.kind == "constant") {
             return Ok(false);
         }
-        let nodes = self.nodes_in_file(&node.file_path)?;
-        let nested = |line: i64| {
-            nodes.iter().any(|n| {
+        let nested = |line: i64| -> Res<bool> {
+            Ok(self.nodes_around(&node.file_path, line)?.iter().any(|n| {
                 matches!(n.kind.as_str(), "class" | "function" | "method") && n.start_line < line && n.end_line >= line
-            })
+            }))
         };
-        let rebound = nodes
-            .iter()
-            .any(|n| n.name == node.name && matches!(n.kind.as_str(), "class" | "function") && !nested(n.start_line));
-        Ok(!rebound && !nested(node.start_line))
+        if nested(node.start_line)? {
+            return Ok(false);
+        }
+        for n in self.nodes_named_in_file(&node.file_path, &node.name)?.iter() {
+            if n.name == node.name && matches!(n.kind.as_str(), "class" | "function") && !nested(n.start_line)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// Whether `python_global_members` can settle a ref to `global` from
@@ -429,7 +436,7 @@ impl KernelResolver {
     fn python_import_sources(&mut self, name: &str, file_path: &str) -> Res<usize> {
         let keys: HashSet<String> = self
             .import_mappings(file_path)?
-            .iter()
+            .named(&name)
             .filter(|m| m.local_name == name)
             .map(|m| {
                 if !m.is_namespace {
@@ -1310,7 +1317,7 @@ impl KernelResolver {
     /// this veto, leaving ordinary receiver evidence authoritative.
     pub(super) fn python_outside_module_receiver(&mut self, name: &str, r: &ResolveRefIn) -> Res<bool> {
         if r.language != "python" || !re!(r"^\w+$").is_match(name) { return Ok(false); }
-        let imports: Vec<_> = self.import_mappings(&r.file_path)?.iter().filter(|i| i.local_name==name).cloned().collect();
+        let imports: Vec<_> = self.import_mappings(&r.file_path)?.named(&name).filter(|i| i.local_name==name).cloned().collect();
         if imports.is_empty() || self.python_global_bindings(name,&r.file_path)?.iter().any(|b| *b != PyBinding::Import)
             || self.python_binds_locally(name,&r.file_path,r.line,false)? { return Ok(false); }
         for import in imports {

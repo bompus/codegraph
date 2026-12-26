@@ -65,7 +65,7 @@ import { logWarn } from './errors';
 import type { FileWatcher, WatchOptions, PendingFile } from './sync';
 import { EXTRACTION_VERSION } from './extraction/extraction-version';
 import { isGeneratedFile } from './extraction/generated-detection';
-import { hasGrammarLoadFailure, isFileLevelOnlyLanguage, isLeftOutForSize, yieldsSymbols } from './extraction/grammars';
+import { fitsRaisedLimit, hasGrammarLoadFailure, isFileLevelOnlyLanguage, isLeftOutForSize, yieldsSymbols } from './extraction/grammars';
 import { refreshNearDuplicates, type NearDupSigner } from './graph/near-duplicates';
 import { getCodeGraphDir } from './directory';
 import { deriveProjectNameTokens } from './search/query-utils';
@@ -3479,7 +3479,8 @@ export class CodeGraph {
           continue;
         }
         if (isFileLevelOnlyLanguage(file.language)) continue;
-        if (errors.length === 0) needsReindex.push(file.path);
+        // (One an engine with a lower size limit left out is read by the next sync.)
+        if (errors.length === 0 || fitsRaisedLimit(file)) needsReindex.push(file.path);
         else if (errors.some((e) => e.severity === 'error' || e.code === 'parse_error')) parseErrors.push(file.path);
       } else if (errors.some((e) => e.code === 'parse_error')) {
         // Parsed, but the tree had errors and no symbols survived.

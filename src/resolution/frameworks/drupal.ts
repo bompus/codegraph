@@ -53,8 +53,9 @@
 import { generateNodeId } from '../../extraction/tree-sitter-helpers';
 import { Node } from '../../types';
 import { FrameworkResolver, ResolutionContext, ResolvedRef, UnresolvedRef } from '../types';
-import { makeLineAt } from '../synth-utils';
+import { makeLineAt, lineAt } from '../synth-utils';
 import { matchBracket } from './object-literal';
+import { nodesNamedIn } from '../nodes-around';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -261,7 +262,7 @@ function extractDrupalHooks(
     const name = fm[1]!;
     if (!funcLineMap.has(name)) {
       // line = number of newlines before match start + 1
-      funcLineMap.set(name, content.slice(0, fm.index).split('\n').length);
+      funcLineMap.set(name, lineAt(content, fm.index));
     }
   }
   // An attributed declaration's node starts at its first `#[` line, not at
@@ -416,13 +417,6 @@ interface HookAttrImpl {
   decl: PhpDecl;
   /** 1-indexed line of the `#[` group holding the Hook attribute. */
   line: number;
-}
-
-/** 1-indexed line number of `index` in `content` (same convention as above). */
-function lineAt(content: string, index: number): number {
-  let line = 1;
-  for (let i = 0; i < index; i++) if (content[i] === '\n') line++;
-  return line;
 }
 
 /**
@@ -1333,7 +1327,7 @@ function methodOf(cls: Node, name: string, context: ResolutionContext): Node | u
     for (const type of level) {
       if (seen.has(type.id)) continue;
       seen.add(type.id);
-      const own = context.getNodesInFile(type.filePath).find(
+      const own = nodesNamedIn(context.getNodesInFile(type.filePath), name).find(
         (n) => n.kind === 'method' && n.name === name && n.qualifiedName.startsWith(`${type.qualifiedName}::`)
       );
       if (own) return own;
@@ -1426,7 +1420,7 @@ export const drupalResolver: FrameworkResolver = {
     if (name.startsWith(FQCN_REF)) return resolved(classByFqcn(name.slice(FQCN_REF.length).replace(':', ''), context), 0.9);
     if (name.startsWith(CLASS_REF)) {
       const [file, className] = name.slice(CLASS_REF.length).split('#');
-      return resolved(context.getNodesInFile(file!).find((n) => n.kind === 'class' && n.name === className), 0.95);
+      return resolved(nodesNamedIn(context.getNodesInFile(file!), className).find((n) => n.kind === 'class' && n.name === className), 0.95);
     }
 
     // A call on what the container hands out: `\Drupal::service('x')->run()`,

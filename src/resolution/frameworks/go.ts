@@ -9,6 +9,7 @@ import { FrameworkResolver, UnresolvedRef, ResolvedRef, ResolutionContext } from
 import { stripCommentsForRegex } from '../strip-comments';
 import { GO_TYPE_KINDS, isGoBareName } from '../go-type-visibility';
 import { pickByNameAndKind } from './name-heuristic';
+import { lineAt } from '../synth-utils';
 
 export const goResolver: FrameworkResolver = {
   name: 'go',
@@ -194,7 +195,7 @@ export const goResolver: FrameworkResolver = {
       const methodPrefix = matchGo122MethodPattern(routePath!, rawMethod!);
       if (!routePath!.startsWith('/') && !methodPrefix) continue;
 
-      const line = safe.slice(0, match.index).split('\n').length;
+      const line = lineAt(safe, match.index);
       // "GET /users/{id}" -> method GET, path /users/{id}. The group prefix is
       // composed AFTER the Go 1.22 method-pattern strip (`"GET /x"` → `/x`
       // then gains the prefix — a group var could front a HandleFunc too).

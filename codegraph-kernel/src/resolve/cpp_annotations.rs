@@ -263,12 +263,37 @@ fn class_head_macro_spans(code: &[u8], spans: &mut Vec<(usize, usize)>) {
     }
 }
 
+/// Lines on end of nothing but a macro that are a generated list of them.
+const MACRO_LIST: usize = 256;
+
+/// Each macro of a long list of them, one to a line, but the first and the last,
+/// which may go on into the next line (`HANDLE_LAST` and then `(1);`):
+/// tree-sitter reads the list as one declaration and takes the square of its
+/// length. (`blankLoneMacroLines` in c-cpp.ts blanks them before
+/// extraction parses, by what stands around each.)
+fn macro_list_spans(code: &[u8], spans: &mut Vec<(usize, usize)>) {
+    let mut alone = Vec::new();
+    let mut at = 0;
+    for (row, line) in code.split(|&b| b == b'\n').enumerate() {
+        let from = at + line.iter().take_while(|b| b.is_ascii_whitespace()).count();
+        if macro_name_end(code, from).is_some_and(|end| skip_space(line, end - at) == line.len()) {
+            alone.push((row, from, at + line.trim_ascii_end().len()));
+        }
+        at += line.len() + 1;
+    }
+    for run in alone.chunk_by(|a, b| a.0 + 1 == b.0).filter(|run| run.len() >= MACRO_LIST) {
+        spans.extend(run[1..run.len() - 1].iter().map(|&(_, from, to)| (from, to)));
+    }
+}
+
 /// C++ `text` with the annotation macros extraction blanks before parsing replaced by spaces.
 pub(super) fn cpp_without_annotations(text: &str) -> Cow<'_, str> {
     let class_head = re!(r"\b(?:class|struct)\s+[A-Z][A-Z0-9_]").is_match(text);
-    if !class_head && !re!(r"[*&]\s*[A-Z][A-Z0-9]*_|[\w\]]\s+[A-Z][A-Z0-9]*_[A-Z0-9_]*\s*[(;=,)]").is_match(text) { return Cow::Borrowed(text); }
+    let macro_list = re!(r"(?m)^[ \t]*[A-Z][A-Z0-9]*_[A-Z0-9_]*[ \t]*\r?$").find_iter(text).nth(MACRO_LIST - 1).is_some();
+    if !class_head && !macro_list && !re!(r"[*&]\s*[A-Z][A-Z0-9]*_|[\w\]]\s+[A-Z][A-Z0-9]*_[A-Z0-9_]*\s*[(;=,)]").is_match(text) { return Cow::Borrowed(text); }
     let code = masked_code(text);
     let mut spans = Vec::new();
+    if macro_list { macro_list_spans(&code, &mut spans); }
     if class_head { class_head_macro_spans(&code, &mut spans); }
     pointer_annotation_spans(&code, text, &mut spans);
     declarator_attribute_spans(&code, &mut spans);
@@ -284,6 +309,17 @@ pub(super) fn cpp_without_annotations(text: &str) -> Cow<'_, str> {
 #[cfg(test)]
 mod tests {
     use super::cpp_without_annotations;
+
+    #[test]
+    fn a_long_macro_list_keeps_its_first_and_last_names() {
+        for count in [255, 256, 257] {
+            let text = format!("void f() {{\n{}  HANDLE_LAST\n(1);\n}}\n", "  EMIT_ENTRY\n".repeat(count - 1));
+            let out = cpp_without_annotations(&text);
+            assert_eq!(out.len(), text.len());
+            assert_eq!(out.find("HANDLE_LAST\n(1);"), text.find("HANDLE_LAST\n(1);"), "{count}");
+            assert_eq!(out.matches("EMIT_ENTRY").count(), if count < 256 { count - 1 } else { 1 }, "{count}");
+        }
+    }
 
     #[test]
     fn blanks_declaration_annotations_only() {

@@ -27,7 +27,7 @@ Shared brief for a worker fixing reproduced resolution or extraction bugs in its
 - Goldens: run `__tests__/kernel-golden-dumps.test.ts` with `UPDATE_GOLDEN=1` and justify every changed edge in the `.dump` diff. Unjustified churn means the fix is wrong.
 - `eval:precision` on the named corpora, base and fixed builds, plus `node scripts/index-metrics.mjs <base.db> <fixed.db>` for the call edges gained or lost. No precision regression; report the deltas.
 - Full suite green, with the stderr check.
-- One user-facing CHANGELOG bullet in the unreleased Fixes section.
+- `[Unreleased]` in `CHANGELOG.md` still says what is different from the newest upstream release in the file: change the bullet about this behavior, or add one if there is none. No bullet for a fault that release does not have.
 - Check README "About this fork"; these fixes normally change no row. Name the rows checked in the PR body.
 - Conventional commit message (`fix(resolve): …`). No AI or tool attribution, no `Co-Authored-By`. Never name private projects.
 - Push and open a PR with `gh pr create --repo bompus/codegraph --base fork/consolidated`. Body: one short paragraph per bug (trigger, wrong vs right edge, root cause, fix), the verification, and "README rows checked: …". Do not merge.

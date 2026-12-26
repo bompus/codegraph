@@ -9,6 +9,7 @@
  * comment can produce a spurious literal; the predicate below keeps only
  * identifier-shaped values, so prose never qualifies.
  */
+import { nodesHolding } from '../resolution/nodes-around';
 import type { Node } from '../types';
 
 /** Distinct literals kept per node; a table of keys beyond this is data, not a seam. */
@@ -110,10 +111,7 @@ export function captureLiterals(source: string, nodes: Node[]): void {
     const startColumn = (m.index ?? 0) - (lineStarts[line - 1] ?? 0);
     const endColumn = startColumn + m[0].length;
     let owner: Node | undefined;
-    for (const n of symbols) {
-      if (n.startLine > line || n.endLine < line) continue;
-      if (n.startLine === line && n.startColumn > startColumn) continue;
-      if (n.endLine === line && n.endColumn < endColumn) continue;
+    for (const n of nodesHolding(symbols, line, startColumn, endColumn)) {
       // A contained range is deeper; on identical ranges the later walker node wins.
       if (!owner || (n.startLine > owner.startLine ||
           (n.startLine === owner.startLine && n.startColumn >= owner.startColumn)) &&

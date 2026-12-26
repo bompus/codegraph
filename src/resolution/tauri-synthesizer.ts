@@ -28,6 +28,7 @@
  * a monorepo's two `greet`s stay apart, and a tie is nothing.
  */
 
+import { importNamed } from './imports-named';
 import type { Edge, Language, Node } from '../types';
 import type { QueryBuilder } from '../db/queries';
 import type { ImportMapping, ResolutionContext } from './types';
@@ -39,6 +40,7 @@ import { HOLE, readStringAt } from './frameworks/expo-router';
 import { FN_KINDS, enclosingFn, enclosingValue, makeLineAt } from './synth-utils';
 import { TIER_CLIENT_TO_SERVER, TIER_SERVER_TO_CLIENT } from './tier-synthesizer';
 import { jsCodeBindsName } from './js-code-bindings';
+import { nodesAroundLineIn, nodesNamedIn } from './nodes-around';
 
 const FRONTEND_FILE = /\.(?:[cm]?[jt]sx?|vue|svelte)$/;
 const FRONTEND_GATE = /invoke|listen|once|\bemit|\bcommands\b|\bevents\b|__TAURI/;
@@ -491,7 +493,7 @@ function receiverType(code: string, dot: number, functionStart: number): string 
 
 function ownerOf(nodes: readonly Node[], line: number, column: number): Node | null {
   let best: Node | null = null;
-  for (const n of nodes) {
+  for (const n of nodesAroundLineIn(nodes, line)) {
     if (!FN_KINDS.has(n.kind) || n.startLine > line || n.endLine < line) continue;
     if ((n.startLine === line && n.startColumn > column) || (n.endLine === line && n.endColumn <= column)) continue;
     if (!best || n.startLine > best.startLine || (n.startLine === best.startLine && n.startColumn >= best.startColumn)) best = n;
@@ -863,9 +865,37 @@ function shadowed(name: string, owner: Node, front: FrontFile, line: number, col
   if (owner.kind !== 'function' && owner.kind !== 'method') return false;
   if (jsCodeBindsName(name, owner, front.file, line, ctx)) return true;
   // Destructured, which that check leaves alone: `const { invoke } = api`, `({ invoke }) => …`.
-  const before = front.code.slice(front.offsetOfLine(owner.startLine) + owner.startColumn, front.offsetOfLine(line) + column);
-  const n = escapeRe(name);
-  return new RegExp(`(?:\\b(?:const|let|var)\\s*|\\(\\s*)[{[][^=;(){}]*?(?<![\\w$:.])${n}(?![\\w$])`).test(before);
+  const from = front.offsetOfLine(owner.startLine) + owner.startColumn;
+  const to = front.offsetOfLine(line) + column;
+  const places = destructuredPlaces(front, name);
+  let lo = 0;
+  let hi = places.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (places[mid]![0] < from) lo = mid + 1;
+    else hi = mid;
+  }
+  // (One that starts later ends no sooner.)
+  return lo < places.length && places[lo]![1] <= to;
+}
+
+/** By file and name: where the file's destructured declarations and parameters of the name start, and where the name in them ends. */
+const DESTRUCTURED = new WeakMap<FrontFile, Map<string, ReadonlyArray<readonly [number, number]>>>();
+
+function destructuredPlaces(front: FrontFile, name: string): ReadonlyArray<readonly [number, number]> {
+  let byName = DESTRUCTURED.get(front);
+  if (!byName) DESTRUCTURED.set(front, (byName = new Map()));
+  let places = byName.get(name);
+  if (!places) {
+    const pattern = new RegExp(`(?:\\b(?:const|let|var)\\s*|\\(\\s*)[{[][^=;(){}]*?(?<![\\w$:.])${escapeRe(name)}(?![\\w$])`, 'g');
+    const found: Array<readonly [number, number]> = [];
+    for (let m = pattern.exec(front.code); m; m = pattern.exec(front.code)) {
+      found.push([m.index, m.index + m[0].length]);
+      pattern.lastIndex = m.index + 1;
+    }
+    byName.set(name, (places = found));
+  }
+  return places;
 }
 
 /** The node a JS handler argument names, else the function the listener is written in. */
@@ -873,13 +903,13 @@ function handlerOf(front: FrontFile, span: [number, number] | undefined, imports
   if (!span) return owner;
   const name = /^(?:this\s*\.\s*)?([A-Za-z_$][\w$]*)$/.exec(front.text.slice(span[0], span[1]).trim())?.[1];
   if (!name) return owner;
-  const here = front.nodes.find((n) => n.name === name && FN_KINDS.has(n.kind));
+  const here = nodesNamedIn(front.nodes, name).find((n) => n.name === name && FN_KINDS.has(n.kind));
   if (here) return here;
-  const imported = imports.find((m) => m.localName === name);
+  const imported = importNamed(imports, name);
   if (!imported) return owner;
   const path = resolveImportPath(imported.source, front.file, language, ctx);
   if (!path) return owner;
-  return ctx.getNodesInFile(path).find((n) => n.name === imported.exportedName && FN_KINDS.has(n.kind)) ?? owner;
+  return nodesNamedIn(ctx.getNodesInFile(path), imported.exportedName).find((n) => n.name === imported.exportedName && FN_KINDS.has(n.kind)) ?? owner;
 }
 
 interface Collected {

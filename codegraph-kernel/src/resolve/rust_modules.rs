@@ -101,7 +101,7 @@ impl KernelResolver {
         if file == r.file_path {
             return Ok(None);
         }
-        let file_nodes = self.nodes_in_file(&file)?;
+        let file_nodes = self.nodes_named_in_file(&file, leaf)?;
         let target = file_nodes.iter().find(|n| {
             n.name == leaf
                 && !n.qualified_name.ends_with(&format!("::{}", n.name))

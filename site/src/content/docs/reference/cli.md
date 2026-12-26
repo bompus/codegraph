@@ -71,7 +71,7 @@ When an older version built the index, or the project's frameworks changed since
 
 ## Query commands
 
-`status` reports files whose symbols need re-indexing and files with recorded parse errors. It also names source files left out for being over 1 MB, as `init`, `index` and `sync` do. Its JSON output includes `index.filesNeedingReindex`, `index.filesWithParseErrors`, `index.filesOverSizeLimit` and `index.oversizeFiles`. `files --json` includes each file's extraction `errors` array.
+`status` reports files whose symbols need re-indexing and files with recorded parse errors. It also names source files left out for being over 4 MB, as `init`, `index` and `sync` do. Its JSON output includes `index.filesNeedingReindex`, `index.filesWithParseErrors`, `index.filesOverSizeLimit` and `index.oversizeFiles`. `files --json` includes each file's extraction `errors` array.
 
 A transient parser failure preserves a previously indexed file's graph and retries it on the next sync. A recorded syntax error remains visible until the file or parser changes.
 

@@ -190,7 +190,7 @@ impl KernelResolver {
                 // carry (`pkg::asObservable`): then the innermost declaration
                 // around the class's line holds it.
                 if holders.is_empty() {
-                    let innermost = self.nodes_in_file(&candidate.file_path)?.iter()
+                    let innermost = self.nodes_around(&candidate.file_path, at)?.iter()
                         .filter(|n| ANON_HOLDER_KINDS.contains(&n.kind.as_str()) && n.start_line <= at && n.end_line.max(n.start_line) >= at && !n.qualified_name.contains("$anon@"))
                         .max_by_key(|n| n.start_line).cloned();
                     if let Some(innermost) = innermost { holders = vec![innermost]; }
@@ -396,7 +396,7 @@ impl KernelResolver {
         let found = if owner.is_empty() {
             None
         } else {
-            self.nodes_in_file(&candidate.file_path)?.iter().find(|n| {
+            self.nodes_named_in_file(&candidate.file_path, owner)?.iter().find(|n| {
                 n.kind == "trait" && n.name == owner
                     && n.start_line <= candidate.start_line
                     && n.end_line >= candidate.start_line
@@ -460,7 +460,7 @@ impl KernelResolver {
         if let Some(hit) = self.private_owner_memo.get(&candidate.id) {
             return Ok(*hit);
         }
-        let inside = self.nodes_in_file(&candidate.file_path)?.iter().any(|n| {
+        let inside = self.nodes_around(&candidate.file_path, candidate.start_line)?.iter().any(|n| {
             n.id != candidate.id
                 && matches!(n.kind.as_str(), "class" | "interface" | "struct" | "enum" | "namespace")
                 && n.visibility.as_deref() == Some("private")
@@ -616,8 +616,8 @@ impl KernelResolver {
         if r.language != "r" || r.reference_kind != "calls" { return false; }
         let Some(lines) = self.read_file(&r.file_path) else { return false };
         let Some(line) = lines.get((r.line-1).max(0) as usize) else { return false };
-        let Ok(pattern) = Self::cached_regex(&format!(r"(?:^|[^\w.])({})\s*\(",regex::escape(&r.reference_name))) else { return false };
-        pattern.captures(line).is_some_and(|m| !re!(r"(?:\$|@|::)\s*$").is_match(&line[..m.get(1).unwrap().start()]))
+        let at = opened_names(line, &r.reference_name, ".", &["("]).next();
+        at.is_some_and(|at| !re!(r"(?:\$|@|::)\s*$").is_match(&line[..at]))
     }
 
     /// The name in a Go file's `package` clause (the first line that starts
@@ -911,23 +911,18 @@ impl KernelResolver {
         if local.is_empty() {
             return Ok(local);
         }
-        let scopes: Vec<Arc<KNode>> = self
-            .nodes_in_file(&r.file_path)?
-            .iter()
-            .filter(|n| n.kind == "function" || n.kind == "method")
-            .cloned()
-            .collect();
-        Ok(local
-            .into_iter()
-            .filter(|n| {
-                scopes.iter().any(|s| {
-                    s.id != n.id
-                        && s.start_line <= n.start_line
-                        && s.end_line >= n.end_line
-                        && (s.start_line < n.start_line || s.end_line > n.end_line)
-                })
-            })
-            .collect())
+        let mut inner = Vec::new();
+        for n in local {
+            let nested = self.nodes_around(&r.file_path, n.start_line)?.iter().any(|s| {
+                matches!(s.kind.as_str(), "function" | "method")
+                    && s.id != n.id
+                    && s.start_line <= n.start_line
+                    && s.end_line >= n.end_line
+                    && (s.start_line < n.start_line || s.end_line > n.end_line)
+            });
+            if nested { inner.push(n); }
+        }
+        Ok(inner)
     }
 
     /// matchByExactName (name-matcher.ts).
@@ -990,7 +985,7 @@ impl KernelResolver {
         //     pools (Migration, __init__) proceed untouched.
         if named.len() > GENERATED_NAME_POOL_CAP
             && (r.generated == Some(true)
-                || named.iter().filter(|n| self.is_gen_path(&n.file_path)).count() * 4
+                || self.generated_count(&named) * 4
                     >= named.len() * 3)
         {
             return Ok(None);
@@ -1006,7 +1001,8 @@ impl KernelResolver {
             && named.iter().any(|n| cpp::is_define(n))
             && !(named.iter().any(|n| n.file_path == r.file_path && !matches!(n.kind.as_str(), "function" | "method" | "constant"))
                 && !named.iter().any(|n| n.file_path == r.file_path && cpp::is_define(n)));
-        let all_named: Vec<Arc<KNode>> = named
+        // (A file's imports from one package can share its name by the thousand.)
+        let all_named: Vec<Arc<KNode>> = self.derived_list(named, query::Derived::NoImports, |n| n.kind != "import")
             .iter()
             .filter(|n| !objc_file_local_elsewhere(n, r))
             .filter(|n| !macro_named || matches!(n.kind.as_str(), "function" | "method"))
@@ -1022,7 +1018,6 @@ impl KernelResolver {
             }
             candidates = kept;
         }
-        candidates.retain(|n| n.kind != "import");
         // A .NET type position names a type, never a same-named member.
         if self.is_dotnet_type_ref(r) {
             candidates.retain(|n| can_name_in_type_position(n));
@@ -1921,7 +1916,7 @@ impl KernelResolver {
         }
         let owner = &best.qualified_name[..sep];
         if best.kind != "method" {
-            let declared = self.nodes_in_file(&best.file_path)?;
+            let declared = self.nodes_qualified_in_file(&best.file_path, owner)?;
             if declared
                 .iter()
                 .filter(|n| n.qualified_name == owner)
@@ -2005,9 +2000,9 @@ impl KernelResolver {
         // Pascal/Delphi, CFML, COBOL and VB.NET resolve a name without regard
         // to case, which is what this fallback's lowercase index is for.
         let case_exact = !is_case_insensitive_language(&r.language);
-        let mut callable: Vec<Arc<KNode>> = candidates
+        let mut callable: Vec<Arc<KNode>> = self
+            .derived_list(candidates, query::Derived::NotCallable, |n| matches!(n.kind.as_str(), "function" | "method" | "class"))
             .iter()
-            .filter(|n| matches!(n.kind.as_str(), "function" | "method" | "class"))
             .filter(|n| !objc_file_local_elsewhere(n, r))
             .filter(|n| !type_ref || can_name_in_type_position(n))
             // `new …MockData()` makes an instance of a type; a method is never what it names.
@@ -2227,7 +2222,7 @@ impl KernelResolver {
         let Some((ty, own_dir)) = self.go_type_package(&raw, &r.file_path)? else { return Ok(Some(None)); };
         let mut dirs = vec![own_dir];
         if !raw.contains('.') {
-            for import in self.import_mappings(&r.file_path)?.iter().filter(|i| i.local_name == ".") {
+            for import in self.import_mappings(&r.file_path)?.named(&".").filter(|i| i.local_name == ".") {
                 if let Some(dir) = self.go_package_dir(&import.source, &r.file_path) { dirs.push(dir); }
             }
         }
@@ -2316,7 +2311,7 @@ impl KernelResolver {
         }
         if matches!(r.language.as_str(), "lua" | "luau") && r.reference_kind == "calls"
             && super::lua_alias::is_global(&r.reference_name)
-            && !self.nodes_in_file(&r.file_path)?.iter().any(|n| n.name == r.reference_name && n.kind == "function") { return Ok(None); }
+            && !self.nodes_named_in_file(&r.file_path, &r.reference_name)?.iter().any(|n| n.name == r.reference_name && n.kind == "function") { return Ok(None); }
         if let Some(alias) = self.csharp_alias_type_target(r)? { return Ok(Some(alias)); }
         match self.match_collapsed_object_call(r)? {
             CollapsedCall::Hit(c) => return Ok(Some(c)),
@@ -2648,7 +2643,7 @@ impl KernelResolver {
         // Never a name the file imports from a package outside the repository,
         // which no project function is: outline's `styled(Link)`, with `Link`
         // from react-router-dom, is not an email template's `Link`.
-        if candidates.len() == 1 && (named_count == 1 || (r.language == "python" && self.import_mappings(&r.file_path)?.iter().any(|m| m.local_name == r.reference_name)))
+        if candidates.len() == 1 && (named_count == 1 || (r.language == "python" && self.import_mappings(&r.file_path)?.named(&r.reference_name).any(|m| m.local_name == r.reference_name)))
             && !(is_js_family(&r.language) && self.is_bound_to_bare_import(r)?)
             // Nor a name a project import binds to something else.
             && !(is_js_family(&r.language) && self.import_binds_other(&candidates[0], r)?)
@@ -2677,7 +2672,7 @@ impl KernelResolver {
         if !re!(r"^[A-Za-z_$][A-Za-z0-9_$]*$").is_match(&r.reference_name) {
             return Ok(false);
         }
-        let Some(binding) = self.import_mappings(&r.file_path)?.iter().find(|m| m.local_name == r.reference_name).cloned() else {
+        let Some(binding) = self.import_mappings(&r.file_path)?.named(&r.reference_name).find(|m| m.local_name == r.reference_name).cloned() else {
             return Ok(false);
         };
         let source = binding.source.split(['?', '#']).next().unwrap_or("");
@@ -2794,8 +2789,51 @@ pub(super) fn js_prefix(s: &str, end: usize) -> &str {
     &s[..js_unit_to_byte(s, end)]
 }
 
+/// Bytes between the marks of a long line.
+const MARK_BYTES: usize = 1024;
+
+thread_local! {
+    /// The long lines of the source files held now, by address and length: the
+    /// UTF-16 units before each `MARK_BYTES` bytes. A bundle's one line is asked
+    /// for a column by each of its references.
+    static LONG_LINES: std::cell::RefCell<HashMap<(usize, usize), Vec<u32>>> = Default::default();
+}
+
+/// Keep `line`'s marks until `forget_long_line`, which its owner calls before it frees it.
+pub(super) fn remember_long_line(line: &str) {
+    let mut units = 0u32;
+    let marks = line.as_bytes().chunks(MARK_BYTES).map(|chunk| {
+        let before = units;
+        units += chunk.iter().map(|&b| u32::from(b as i8 >= -0x40) + u32::from(b >= 0xF0)).sum::<u32>();
+        before
+    }).collect();
+    LONG_LINES.with_borrow_mut(|lines| lines.insert((line.as_ptr() as usize, line.len()), marks));
+}
+
+pub(super) fn forget_long_line(line: &str) {
+    // (Files still held when the thread ends are dropped after its tables.)
+    let _ = LONG_LINES.try_with(|lines| lines.borrow_mut().remove(&(line.as_ptr() as usize, line.len())));
+}
+
 /// UTF-16 unit offset → byte offset (clamped to the next char boundary).
 pub(super) fn js_unit_to_byte(s: &str, units: usize) -> usize {
+    if units >= MARK_BYTES {
+        let marked = LONG_LINES.with_borrow(|lines| lines.get(&(s.as_ptr() as usize, s.len())).map(|marks| {
+            let k = marks.partition_point(|&before| (before as usize) < units) - 1;
+            (k * MARK_BYTES, marks[k] as usize)
+        }));
+        if let Some((mut from, before)) = marked {
+            // (Bytes of a char whose first one the mark has counted.)
+            while !s.is_char_boundary(from) {
+                from += 1;
+            }
+            return from + unit_to_byte(&s[from..], units - before);
+        }
+    }
+    unit_to_byte(s, units)
+}
+
+fn unit_to_byte(s: &str, units: usize) -> usize {
     // ASCII up to the offset: one byte per unit. A column far into a minified
     // one-line file would otherwise walk every char before it, per lookup.
     let reach = units.min(s.len());

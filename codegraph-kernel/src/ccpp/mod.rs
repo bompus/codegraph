@@ -345,6 +345,9 @@ pub struct Walker<'t> {
     /// Each class body's access specifiers as (start byte, visibility), by
     /// body node id: members look up the nearest preceding one.
     access_specifiers: RefCell<HashMap<usize, Vec<(usize, u8)>>>,
+    /// Whether a node around the declarations read so far holds `static` as a
+    /// child of its own, by node id: every declaration in it asks.
+    static_holders: RefCell<HashMap<usize, bool>>,
     /// A cpp file whose tree has errors is walked in the scopes its braces
     /// open (visit_in_brace_scope; only when the parsed tree has errors): the
     /// scan, and the class-like nodes extracted so far by their bodies' braces.
@@ -413,6 +416,7 @@ impl<'t> Walker<'t> {
             md_ref_keys: HashSet::new(),
             line_count: source.bytes().filter(|b| *b == b'\n').count() as u32 + 1,
             access_specifiers: RefCell::new(HashMap::new()),
+            static_holders: RefCell::new(HashMap::new()),
             brace_scopes: None,
             class_scopes: NestedIntervals::new(),
             class_scope_rows: HashSet::new(),

@@ -74,6 +74,12 @@ export function* topLevelObjects(s: string, from: number, to: number): Generator
   }
 }
 
+/** A field's name and colon where a reading stands, and the run of name characters there. */
+const FIELD_KEY = /([A-Za-z_$][\w$]*)\s*:/y;
+const NAME_RUN = /[\w$]+/y;
+/** A name and colon longer than this are not read as a field's. */
+const FIELD_KEY_MAX = 64;
+
 /** An object's own fields — key to its value text and where the key sits. Nested structures are stepped over. */
 export function readFields(s: string, start: number, end: number): Map<string, { text: string; at: number }> {
   const out = new Map<string, { text: string; at: number }>();
@@ -92,8 +98,20 @@ export function readFields(s: string, start: number, end: number): Map<string, {
       i = close + 1;
       continue;
     }
-    const key = /^([A-Za-z_$][\w$]*)\s*:/.exec(s.slice(i, i + 64));
+    if (!/[A-Za-z_$]/.test(ch)) {
+      i++;
+      continue;
+    }
+    FIELD_KEY.lastIndex = i;
+    const key = FIELD_KEY.exec(s);
     if (!key) {
+      // No colon after the run: none of its ends is a key either.
+      NAME_RUN.lastIndex = i;
+      NAME_RUN.exec(s);
+      i = NAME_RUN.lastIndex;
+      continue;
+    }
+    if (key[0].length > FIELD_KEY_MAX) {
       i++;
       continue;
     }

@@ -11,7 +11,8 @@ struct Scope {
 }
 #[derive(Default)]
 pub(super) struct DartLocals {
-    files: HashMap<String, Vec<Scope>>,
+    /// By file, then by the name each binds.
+    files: HashMap<String, HashMap<String, (Vec<Scope>, Spans)>>,
 }
 fn word(t: &DartToken) -> bool {
     !t.string && re!(r"^[A-Za-z_$][\w$]*$").is_match(&t.text)
@@ -426,9 +427,15 @@ impl KernelResolver {
     pub(super) fn dart_local_binding(&mut self, name: &str, r: &ResolveRefIn) -> Option<bool> {
         let source = self.read_file(&r.file_path)?;
         if !self.dart_locals.files.contains_key(&r.file_path) {
-            self.dart_locals
-                .files
-                .insert(r.file_path.clone(), scopes(source.text()));
+            let mut by_name: HashMap<String, (Vec<Scope>, Spans)> = HashMap::new();
+            for scope in scopes(source.text()) {
+                by_name.entry(scope.name.clone()).or_default().0.push(scope);
+            }
+            for (named, spans) in by_name.values_mut() {
+                named.sort_by_key(|s| s.start);
+                *spans = Spans::new(named.iter().map(|s| (s.start as i64, s.end as i64)));
+            }
+            self.dart_locals.files.insert(r.file_path.clone(), by_name);
         }
         let line = source.get((r.line - 1).max(0) as usize)?;
         let column = super::lang_scope::name_start_at_column(line, name, r.column.max(0) as usize)
@@ -447,18 +454,8 @@ impl KernelResolver {
         {
             return None;
         }
-        let at = source
-            .iter()
-            .take((r.line - 1).max(0) as usize)
-            .map(|l| l.len() + 1)
-            .sum::<usize>()
-            + column;
-        self.dart_locals
-            .files
-            .get(&r.file_path)?
-            .iter()
-            .filter(|s| s.name == name && s.start <= at && at <= s.end)
-            .max_by_key(|s| s.start)
-            .map(|s| s.function)
+        let at = source.line_start((r.line - 1).max(0) as usize) + column;
+        let (named, spans) = self.dart_locals.files.get(&r.file_path)?.get(name)?;
+        spans.around(at as i64).last().map(|&k| named[k].function)
     }
 }

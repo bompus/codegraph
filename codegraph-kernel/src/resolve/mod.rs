@@ -417,6 +417,8 @@ fn node_span(node: tree_sitter::Node<'_>) -> NodeSpan {
 
 /// The nodes hidden from a reference: class expressions' members, mocks.
 type NodeView = (bool, bool);
+/// The supertypes a Swift type's declarations write, and whether the project declares it.
+type SwiftDecl = (Vec<String>, bool);
 type LineTypeKey = (String, i64, bool, NodeView);
 
 /// A cached source file: its text, plus its lines and other whole-file
@@ -445,11 +447,33 @@ pub(super) struct SourceFile {
     /// By receiver and whether the name is kept as written: a run of the lines
     /// that name it, as places in `lines_containing`, which say nothing of its type.
     untyping_lines: RefCell<HashMap<(String, bool), (usize, usize)>>,
+    /// By spellings and whether the name is kept: the lines that may type them (`pascal_typing_lines`).
+    pascal_typing: RefCell<HashMap<ReceiverKey, Rc<[u32]>>>,
     js_says_nothing: RefCell<HashMap<(String, i64, i64, NodeView), bool>>,
     /// The name a function's only `return` hands back, by where the function starts.
     js_returned: RefCell<HashMap<(i64, i64), method_call::ReturnedName>>,
     /// The object literals read from this text, by their extent.
     literals: RefCell<object_literal::LiteralReads>,
+    /// The byte each line starts at.
+    line_starts: OnceCell<Vec<usize>>,
+    /// By line: the first below it that is indented less (`block_reaches`); none for a blank line.
+    dedents: OnceCell<Vec<u32>>,
+    /// The lines each word stands on, of the text and of `cpp_code_lines`.
+    word_lines: OnceCell<WordLines>,
+    cpp_word_lines: OnceCell<WordLines>,
+    /// The words of `word_lines`, in order.
+    sorted_words: OnceCell<Vec<Box<str>>>,
+    /// Of a C++ block with many statements, by its node id and bytes: the
+    /// declarations that bind each name, by their first byte, in order.
+    cpp_blocks: RefCell<HashMap<(usize, usize, usize), Rc<StartsByName>>>,
+    /// Of a Rust node with many children: where those of a kind start, in order.
+    rust_kinds: RefCell<HashMap<KindIn, Rc<[usize]>>>,
+    /// The class whose instance a JS module exports by default, and where it is written.
+    default_instance: OnceCell<Option<(String, usize)>>,
+    /// `text().contains(…)` of the marks calls ask a file for.
+    marks: RefCell<HashMap<&'static str, bool>>,
+    /// A TS class's heading, by where it starts and its name (`ts_class_head`).
+    ts_heads: RefCell<HashMap<(i64, String), Rc<str>>>,
     /// UTF-16 units before each line, its line breaks counted.
     line_units: OnceCell<Vec<i64>>,
     js_braces: OnceCell<object_literal::BraceScopes>,
@@ -462,6 +486,8 @@ pub(super) struct SourceFile {
     /// See `js_may_bind.rs`.
     js_may_bind: OnceCell<HashSet<Box<str>>>,
     js_loop_names: OnceCell<Option<HashSet<Box<str>>>>,
+    /// The names `may_be_type_parameter` holds of the text.
+    ts_type_parameters: OnceCell<HashSet<Box<str>>>,
     /// `import A = B.C;`, as `(A, B.C)`, in the order written.
     ts_import_equals: OnceCell<Vec<(String, String)>>,
     /// The `using`s of a C# scope.
@@ -475,6 +501,58 @@ pub(super) struct SourceFile {
     rust_node_lets: RefCell<HashMap<NodeSpan, Rc<[usize]>>>,
     /// `lines_containing` memo, by needle.
     needle_lines: RefCell<HashMap<String, Rc<[u32]>>>,
+    /// By name: the lines that declare it (`kotlin_declaring_lines`).
+    kotlin_declaring: RefCell<HashMap<String, Rc<[u32]>>>,
+    /// By name: what `lines_naming` answered.
+    naming_lines: RefCell<HashMap<String, Rc<[u32]>>>,
+}
+
+/// Where the declarations that bind each name start, in order.
+type StartsByName = HashMap<String, Vec<usize>>;
+/// A node, and a kind its children are looked for by.
+type KindIn = (NodeSpan, &'static str);
+/// A receiver as spelled, and whether its type keeps the name as written.
+/// Nodes, and bindings written as nodes, by name.
+type NodesByName = HashMap<String, Vec<Arc<KNode>>>;
+type ReceiverKey = (String, bool);
+type WordLines = HashMap<Box<str>, Rc<[u32]>>;
+
+/// Lines from which a file's words are looked up in an index, not searched for.
+const INDEXED_LINES: usize = 512;
+
+fn index_words(lines: &[String]) -> WordLines {
+    let mut found: HashMap<&str, Vec<u32>> = HashMap::new();
+    for (i, line) in lines.iter().enumerate() {
+        for word in line.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).filter(|w| !w.is_empty()) {
+            let at = found.entry(word).or_default();
+            if at.last() != Some(&(i as u32)) {
+                at.push(i as u32);
+            }
+        }
+    }
+    found.into_iter().map(|(word, at)| (word.into(), at.into())).collect()
+}
+
+/// The lines before `end` that may hold `word` as a whole word: every one
+/// where the file is short or `word` is more than one word.
+fn lines_to_read(lines: &[String], index: &OnceCell<WordLines>, word: &str, end: usize) -> Vec<usize> {
+    let end = end.min(lines.len());
+    if lines.len() < INDEXED_LINES || word.is_empty() || !word.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+        return (0..end).collect();
+    }
+    let index = index.get_or_init(|| index_words(lines));
+    index.get(word).map_or(Vec::new(), |at| at.iter().map(|&i| i as usize).take_while(|&i| i < end).collect())
+}
+
+/// Bytes from which a line's columns are looked up in a table (`names::LONG_LINES`).
+const LONG_LINE_BYTES: usize = 4096;
+
+impl Drop for SourceFile {
+    fn drop(&mut self) {
+        for line in self.lines.get().into_iter().flatten().filter(|line| line.len() >= LONG_LINE_BYTES) {
+            names::forget_long_line(line);
+        }
+    }
 }
 
 impl SourceFile {
@@ -494,8 +572,19 @@ impl SourceFile {
             python_field_file: OnceCell::new(),
             cpp_field_tree: OnceCell::new(),
             dart_tokens: OnceCell::new(),
+            default_instance: OnceCell::new(),
+            marks: RefCell::default(),
+            ts_heads: RefCell::default(),
+            line_starts: OnceCell::new(),
+            dedents: OnceCell::new(),
+            word_lines: OnceCell::new(),
+            cpp_word_lines: OnceCell::new(),
+            sorted_words: OnceCell::new(),
+            cpp_blocks: RefCell::default(),
+            rust_kinds: RefCell::default(),
             js_line_types: RefCell::new(HashMap::new()),
             untyping_lines: RefCell::new(HashMap::new()),
+            pascal_typing: RefCell::default(),
             js_says_nothing: RefCell::new(HashMap::new()),
             js_returned: RefCell::new(HashMap::new()),
             literals: RefCell::new(HashMap::new()),
@@ -506,6 +595,7 @@ impl SourceFile {
             ts_has_import_alias: OnceCell::new(),
             js_may_bind: OnceCell::new(),
             js_loop_names: OnceCell::new(),
+            ts_type_parameters: OnceCell::new(),
             ts_import_equals: OnceCell::new(),
             csharp_directives: RefCell::default(),
             scala_closed_binders: RefCell::default(),
@@ -513,6 +603,8 @@ impl SourceFile {
             rust_node_uses: RefCell::default(),
             rust_node_lets: RefCell::default(),
             needle_lines: RefCell::new(HashMap::new()),
+            naming_lines: RefCell::default(),
+            kotlin_declaring: RefCell::default(),
         }
     }
 
@@ -521,12 +613,76 @@ impl SourceFile {
     }
 
     fn lines(&self) -> &Vec<String> {
-        self.lines.get_or_init(|| self.text.split('\n').map(str::to_string).collect())
+        self.lines.get_or_init(|| {
+            let lines: Vec<String> = self.text.split('\n').map(str::to_string).collect();
+            // (A line's text stays where it is until the file is dropped.)
+            for line in lines.iter().filter(|line| line.len() >= LONG_LINE_BYTES) {
+                names::remember_long_line(line);
+            }
+            lines
+        })
     }
 
     /// The 0-based line, or None past the file's end.
     pub(super) fn line(&self, i: usize) -> Option<&str> {
         self.lines().get(i).map(String::as_str)
+    }
+
+    /// Whether the text holds `mark` anywhere, read once.
+    pub(super) fn holds(&self, mark: &'static str) -> bool {
+        *self.marks.borrow_mut().entry(mark).or_insert_with(|| self.text.contains(mark))
+    }
+
+    /// The byte each line starts at, and past the last the byte after the text's end.
+    fn line_starts(&self) -> &[usize] {
+        self.line_starts.get_or_init(|| {
+            let mut starts = vec![0];
+            for line in self.lines() {
+                starts.push(starts[starts.len() - 1] + line.len() + 1);
+            }
+            starts
+        })
+    }
+
+    /// Whether no line from `decl` to `call` is indented less than `decl`: a
+    /// block opened around the declaration is still open at the call.
+    pub(super) fn block_reaches(&self, decl: usize, call: usize) -> bool {
+        let dedents = self.dedents.get_or_init(|| {
+            let lines = self.lines();
+            let mut dedents = vec![u32::MAX; lines.len()];
+            let mut open: Vec<(usize, usize)> = Vec::new();
+            for (i, line) in lines.iter().enumerate() {
+                let text = line.trim_start();
+                // A blank line closes nothing, and declares nothing.
+                if text.is_empty() {
+                    continue;
+                }
+                let indent = line.len() - text.len();
+                while let Some(&(at, _)) = open.last().filter(|(_, deeper)| *deeper > indent) {
+                    dedents[at] = i as u32;
+                    open.pop();
+                }
+                open.push((i, indent));
+            }
+            dedents
+        });
+        dedents[decl] as usize > call
+    }
+
+    /// The byte 0-based line `i` starts at; past the last, the byte after the text's end.
+    pub(super) fn line_start(&self, i: usize) -> usize {
+        let starts = self.line_starts();
+        starts[i.min(starts.len() - 1)]
+    }
+
+    /// The first `end` lines, those that can't hold the whole word `word` left out.
+    pub(super) fn lines_with_word(&self, word: &str, end: usize) -> Vec<usize> {
+        lines_to_read(self.lines(), &self.word_lines, word, end)
+    }
+
+    /// [`Self::lines_with_word`] of `cpp_code_lines`.
+    pub(super) fn cpp_code_lines_with_word(&self, word: &str, end: usize) -> Vec<usize> {
+        lines_to_read(self.cpp_code_lines(), &self.cpp_word_lines, word, end)
     }
 
     /// The UTF-16 units before 0-based line `i`; the text's end past the last.
@@ -545,6 +701,27 @@ impl SourceFile {
         self.dart_tokens.get_or_init(|| dart_libraries::tokens(self.text()))
     }
 
+    /// The lines `name` stands on as a word of its own, once the file has been
+    /// asked about enough names to index its words; else, and for a name that is
+    /// no plain word, those that contain it. A name keeps its first answer, whose
+    /// places callers remember.
+    pub(super) fn lines_naming(&self, name: &str) -> Rc<[u32]> {
+        if let Some(hit) = self.naming_lines.borrow().get(name) {
+            return hit.clone();
+        }
+        let lines = self.find_lines_naming(name);
+        self.naming_lines.borrow_mut().insert(name.to_string(), lines.clone());
+        lines
+    }
+
+    fn find_lines_naming(&self, name: &str) -> Rc<[u32]> {
+        let plain = !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+        if !plain || self.lines().len() < INDEXED_LINES || self.word_lines.get().is_none() && self.needle_lines.borrow().len() < 32 {
+            return self.lines_containing(name);
+        }
+        self.word_lines.get_or_init(|| index_words(self.lines())).get(name).cloned().unwrap_or_default()
+    }
+
     /// Indices of the lines containing `needle`, ascending — one SIMD pass
     /// over the file per distinct needle instead of a search per line per
     /// query. A pattern that needs the literal can only match these.
@@ -552,8 +729,33 @@ impl SourceFile {
         if let Some(hit) = self.needle_lines.borrow().get(needle) {
             return hit.clone();
         }
-        let finder = memchr::memmem::Finder::new(needle.as_bytes());
         let lines = self.lines();
+        // A file asked about name after name keeps its words. What follows the
+        // needle's last break, `mod3` in `pkg.mod3`, starts a word of the line.
+        if self.needle_lines.borrow().len() >= 32 && lines.len() >= INDEXED_LINES {
+            let is_word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+            let start = needle.trim_end_matches(is_word);
+            let word = &needle[start.len()..];
+            if !start.is_empty() && !word.is_empty() {
+                let index = self.word_lines.get_or_init(|| index_words(lines));
+                let words = self.sorted_words.get_or_init(|| {
+                    let mut words: Vec<Box<str>> = index.keys().cloned().collect();
+                    words.sort_unstable();
+                    words
+                });
+                let first = words.partition_point(|w| **w < *word);
+                let mut at: Vec<u32> = words[first..].iter().take_while(|w| w.starts_with(word))
+                    .flat_map(|w| index[w].iter().copied()).collect();
+                at.sort_unstable();
+                at.dedup();
+                // (Read once each: many such words can stand on one long line.)
+                at.retain(|&i| lines[i as usize].contains(needle));
+                let hits: Rc<[u32]> = at.into();
+                self.needle_lines.borrow_mut().insert(needle.to_string(), hits.clone());
+                return hits;
+            }
+        }
+        let finder = memchr::memmem::Finder::new(needle.as_bytes());
         let hits: Rc<[u32]> = (0..lines.len() as u32)
             .filter(|&i| finder.find(lines[i as usize].as_bytes()).is_some())
             .collect();
@@ -849,6 +1051,9 @@ pub struct KernelResolver {
     /// classExpressions (#2499): the named class expressions' index; `None`
     /// when the project has none.
     class_expr_index: OnceCell<Option<Rc<query::ClassExprIndex>>>,
+    derived_lists: RefCell<HashMap<(usize, query::Derived), (NodeList, NodeList)>>,
+    /// By the address of the list each is made of.
+    file_indexes: RefCell<HashMap<usize, Rc<FileIndex>>>,
     /// Set for one `resolve_ref` written outside every named class
     /// expression: node lookups then answer as if the classes those
     /// expressions declare and their members were not indexed
@@ -860,9 +1065,10 @@ pub struct KernelResolver {
     /// A file's bindings rows. Lookups cluster by file, so 128 files keep
     /// nearly every hit: unbounded, n8n's workers held 86-140 MB each.
     bindings_cache: Lru<Rc<Bindings>>,
-    import_map_cache: HashMap<String, Rc<Vec<KImport>>>,
+    import_map_cache: HashMap<String, Rc<Imports>>,
     reexport_cache: HashMap<String, Rc<Vec<KReExport>>>,
-    lua_declaration_memo: HashMap<String, Arc<Vec<Arc<KNode>>>>,
+    lua_declaration_memo: HashMap<String, Rc<NodesByName>>,
+    lua_assignment_memo: HashMap<String, Rc<lua_alias::LuaAssignments>>,
     lua_member_memo: HashMap<String, Option<Arc<KNode>>>,
     export_index: HashMap<String, Rc<FileExportIndexK>>,
     import_path_memo: HashMap<String, Option<String>>,
@@ -1049,6 +1255,7 @@ pub struct KernelResolver {
     /// is_generated_file per path — the >256-pool scans run its ~25
     /// regexes once per candidate; pools share few unique paths.
     gen_path_memo: HashMap<String, bool>,
+    generated_counts: HashMap<usize, (NodeList, usize)>,
     /// local_declaration_scope, by candidate id — its own map so the key
     /// needs no "local:"-prefixed format! alloc.
     local_decl_scope_memo: HashMap<String, Option<(i64, i64)>>,
@@ -1086,6 +1293,7 @@ pub struct KernelResolver {
     upstream_rust_deps: Option<HashSet<String>>,
     /// isSwiftExtension (swift-type-visibility.ts) memo, by node id.
     swift_extension_memo: HashMap<String, bool>,
+    swift_decl_memo: HashMap<(NodeView, String), Rc<SwiftDecl>>,
     /// swiftExtendedConformances memo, by node id.
     swift_conformance_memo: HashMap<String, Rc<Vec<String>>>,
     /// The type path a Swift member is declared on (ownerPath), by node id.
@@ -1269,6 +1477,8 @@ impl KernelResolver {
             mock_names: std::cell::OnceCell::new(),
             mockless: std::cell::Cell::new(false),
             class_expr_index: std::cell::OnceCell::new(),
+            derived_lists: RefCell::default(),
+            file_indexes: RefCell::default(),
             class_expr_free: std::cell::Cell::new(false),
             class_expr_only: std::cell::OnceCell::new(),
             lookups: config.query_lookups.unwrap_or(false).then(Default::default),
@@ -1292,6 +1502,7 @@ impl KernelResolver {
             import_map_cache: HashMap::new(),
             reexport_cache: HashMap::new(),
             lua_declaration_memo: HashMap::new(),
+            lua_assignment_memo: HashMap::new(),
             lua_member_memo: HashMap::new(),
             export_index: HashMap::new(),
             import_path_memo: HashMap::new(),
@@ -1387,6 +1598,7 @@ impl KernelResolver {
             bare_name_memo: None,
             bare_receiver_memo: HashMap::new(),
             gen_path_memo: HashMap::new(),
+            generated_counts: HashMap::new(),
             local_decl_scope_memo: HashMap::new(),
             go_local_decl_memo: HashMap::new(),
             go_blocks: HashMap::new(),
@@ -1412,6 +1624,7 @@ impl KernelResolver {
             rust_crate_graph_memo: None,
             upstream_rust_deps: None,
             swift_extension_memo: HashMap::new(),
+            swift_decl_memo: HashMap::new(),
             swift_conformance_memo: HashMap::new(),
             swift_owner_memo: HashMap::new(),
             root_import_memo: HashMap::new(),
@@ -1456,6 +1669,8 @@ impl KernelResolver {
         prof_dump("close");
         self.release_conn();
         self.table.take();
+        self.derived_lists.take();
+        self.file_indexes.take();
         self.file_cache.clear();
         self.tree_cache.clear();
         self.shared_trees = None;
@@ -1616,12 +1831,23 @@ impl KernelResolver {
         b
     }
 
-    /// How many of `nodes` are in generated files. A file's nodes follow each other.
-    fn generated_count(&mut self, nodes: &[Arc<KNode>]) -> usize {
-        nodes.chunk_by(|a, b| a.file_path == b.file_path)
+    /// How many of `nodes` are in generated files, kept when they are many.
+    /// A file's nodes follow each other.
+    fn generated_count(&mut self, nodes: &NodeList) -> usize {
+        let key = Arc::as_ptr(nodes) as usize;
+        if let Some((_, count)) = self.generated_counts.get(&key) {
+            return *count;
+        }
+        let count = nodes.chunk_by(|a, b| a.file_path == b.file_path)
             .filter(|run| self.is_gen_path(&run[0].file_path))
             .map(<[_]>::len)
-            .sum()
+            .sum();
+        // (The list is held, so its address stays its own.)
+        if self.generated_counts.len() >= 1024 {
+            self.generated_counts.clear();
+        }
+        self.generated_counts.insert(key, (nodes.clone(), count));
+        count
     }
 
     /// `SELECT generated FROM files WHERE path = ?` — the join's fallback
@@ -1645,6 +1871,7 @@ impl KernelResolver {
         // also drops the Rc<SourceFile>s bare_receiver_memo pins.
         self.bare_receiver_memo.clear();
         self.gen_path_memo.clear();
+        self.generated_counts.clear();
         let mut out = Vec::with_capacity(refs.len());
         for r in refs {
             let t0 = PROF_ON.then(std::time::Instant::now);
@@ -1735,6 +1962,7 @@ impl KernelResolver {
     pub fn resolve_deferred_this_members(&mut self, refs: Vec<ResolveRefIn>) -> Result<Vec<ResolveOutcome>> {
         self.bare_receiver_memo.clear();
         self.gen_path_memo.clear();
+        self.generated_counts.clear();
         let mut out = Vec::with_capacity(refs.len());
         for r in refs {
             if !is_migrated_language(&r.language) {
@@ -1758,6 +1986,7 @@ impl KernelResolver {
     pub fn resolve_deferred_chains(&mut self, refs: Vec<ResolveRefIn>) -> Result<Vec<ResolveOutcome>> {
         self.bare_receiver_memo.clear();
         self.gen_path_memo.clear();
+        self.generated_counts.clear();
         let mut out = Vec::with_capacity(refs.len());
         for r in refs {
             if !is_migrated_language(&r.language) {
@@ -1914,6 +2143,90 @@ impl Drop for KernelResolver {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Pseudo-random numbers below `n`, the same each run.
+    fn below(seed: &mut u64, n: u64) -> u64 {
+        *seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        (*seed >> 33) % n
+    }
+
+    #[test]
+    fn spans_around_a_line_are_those_a_scan_finds() {
+        let mut seed = 7;
+        for count in [0usize, 1, 2, 3, 63, 64, 65, 300] {
+            let mut spans: Vec<(i64, i64)> = (0..count).map(|_| {
+                let start = below(&mut seed, 200) as i64;
+                (start, start + below(&mut seed, 40) as i64)
+            }).collect();
+            spans.sort_by_key(|span| span.0);
+            let index = Spans::new(spans.iter().copied());
+            for line in -1..250 {
+                let scan: Vec<usize> = (0..count).filter(|&k| spans[k].0 <= line && line <= spans[k].1).collect();
+                assert_eq!(index.around(line), scan, "{count} spans, line {line}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_column_of_a_long_line_is_where_counting_its_characters_puts_it() {
+        let line: String = ["abc", "é", "€uro ", "😀", "z"].iter().cycle().take(6000).copied().collect();
+        let source = SourceFile::new(format!("short é\n{line}\nend"));
+        let held = source.line(1).unwrap();
+        for units in (0..held.encode_utf16().count() + 3).step_by(7) {
+            // Another copy of the text is no line of the file, so it is counted.
+            assert_eq!(names::js_unit_to_byte(held, units), names::js_unit_to_byte(&line, units), "{units}");
+        }
+    }
+
+    #[test]
+    fn a_name_keeps_the_lines_first_found_for_it() {
+        // `ab` stands on every third line, `xab` on the others.
+        let text: Vec<String> = (0..INDEXED_LINES * 2).map(|i| if i % 3 == 0 { format!("ab n{i}") } else { format!("xab n{i}") }).collect();
+        let source = SourceFile::new(text.join("\n"));
+        assert_eq!(source.lines_naming("ab").len(), text.len());
+        for i in 0..40 { source.lines_naming(&format!("n{i}")); }
+        assert_eq!(source.lines_naming("ab").len(), text.len());
+        assert_eq!(*source.lines_naming("n50"), [50]);
+        assert!(source.word_lines.get().is_some());
+    }
+
+    #[test]
+    fn a_block_reaches_the_lines_no_dedent_stands_before() {
+        let mut seed = 3;
+        let text: Vec<String> = (0..120).map(|_| match below(&mut seed, 5) {
+            0 => " ".repeat(below(&mut seed, 6) as usize),
+            _ => format!("{}x", " ".repeat(below(&mut seed, 6) as usize)),
+        }).collect();
+        let source = SourceFile::new(text.join("\n"));
+        let indent = |l: &str| l.len() - l.trim_start().len();
+        for decl in (0..text.len()).filter(|&i| !text[i].trim().is_empty()) {
+            for call in decl..text.len() {
+                let open = text[decl + 1..=call].iter().all(|l| l.trim().is_empty() || indent(l) >= indent(&text[decl]));
+                assert_eq!(source.block_reaches(decl, call), open, "{decl} to {call}");
+            }
+        }
+    }
+
+    #[test]
+    fn opened_names_are_those_the_pattern_finds() {
+        let pattern = Regex::new(r"(?:^|[^\w$])(go)\s*(?:[(<{\[]|!|::<)").unwrap();
+        for line in ["go()", "go go()", "$go() go ()", "a.go(go(1))", "ago() go", "go!(x) go::<T>()", "ego::x go::y", "é_go() égo() ·go{", "go(go(go(", ""] {
+            let found: Vec<usize> = pattern.captures_iter(line).map(|m| m.get(1).unwrap().start()).collect();
+            assert_eq!(opened_names(line, "go", "$", &["(", "<", "{", "[", "!", "::<"]).collect::<Vec<_>>(), found, "{line:?}");
+        }
+    }
+
+    #[test]
+    fn lines_containing_answers_the_same_from_the_word_index() {
+        let mut text = vec!["const data = {}".to_string(); INDEXED_LINES];
+        text[7] = (0..3000).map(|i| format!("item{i}: 1,")).collect();
+        text[9] = "$item.run()".into();
+        text[11] = "a.$items = b$item".into();
+        let source = SourceFile::new(text.join("\n"));
+        for i in 0..32 { source.lines_containing(&format!("n{i}")); }
+        assert_eq!(*source.lines_containing("$item"), [9, 11]);
+        assert!(source.word_lines.get().is_some());
+    }
 
     #[test]
     fn cpp_receiver_lines_exclude_raw_string_declarations() {

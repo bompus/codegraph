@@ -39,6 +39,23 @@ pub(super) enum KotlinDeclared {
     External,
 }
 
+impl SourceFile {
+    /// The lines that declare `name` by `val` or `var`, read once for a name.
+    fn kotlin_declaring_lines(&self, name: &str) -> Res<Rc<[u32]>> {
+        if let Some(hit) = self.kotlin_declaring.borrow().get(name) {
+            return Ok(hit.clone());
+        }
+        let declares = KernelResolver::cached_regex(&format!(r"\b(?:val|var)\s+{}\b", regex::escape(name)))?;
+        // Only a line that spells the name can declare it.
+        let found: Rc<[u32]> = self.lines_with_word(name, self.len()).into_iter()
+            .filter(|&i| self[i].len() <= 10_000 && declares.is_match(&self[i]))
+            .map(|i| i as u32)
+            .collect();
+        self.kotlin_declaring.borrow_mut().insert(name.to_string(), found.clone());
+        Ok(found)
+    }
+}
+
 impl KernelResolver {
     /// A Kotlin type written in source (`Lease?`, `HardwareLock.Lease`,
     /// `List<Foo>`) as a name `resolve_method_on_type` matches: nullability
@@ -78,16 +95,11 @@ impl KernelResolver {
     /// A Kotlin class's lines before its first member: its annotations, name,
     /// primary constructor and supertype list.
     fn kotlin_class_header(&mut self, owner: &KNode, in_file: &[Arc<KNode>], lines: &SourceFile) -> String {
-        let owner_end = owner.end_line;
-        let mut first_member = owner_end + 1;
-        for n in in_file {
-            if n.id == owner.id || n.kind == "file" {
-                continue;
-            }
-            if n.start_line > owner.start_line && n.start_line <= owner_end && n.start_line < first_member {
-                first_member = n.start_line;
-            }
-        }
+        // (A file's nodes are in the order they start.)
+        let first_member = in_file[in_file.partition_point(|n| n.start_line <= owner.start_line)..]
+            .iter()
+            .find(|n| n.kind != "file")
+            .map_or(owner.end_line + 1, |n| n.start_line.min(owner.end_line + 1));
         let from = ((owner.start_line - 1).max(0) as usize).min(lines.len());
         let to = ((first_member - 1).max(0) as usize).clamp(from, lines.len());
         lines[from..to].join("\n")
@@ -209,7 +221,8 @@ impl KernelResolver {
     ) -> Res<Option<Option<String>>> {
         let in_file = self.nodes_in_file(&owner.file_path)?;
         let qualified = format!("{}::{}", owner.qualified_name, name);
-        let property = in_file
+        let property = self
+            .nodes_qualified_in_file(&owner.file_path, &qualified)?
             .iter()
             .find(|n| {
                 matches!(n.kind.as_str(), "field" | "constant" | "variable")
@@ -320,21 +333,22 @@ impl KernelResolver {
     }
 
     /// For code on `r`'s line that is in no function (a property's initializer,
-    /// a class header, top-level code), the spans of lines that declare nothing
+    /// a class header, top-level code), the lines that declare nothing
     /// it can name: a function's, and those of a class that isn't around it.
-    /// Empty inside a function.
-    pub(super) fn kotlin_hidden_spans(&mut self, r: &ResolveRefIn) -> Res<Vec<(i64, i64)>> {
-        let nodes = self.nodes_in_file(&r.file_path)?;
-        let holds = |n: &KNode| n.start_line <= r.line && n.end_line >= r.line;
-        let function = |n: &KNode| matches!(n.kind.as_str(), "function" | "method");
-        if nodes.iter().any(|n| function(n) && holds(n)) {
-            return Ok(Vec::new());
-        }
-        Ok(nodes
-            .iter()
-            .filter(|n| function(n) || matches!(n.kind.as_str(), "class" | "interface" | "enum") && !holds(n))
-            .map(|n| (n.start_line, n.end_line))
-            .collect())
+    /// Whether 1-based `line` is one of them, for `r` in no function
+    /// (`kotlin_in_function`).
+    pub(super) fn kotlin_line_hidden(&self, line: i64, r: &ResolveRefIn) -> Res<bool> {
+        let holds = |n: &KNode, line: i64| n.start_line <= line && n.end_line >= line;
+        Ok(self.nodes_around(&r.file_path, line)?.iter().any(|n| {
+            holds(n, line)
+                && (matches!(n.kind.as_str(), "function" | "method")
+                    || matches!(n.kind.as_str(), "class" | "interface" | "enum") && !holds(n, r.line))
+        }))
+    }
+
+    pub(super) fn kotlin_in_function(&self, r: &ResolveRefIn) -> Res<bool> {
+        Ok(self.nodes_around(&r.file_path, r.line)?.iter()
+            .any(|n| matches!(n.kind.as_str(), "function" | "method") && n.start_line <= r.line && n.end_line >= r.line))
     }
 
     /// The type a Kotlin declaration of `name` in `text` gives it: `name:
@@ -454,7 +468,7 @@ impl KernelResolver {
         if let Some(owner) = owner {
             candidates.retain(|n| n.qualified_name.ends_with(&format!("{owner}::{func}")));
         } else {
-            let in_file = self.nodes_in_file(&r.file_path)?;
+            let in_file = self.nodes_around(&r.file_path, r.line)?;
             let own_class = in_file
                 .iter()
                 .filter(|n| {
@@ -528,7 +542,7 @@ impl KernelResolver {
     /// The tightest Kotlin class or interface enclosing `r`'s line.
     fn kotlin_enclosing_class(&mut self, r: &ResolveRefIn) -> Res<Option<Arc<KNode>>> {
         Ok(self
-            .nodes_in_file(&r.file_path)?
+            .nodes_around(&r.file_path, r.line)?
             .iter()
             .filter(|n| {
                 matches!(n.kind.as_str(), "class" | "interface")
@@ -547,48 +561,36 @@ impl KernelResolver {
     /// captures. Lines of a function nested in a scanned one that does not
     /// enclose `r` are skipped: its locals are not visible. Outside any
     /// function, the lines above the call that such code sees.
-    fn kotlin_local_scan_lines(&mut self, r: &ResolveRefIn, line_count: usize) -> Res<Vec<usize>> {
-        let call_idx = ((r.line - 1).max(0) as usize).min(line_count.saturating_sub(1));
-        let fns: Vec<Arc<KNode>> = self
-            .nodes_in_file(&r.file_path)?
+    fn kotlin_local_scan_lines(&mut self, name: &str, r: &ResolveRefIn, lines: &SourceFile) -> Res<Vec<usize>> {
+        let call_idx = ((r.line - 1).max(0) as usize).min(lines.len().saturating_sub(1));
+        let declaring = lines.kotlin_declaring_lines(name)?;
+        let above = declaring[..declaring.partition_point(|&i| i as usize <= call_idx)].iter().rev().map(|&i| i as usize);
+        let function = |n: &KNode| matches!(n.kind.as_str(), "function" | "method") && n.language == "kotlin";
+        let holds = |n: &KNode, line: i64| n.start_line <= line && n.end_line >= line;
+        let mut enclosing: Vec<Arc<KNode>> = self
+            .nodes_around(&r.file_path, r.line)?
             .iter()
-            .filter(|n| {
-                matches!(n.kind.as_str(), "function" | "method") && n.language == "kotlin"
-            })
-            .cloned()
-            .collect();
-        let mut enclosing: Vec<Arc<KNode>> = fns
-            .iter()
-            .filter(|n| n.start_line <= r.line && n.end_line >= r.line)
+            .filter(|n| function(n) && holds(n, r.line))
             .cloned()
             .collect();
         enclosing.sort_by_key(|n| std::cmp::Reverse(n.start_line));
         let mut out: Vec<usize> = Vec::new();
-        if enclosing.is_empty() {
-            let hidden = self.kotlin_hidden_spans(r)?;
-            return Ok((0..=call_idx).rev().filter(|i| !hidden.iter().any(|(from, to)| (*from..=*to).contains(&(*i as i64 + 1)))).collect());
-        }
-        let mut hi = call_idx;
-        for func in &enclosing {
-            let fn_end = func.end_line;
-            let hidden: Vec<&Arc<KNode>> = fns
-                .iter()
-                .filter(|n| {
-                    n.start_line > func.start_line
-                        && n.end_line <= fn_end
-                        && !(n.start_line <= r.line && n.end_line >= r.line)
+        for i in above {
+            let line = i as i64 + 1;
+            let hidden = if enclosing.is_empty() {
+                self.kotlin_line_hidden(line, r)?
+            } else {
+                // The tightest function around the call that starts above the line.
+                let Some(func) = enclosing.iter().find(|f| f.start_line <= line) else { break };
+                self.nodes_around(&r.file_path, line)?.iter().any(|n| {
+                    function(n)
+                        && holds(n, line)
+                        && n.start_line > func.start_line
+                        && n.end_line <= func.end_line
+                        && !holds(n, r.line)
                 })
-                .collect();
-            let low = (func.start_line - 1).max(0) as usize;
-            let mut i = hi as i64;
-            while i >= low as i64 {
-                let line = i + 1;
-                if !hidden.iter().any(|n| line >= n.start_line && line <= n.end_line) {
-                    out.push(i as usize);
-                }
-                i -= 1;
-            }
-            hi = hi.min(low.saturating_sub(1));
+            };
+            if !hidden { out.push(i); }
         }
         Ok(out)
     }
@@ -633,13 +635,9 @@ impl KernelResolver {
     ) -> Res<Option<KotlinDeclared>> {
         let mut local_declared = false;
         if let Some(lines) = self.kotlin_file_lines(&r.file_path) {
-            let declares = Self::cached_regex(&format!(r"\b(?:val|var)\s+{}\b", regex::escape(name)))?;
-            let scanned = self.kotlin_local_scan_lines(r, lines.len())?;
+            let scanned = self.kotlin_local_scan_lines(name, r, &lines)?;
             for i in scanned {
                 let Some(line) = lines.get(i) else { continue };
-                if line.len() > 10_000 || !declares.is_match(line) {
-                    continue;
-                }
                 // Read where it is written: what `val a = b` names is the `b` in
                 // scope on that line, not one declared between it and the call.
                 let mut at = r.clone();
@@ -791,7 +789,7 @@ impl KernelResolver {
             }
             let owner_node = owner.clone().unwrap();
             let qualified = format!("{}::{segment}", owner_node.qualified_name);
-            let in_file = self.nodes_in_file(&owner_node.file_path)?;
+            let in_file = self.nodes_qualified_in_file(&owner_node.file_path, &qualified)?;
             if in_file.iter().any(|n| n.kind == "enum_member" && n.qualified_name == qualified) {
                 // An enum entry has its enum's type (`Outer::Mode`, package
                 // dropped).
@@ -932,7 +930,7 @@ impl KernelResolver {
         let (receiver, method) = (call[1].to_string(), call[2].to_string());
         let Some(binding) = self
             .import_mappings(&r.file_path)?
-            .iter()
+            .named(&receiver)
             .find(|m| m.local_name == receiver)
             .cloned()
         else {
@@ -949,7 +947,7 @@ impl KernelResolver {
             }
             let receiver = n.qualified_name.rsplit_once("::").map_or("", |(receiver, _)| receiver);
             let mappings = self.import_mappings(&n.file_path)?;
-            let alias = mappings.iter().find(|m| m.local_name == receiver && m.local_name != m.exported_name);
+            let alias = mappings.named(&receiver).find(|m| m.local_name == receiver && m.local_name != m.exported_name);
             let extends_type = match alias {
                 Some(alias) => alias.source == binding.source,
                 None => receiver == binding.exported_name,

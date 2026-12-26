@@ -129,13 +129,13 @@ impl KernelResolver {
             let mut binding_site = r.clone().naming(&callee_name, "calls");
             binding_site.line = code[..at].bytes().filter(|b| *b == b'\n').count() as i64 + 1;
             let mappings = self.import_mappings(&r.file_path)?;
-            let imported = mappings.iter().any(|m| m.local_name == callee_name);
+            let imported = mappings.named(&callee_name).any(|m| m.local_name == callee_name);
             let callee = if imported {
                 self.resolve_via_import(&binding_site)?.map(|c| c.node)
             } else {
                 let bindings = self.bindings(&r.file_path)?;
                 let bound = innermost_binding(&bindings, &callee_name, Some(binding_site.line));
-                self.nodes_in_file(&r.file_path)?
+                self.nodes_named_in_file(&r.file_path, &callee_name)?
                     .iter()
                     .find(|n| {
                         n.name == callee_name
@@ -248,7 +248,7 @@ impl KernelResolver {
         let Some(lines) = self.read_file(&r.file_path) else {
             return Ok(None);
         };
-        if !lines.text().contains(".getState") {
+        if !lines.holds(".getState") {
             return Ok(None);
         }
         let start = (self.enclosing_scope_start_line(&r.file_path, &r.language, r.line)? - 1).max(0)
@@ -290,7 +290,7 @@ impl KernelResolver {
         let Some(lines) = self.read_file(&r.file_path) else {
             return Ok(None);
         };
-        if !lines.text().contains("=>") {
+        if !lines.holds("=>") {
             return Ok(None);
         }
         let names = match self.selector_names_memo.get(&r.file_path) {
@@ -416,7 +416,7 @@ impl KernelResolver {
 
     /// isInterfaceMember — a same-file interface node's span covers `node`.
     fn is_interface_member(&mut self, node: &KNode) -> Res<bool> {
-        Ok(self.nodes_in_file(&node.file_path)?.iter().any(|n| {
+        Ok(self.nodes_around(&node.file_path, node.start_line)?.iter().any(|n| {
             n.kind == "interface"
                 && n.start_line <= node.start_line
                 && n.end_line >= node.end_line

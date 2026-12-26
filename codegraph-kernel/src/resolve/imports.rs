@@ -620,16 +620,13 @@ impl KernelResolver {
     pub(super) fn resolve_module_import_to_file(
         &mut self,
         r: &ResolveRefIn,
-        imports: &[KImport],
+        imports: &Imports,
     ) -> Res<Option<Arc<KNode>>> {
         if r.reference_kind != "imports" {
             return Ok(None);
         }
         // `ref.referenceName.includes('.')` — dead for a bare name.
-        for imp in imports {
-            if imp.local_name != r.reference_name {
-                continue;
-            }
+        for imp in imports.named(&r.reference_name) {
             let module_path = if imp.is_namespace || imp.is_default {
                 imp.source.clone()
             } else if r.language == "python" {
@@ -708,7 +705,7 @@ impl KernelResolver {
     pub(super) fn resolve_java_imported_reference(
         &mut self,
         r: &ResolveRefIn,
-        imports: &[KImport],
+        imports: &Imports,
     ) -> Res<Option<Arc<KNode>>> {
         if imports.is_empty() {
             return Ok(None);
@@ -736,7 +733,7 @@ impl KernelResolver {
         } else {
             true
         };
-        for imp in imports {
+        for imp in imports.reaching(&r.reference_name) {
             let matches_bare = imp.local_name == r.reference_name;
             let matches_qualified = r
                 .reference_name
@@ -1032,7 +1029,7 @@ impl KernelResolver {
             }
             let mappings = self.import_mappings(&r.file_path)?;
             let mut found = false;
-            for imp in mappings.iter().filter(|m| m.local_name == r.reference_name) {
+            for imp in mappings.named(&r.reference_name).filter(|m| m.local_name == r.reference_name) {
                 found = true;
                 if imp.source.starts_with('.')
                     || self.resolve_import_path(&imp.source, &r.file_path, "python")?.is_some()
@@ -1096,13 +1093,9 @@ impl KernelResolver {
         // at all means no static mapping either.
         let scoped = {
             let rows = self.bindings(&r.file_path)?;
-            rows.iter()
-                .filter(|b| {
-                    b.kind == "import"
-                        && b.name == r.reference_name
-                        && r.line >= b.scope_start
-                        && r.line <= b.scope_end
-                })
+            rows.around(&r.reference_name, r.line)
+                .into_iter()
+                .filter(|b| b.kind == "import")
                 .min_by_key(|b| b.scope_end - b.scope_start)
                 .and_then(|b| b.target_spec.clone())
         };
@@ -1124,7 +1117,7 @@ impl KernelResolver {
             return Ok(false);
         }
         let imports = self.import_mappings(&r.file_path)?;
-        Ok(imports.iter().any(|m| m.source == r.reference_name) && !imports.iter().any(|m| m.local_name == r.reference_name))
+        Ok(imports.naming_source(&r.reference_name).next().is_some() && !imports.named(&r.reference_name).any(|m| m.local_name == r.reference_name))
     }
 
     /// resolveViaImport (import-resolver.ts): the C/C++ include arm, the ESM
@@ -1279,7 +1272,7 @@ impl KernelResolver {
                             }
                         }
                     }
-                    Rc::new(self.import_mappings_from_bindings(&selected))
+                    Rc::new(Imports::new(self.import_mappings_from_bindings(&selected)))
                 }
                 Some(_) => return Ok(None),
                 None => self.import_mappings(&r.file_path)?,
@@ -1358,9 +1351,9 @@ impl KernelResolver {
         // for where it isn't written: its binding is wherever the field was set.)
         let head = r.reference_name.split('.').next().unwrap_or("");
         let mut scoped = None;
-        if is_esm_import_language(&r.language) && imports.iter().any(|i| i.local_name == head) {
+        if is_esm_import_language(&r.language) && imports.named(&head).any(|i| i.local_name == head) {
             let rows = self.bindings(&r.file_path)?;
-            let own = || rows.iter().filter(|b| b.kind == "import" && b.name == head);
+            let own = || rows.named(head).filter(|b| b.kind == "import");
             if own().any(|b| b.is_scoped_import()) {
                 let around = own()
                     .filter(|b| !b.is_scoped_import() || b.scope_start <= r.line && r.line <= b.scope_end)
@@ -1376,7 +1369,7 @@ impl KernelResolver {
                 }
             }
         }
-        for imp in imports.iter() {
+        for imp in imports.reaching(&r.reference_name) {
             let is_member = r
                 .reference_name
                 .strip_prefix(imp.local_name.as_str())
@@ -1721,7 +1714,7 @@ impl KernelResolver {
     ) -> Res<Option<Arc<KNode>>> {
         if !type_name.contains('.') {
             if let Some(own) = self
-                .nodes_in_file(module_path)?
+                .nodes_named_in_file(module_path, type_name)?
                 .iter()
                 .find(|n| n.name == type_name && matches!(n.kind.as_str(), "class" | "interface" | "type_alias"))
             {
@@ -1731,7 +1724,7 @@ impl KernelResolver {
         let head = type_name.split('.').next().unwrap_or("");
         let Some(imp) = self
             .import_mappings(module_path)?
-            .iter()
+            .named(&head)
             .find(|m| m.local_name == head)
             .cloned()
         else {
@@ -1795,10 +1788,11 @@ impl KernelResolver {
     ) -> Res<Option<KCand>> {
         let Some(lines) = self.read_file(module_path) else { return Ok(None) };
         let text = lines.text();
-        let Some((type_name, at)) = re!(r"(?m)^[ \t]*(?:export[ \t]+default|(?:exports[ \t]*=[ \t]*)?module\.exports[ \t]*=)[ \t]*new[ \t]+([A-Za-z_$][A-Za-z0-9_$]*)[ \t]*(?:[(<;]|$)")
+        let found = lines.default_instance.get_or_init(|| re!(r"(?m)^[ \t]*(?:export[ \t]+default|(?:exports[ \t]*=[ \t]*)?module\.exports[ \t]*=)[ \t]*new[ \t]+([A-Za-z_$][A-Za-z0-9_$]*)[ \t]*(?:[(<;]|$)")
             .captures(text)
             .and_then(|c| c.get(1))
-            .map(|m| (m.as_str().to_string(), m.start()))
+            .map(|m| (m.as_str().to_string(), m.start())));
+        let Some((type_name, at)) = found.clone()
         else {
             return Ok(None);
         };
@@ -2221,7 +2215,7 @@ impl KernelResolver {
     pub(super) fn resolve_go_cross_package(
         &mut self,
         r: &ResolveRefIn,
-        imports: &[KImport],
+        imports: &Imports,
     ) -> Res<Option<KCand>> {
         let proven = self.go_ref_qualifier(r)?;
         let (receiver, member_name) = if let Some((receiver, member)) = r.reference_name.split_once('.') {
@@ -2232,8 +2226,7 @@ impl KernelResolver {
         // second `go_local_declaration_at` walk costs more than it proves.
         let shadow_checked = proven.is_some_and(|imp| imp.local_name == receiver);
         if member_name.is_empty() || (!shadow_checked && self.is_shadowed_import(&receiver, r)?) { return Ok(None); }
-        for imp in imports {
-            if imp.local_name != receiver { continue; }
+        for imp in imports.named(&receiver) {
             let Some(pkg_dir) = self.go_package_dir(&imp.source, &r.file_path) else { continue };
             let nodes: Vec<_> = self.nodes_by_name(member_name)?.iter()
                 .filter(|n| n.language == "go" && n.is_exported && n.kind != "method"
@@ -2295,8 +2288,8 @@ impl KernelResolver {
     }
 
     /// The declaration one of a Python file's `imports` gives the name of `r`, whatever hides it there.
-    pub(super) fn python_imported_symbol(&mut self, r: &ResolveRefIn, imports: &[KImport]) -> Res<Option<Arc<KNode>>> {
-        for imp in imports.iter().filter(|m| !m.is_namespace && m.local_name == r.reference_name) {
+    pub(super) fn python_imported_symbol(&mut self, r: &ResolveRefIn, imports: &Imports) -> Res<Option<Arc<KNode>>> {
+        for imp in imports.named(&r.reference_name).filter(|m| !m.is_namespace && m.local_name == r.reference_name) {
             if let Some(file) = self.python_module_path(&imp.source, &r.file_path)? {
                 if let Some(node) = self.python_module_symbol(&file, &imp.exported_name, 0, &mut HashSet::new())? {
                     return Ok(Some(node));
@@ -2311,7 +2304,7 @@ impl KernelResolver {
     pub(super) fn resolve_python_module_member(
         &mut self,
         r: &ResolveRefIn,
-        imports: &[KImport],
+        imports: &Imports,
     ) -> Res<Option<KCand>> {
         let Some(dot_idx) = r.reference_name.find('.') else {
             return Ok(None);
@@ -2325,10 +2318,7 @@ impl KernelResolver {
             return Ok(None);
         }
 
-        for imp in imports.iter() {
-            if imp.local_name != receiver {
-                continue;
-            }
+        for imp in imports.named(receiver) {
             // `from pkg import mod as alias` — join with the EXPORTED name.
             let module_name = if imp.exported_name == "*" {
                 imp.local_name.clone()

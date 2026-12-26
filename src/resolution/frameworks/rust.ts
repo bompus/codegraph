@@ -10,6 +10,7 @@ import { stripCommentsForRegex } from '../strip-comments';
 import { getCargoWorkspaceCrateMap } from './cargo-workspace';
 import { isRustNameInScope } from '../rust-scope';
 import { pickByNameAndKind } from './name-heuristic';
+import { lineAt } from '../synth-utils';
 
 /**
  * Whether the item a name heuristic found is one the reference can name:
@@ -102,7 +103,7 @@ export const rustResolver: FrameworkResolver = {
     // rustfmt wraps a long `.route(` call so its handler sits below it (#2326).
     const handlerSite = (exprEnd: number, expr: string, handler: string) => {
       const offset = exprEnd - expr.length + expr.lastIndexOf(handler);
-      return { line: safe.slice(0, offset).split('\n').length, column: offset - safe.lastIndexOf('\n', offset - 1) - 1 };
+      return { line: lineAt(safe, offset), column: offset - safe.lastIndexOf('\n', offset - 1) - 1 };
     };
 
     // Actix-web / Rocket attribute: #[get("/path")] fn handler(..)
@@ -111,7 +112,7 @@ export const rustResolver: FrameworkResolver = {
     let match: RegExpExecArray | null;
     while ((match = attrRegex.exec(safe)) !== null) {
       const [, method, routePath] = match;
-      const line = safe.slice(0, match.index).split('\n').length;
+      const line = lineAt(safe, match.index);
       const upper = method!.toUpperCase();
 
       const routeNode: Node = {
@@ -159,7 +160,7 @@ export const rustResolver: FrameworkResolver = {
       const pathMatch = args.match(/^\s*"([^"]+)"\s*,/);
       if (!pathMatch) continue;
       const routePath = pathMatch[1]!;
-      const line = safe.slice(0, match.index).split('\n').length;
+      const line = lineAt(safe, match.index);
 
       const methodBody = args.slice(pathMatch[0].length);
       const bodyAt = openIdx + 1 + pathMatch[0].length;
@@ -293,13 +294,13 @@ export const rustResolver: FrameworkResolver = {
         if (chain[1] === 'route') {
           const m2 = /web::(get|post|put|patch|delete|head)\s*\(\s*\)\s*\.to\s*\(\s*([A-Za-z_][\w:]*)/.exec(args);
           if (m2) {
-            pushActixRoute(routePath, m2[1]!, m2[2]!, safe.slice(0, open).split('\n').length, open + 1 + m2.index + m2[0].length);
+            pushActixRoute(routePath, m2[1]!, m2[2]!, lineAt(safe, open), open + 1 + m2.index + m2[0].length);
           }
         } else if (chain[1] === 'to') {
           // Direct `.resource("/x").to(handler)` (all methods).
           const m2 = /^\s*([A-Za-z_][\w:]*)/.exec(args);
           if (m2) {
-            pushActixRoute(routePath, 'ANY', m2[1]!, safe.slice(0, open).split('\n').length, open + 1 + m2.index + m2[0].length);
+            pushActixRoute(routePath, 'ANY', m2[1]!, lineAt(safe, open), open + 1 + m2.index + m2[0].length);
           }
         }
         p = close + 1;
@@ -309,7 +310,7 @@ export const rustResolver: FrameworkResolver = {
     // App-level: .route("/path", web::METHOD().to(handler)).
     const appRouteRegex = /\.route\s*\(\s*"([^"]+)"\s*,\s*web::(get|post|put|patch|delete|head)\s*\(\s*\)\s*\.to\s*\(\s*([A-Za-z_][\w:]*)/g;
     while ((match = appRouteRegex.exec(safe)) !== null) {
-      const line = safe.slice(0, match.index).split('\n').length;
+      const line = lineAt(safe, match.index);
       pushActixRoute(scopedPath(match.index, match[1]!), match[2]!, match[3]!, line, match.index + match[0].length);
     }
 
