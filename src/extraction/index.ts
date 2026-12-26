@@ -24,7 +24,7 @@ import { DEFAULT_PARSE_POOL_CAP, FILES_PER_PARSE_WORKER, ParseWorkerPool, isRetr
 import { StoreWriter, StoreBundle, finalizeStoreBundle, attachBindings } from './store-writer';
 import { materializeKernelResult } from './kernel';
 import { detectGeneratedFile } from './generated-detection';
-import { detectLanguage, isSourceFile, isLanguageSupported, isFileLevelOnlyLanguage, initGrammars, loadGrammarsForLanguages, isMpegTransportStream, hasMpegTsExtension, MPEG_TS_SNIFF_BYTES, hasGrammarLoadFailure, isShopifyThemeMarker, shopifyThemeRoot } from './grammars';
+import { detectLanguage, isSourceFile, isLanguageSupported, isFileLevelOnlyLanguage, initGrammars, loadGrammarsForLanguages, isMpegTransportStream, hasMpegTsExtension, MPEG_TS_SNIFF_BYTES, hasGrammarLoadFailure, fitsRaisedLimit, isShopifyThemeMarker, shopifyThemeRoot } from './grammars';
 import { loadExtensionOverrides, loadIncludeIgnoredPatterns, loadExcludePatterns, loadIncludePatterns, PROJECT_CONFIG_FILENAME } from '../project-config';
 import { isCodeGraphDataDir, readDirEntries } from '../directory';
 import { logDebug, logWarn } from '../errors';
@@ -4360,7 +4360,8 @@ export class ExtractionOrchestrator {
       // (#2335) holds no parse of these bytes: re-index it even though its
       // size, mtime and hash all match. Rows with a real parse error are
       // deterministic and are not retried.
-      const neverParsed = tracked !== undefined && hasGrammarLoadFailure(tracked.errors);
+      // So does one that was over an older engine's size limit.
+      const neverParsed = tracked !== undefined && (hasGrammarLoadFailure(tracked.errors) || fitsRaisedLimit(tracked));
       const themeChanged = tracked?.language === 'liquid' &&
         previousThemes?.[filePath] !== this.liquidThemeRoot(filePath);
       if (themeChanged) this.conventionInvalidatedFiles.add(filePath);

@@ -4,9 +4,10 @@ import * as fsp from 'fs/promises';
 /**
  * Largest source file CodeGraph will parse or read during resolution. Generated
  * bundles, minified sources, and dependency archives above this limit provide no
- * useful symbols; 1 MB covers essentially all hand-written source.
+ * useful symbols; 4 MB, upstream's limit too, covers hand-written source and most
+ * generated code. The kernel holds the same number (codegraph-kernel/src/resolve/query.rs).
  */
-export const MAX_SOURCE_FILE_SIZE_BYTES = 1024 * 1024;
+export const MAX_SOURCE_FILE_SIZE_BYTES = 4 * 1024 * 1024;
 
 /**
  * What stands in for the content of a file over MAX_SOURCE_FILE_SIZE_BYTES. Such a file is

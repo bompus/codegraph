@@ -4,7 +4,7 @@ use super::*;
 
 /// src/file-limits.ts MAX_SOURCE_FILE_SIZE_BYTES: extraction skips anything
 /// larger, so resolution does not read it either.
-const MAX_SOURCE_FILE_SIZE_BYTES: u64 = 1024 * 1024;
+const MAX_SOURCE_FILE_SIZE_BYTES: u64 = 4 * 1024 * 1024;
 
 /// A source file's text, or None for a missing file, a non-file, or one over
 /// the size limit. The size check comes before the read, so a package archive

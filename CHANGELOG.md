@@ -29,7 +29,6 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `codegraph sync` now refuses an index that an older version built and exits with an error, where before it synced with a warning; with `--quiet` it prints the reason as one line on stderr. Run `codegraph index` once after upgrading, or a script or git hook that calls `codegraph sync` can fail. (#1798)
 - The native engine is now the only parser. It is built for macOS (Intel and Apple silicon), Linux with glibc (x64 and arm64) and Windows (x64 and arm64); any other platform needs a build from source with a Rust toolchain, 1.89 or newer. `CODEGRAPH_NO_RELAUNCH` no longer does anything, and `CODEGRAPH_KERNEL=0` is now a debugging switch that no longer changes the parser.
 - CodeGraph now needs Node.js 22.13 or newer, or Bun 1.4.0 or newer, and Node.js 25 and later are no longer refused. It checks this at startup; `CODEGRAPH_ALLOW_UNSAFE_NODE=1` skips the check.
-- Source files over 1 MB are left out of the graph, where before the limit was 4 MB. `init`, `index`, `sync` and `status` name the files left out.
 
 ### New Features
 

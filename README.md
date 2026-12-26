@@ -146,7 +146,7 @@ Named JavaScript and TypeScript object literals own their function members, incl
 
 A COBOL copybook named in an explore query prioritizes its indexed source and lists its COPY and EXEC SQL INCLUDE sites. Missing indexed source is reported explicitly.
 
-`codegraph status` reports files that need re-indexing and files with recorded parse errors. When an older version built the index, or the project's frameworks changed since, it says so, and in a terminal it offers to rebuild the index right there (no answer in 30 seconds means no). It also names source files left out for being over 1 MB, as `init`, `index` and `sync` do. `status --json` includes `index.filesNeedingReindex`, `index.filesWithParseErrors` and `index.filesOverSizeLimit`; `files --json` includes each file's extraction errors. A transient parser failure preserves the previous graph and retries on the next sync. When a file named by an unresolved import appears later, incremental sync retries that import without selecting unrelated namesakes.
+`codegraph status` reports files that need re-indexing and files with recorded parse errors. When an older version built the index, or the project's frameworks changed since, it says so, and in a terminal it offers to rebuild the index right there (no answer in 30 seconds means no). It also names source files left out for being over 4 MB, as `init`, `index` and `sync` do. `status --json` includes `index.filesNeedingReindex`, `index.filesWithParseErrors` and `index.filesOverSizeLimit`; `files --json` includes each file's extraction errors. A transient parser failure preserves the previous graph and retries on the next sync. When a file named by an unresolved import appears later, incremental sync retries that import without selecting unrelated namesakes.
 
 The MCP launcher can replace a daemon from an older release when its hello confirms coordinated writer handover. `serve --mcp --path <root> --preserve-existing` opts out of replacement on initial connection and reconnect, requires an index at that exact root, and keeps fallback reads without a watcher. Adding `--initialize-index` lets the elected daemon create a missing exact-root index after acquiring writer ownership. Legacy daemons stay running while new sessions serve reads without auto-sync; stop the old MCP sessions and daemon, then reconnect with the current install. A daemon exits when its installation is deleted or its package version changes. Different managed builds of the same release retain the fork's version-identity checks.
 
@@ -220,7 +220,7 @@ Current upstream `main` (`d1dba8b8a`) against the current fork (`c5b50bc0b`), No
 
 *2026-12-25 Node run, fork `c5b50bc0b` against upstream `d1dba8b8a`. Both panels show upstream time divided by fork time, so more than 1× is faster; grey marks a gap inside the run-to-run spread.*
 
-**These figures favor the fork on five projects.** Upstream indexes source files up to 4 MB, the fork up to 1 MB, so on pretix, CPython, discourse, supabase and n8n upstream reads a few large files that the fork skips. With the fork's limit raised to 4 MB in a trial on 2026-12-26 (two runs), a full index took 70 to 75 s on supabase, longer than upstream; 5.4 to 5.5 s on pretix; 16.7 to 18.4 s on discourse, about upstream's time; and 18.5 to 19.1 s on CPython. n8n was not timed that way. The comparison will be run again when the fork reads the same files.
+**These figures favor the fork on five projects.** When they were taken, the fork indexed source files up to 1 MB and upstream up to 4 MB, so on pretix, CPython, discourse, supabase and n8n upstream read a few large files that the fork skipped. The fork now reads up to 4 MB too. In one run each on 2026-12-26 it took 18.3 s on supabase, 5.7 s on pretix and 36.0 s on n8n, and between 15.1 and 16.0 s on discourse in three runs; those are not yet timed beside upstream. The comparison will be run again.
 
 The fork's one-file sync takes 19% (gin) to 74% (n8n) less time on six corpora, or 1.24× to 3.79× as fast. On pretix it took 0.93 s against 1.71 s, but one slow upstream run makes the spread wider than the gap, so it counts as no clear change. The fork's full index is faster on n8n (40.4 s against 66.3 s), supabase (12.9 s against 49.3 s), CPython (20.5 s against 29.0 s), discourse (13.4 s against 17.9 s) and pretix (5.2 s against 7.2 s), and level on gin and Alamofire. It needs a third less memory on n8n, but still about twice as much on the two small projects: +125% on Alamofire and +106% on gin at the peak, and +42% on pretix.
 
@@ -970,7 +970,7 @@ What it skips out of the box:
   and a Java, Kotlin or Scala package named `build` is indexed whole.
 - **Anything in your `.gitignore`** — honored in git repos via git, and in
   non-git projects by reading `.gitignore` directly (root and nested).
-- **Files larger than 1 MB** — generated bundles, minified JS, vendored blobs.
+- **Files larger than 4 MB** — generated bundles, minified JS, vendored blobs.
 
 To keep something else out, add it to `.gitignore`. To pull a default-excluded
 directory back **in** (say you really do want a vendored dependency indexed),
