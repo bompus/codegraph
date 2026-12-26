@@ -73,6 +73,7 @@ pub(super) fn strip_ts_comments(src: &str) -> String {
     let s: Vec<char> = src.chars().collect();
     let n = s.len();
     let mut out = String::with_capacity(src.len());
+    let mut closer = RegexCloser::default();
     let mut i = 0;
     while i < n {
         let c = s[i];
@@ -104,7 +105,7 @@ pub(super) fn strip_ts_comments(src: &str) -> String {
         // A regex literal is code, never a comment: the `\//` in
         // `/^\/api\//` does not start one.
         if c == '/' {
-            if let Some(end) = regex_literal_end(&s, i, true) {
+            if let Some(end) = regex_literal_end(&s, i, true, &mut closer) {
                 out.extend(&s[i..=end]);
                 i = end + 1;
                 continue;
@@ -141,7 +142,7 @@ pub(super) fn strip_ts_comments(src: &str) -> String {
 /// where it is almost always division: the comment pass keeps a regex
 /// intact, so reading `(a) / 2 // note` as a regex would leave the comment
 /// in the code.
-fn regex_literal_end(s: &[char], i: usize, strict: bool) -> Option<usize> {
+fn regex_literal_end(s: &[char], i: usize, strict: bool, closer: &mut RegexCloser) -> Option<usize> {
     let regex_start = if strict {
         re!(
             r"(?:^|[=(:,!&|?;{}\[+*%~^<>-]|(?-u:\b)(?:return|throw|case|yield|await|else|do|typeof|void|delete|new|in|of|instanceof))\s*$"
@@ -171,26 +172,42 @@ fn regex_literal_end(s: &[char], i: usize, strict: bool) -> Option<usize> {
     if !regex_start.is_match(&window) {
         return None;
     }
-    let n = s.len();
-    let mut end = i + 1;
-    let mut in_class = false;
-    while end < n && s[end] != '\n' {
-        if s[end] == '\\' {
-            end += 2;
-            continue;
+    closer.closing_slash(s, i)
+}
+
+/// Where the regex opened at a `/` closes on its line. The callers try the
+/// slashes in order and go on past a regex that closes, so a place reached
+/// twice in the same state failed the first time: they are kept once the
+/// failed searches have read as much as the text.
+#[derive(Default)]
+struct RegexCloser {
+    missed: usize,
+    /// By place: 1 where a search passed outside a character class, 2 inside.
+    seen: Vec<u8>,
+}
+
+impl RegexCloser {
+    fn closing_slash(&mut self, s: &[char], start: usize) -> Option<usize> {
+        let mut state = 1;
+        let mut end = start + 1;
+        while end < s.len() && s[end] != '\n' {
+            if let Some(seen) = self.seen.get_mut(end) {
+                if *seen & state != 0 { return None; }
+                *seen |= state;
+            }
+            match s[end] {
+                '\\' => end += 1,
+                '[' => state = 2,
+                ']' => state = 1,
+                '/' if state == 1 => return Some(end),
+                _ => {}
+            }
+            end += 1;
         }
-        if s[end] == '[' {
-            in_class = true;
-        }
-        if s[end] == ']' {
-            in_class = false;
-        }
-        if s[end] == '/' && !in_class {
-            break;
-        }
-        end += 1;
+        self.missed += end - start;
+        if self.seen.is_empty() && self.missed > s.len() { self.seen = vec![0; s.len()]; }
+        None
     }
-    (end < n && s[end] == '/').then_some(end)
 }
 
 /// blankStringContents: string (and template) contents and regex literal
@@ -200,11 +217,12 @@ pub(super) fn blank_string_contents(text: &str) -> String {
     let s: Vec<char> = text.chars().collect();
     let n = s.len();
     let mut out: Vec<Option<char>> = s.iter().map(|&c| Some(c)).collect();
+    let mut closer = RegexCloser::default();
     let mut i = 0;
     while i < n {
         let c = s[i];
         if c == '/' {
-            if let Some(end) = regex_literal_end(&s, i, false) {
+            if let Some(end) = regex_literal_end(&s, i, false, &mut closer) {
                 for slot in &mut out[i + 1..end] {
                     *slot = None;
                 }

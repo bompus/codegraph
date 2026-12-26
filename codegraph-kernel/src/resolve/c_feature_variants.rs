@@ -70,7 +70,8 @@ impl KernelResolver {
     /// file, decides nothing.
     pub(super) fn is_c_feature_variant(&mut self, function: &KNode, r: &ResolveRefIn) -> bool {
         let same_file = function.file_path == r.file_path;
-        let key = format!("v\0{}\0{}", function.id, if same_file { r.line.to_string() } else { dir_of(&r.file_path).to_string() });
+        let caller = if same_file { format!("line:{}", r.line) } else { format!("dir:{}", dir_of(&r.file_path)) };
+        let key = format!("v\0{}\0{caller}", function.id);
         if let Some(&hit) = self.c_variants.answers.get(&key) { return hit; }
         let file = self.variant_directives(&function.file_path);
         let mut groups = enclosing_tests(&file.conditionals, function.start_line);
