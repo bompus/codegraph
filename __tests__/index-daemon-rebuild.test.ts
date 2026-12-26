@@ -220,6 +220,18 @@ function databaseConnections(pid: number, project = root): number | null {
   return held && held.filter(h => /^\d+ /.test(h) && h.endsWith('codegraph.db-wal')).length;
 }
 
+/**
+ * `pid` has let go of the project's database: the last SQLite connection to
+ * close takes the `-wal` file with it. What can stay open is the native
+ * resolver's idle connection, on the deleted `-wal`: on POSIX it is kept on
+ * purpose (codegraph-kernel/src/resolve/live_conn.rs) and does not keep the
+ * rebuild from replacing the database; on Windows, where it would, it closes.
+ */
+function expectDatabaseClosed(pid: number, project = root): void {
+  const wal = path.join(project, '.codegraph', 'codegraph.db-wal');
+  expect(fs.existsSync(wal), (databaseHandles(pid, project) ?? []).join('\n')).toBe(false);
+}
+
 /** Stamp the index as one an older engine built, so the session's first answer carries the note. */
 function stampOutOfDate(project = root): void {
   const stale = CodeGraph.openSync(project);
@@ -264,9 +276,7 @@ async function stepsAsideAndComesBack(server: Server, mode: 'direct' | 'fallback
   try {
     await until(() => server.errors().includes('Stepped aside for the rebuild'), 30000);
     expect(readWriterLock(root)).toBeNull();
-    // Not one handle on the database is left: on Windows a single one makes
-    // the rebuild's delete of it fail.
-    expect(databaseHandles(serverPid) ?? []).toEqual([]);
+    expectDatabaseClosed(serverPid);
     send(server, 3, 'tools/call', { name: 'codegraph_explore', arguments: { query: 'originalSymbol' } });
     const during = await response(server, 3);
     expectSuccessShaped(during);
@@ -421,7 +431,7 @@ async function projectPathStepsAside(
   try {
     await until(() => readWriterLock(rebuilt) === null, 30000);
     // Not one handle on that project's database is left, the worker's included.
-    expect(databaseHandles(pid, rebuilt) ?? []).toEqual([]);
+    expectDatabaseClosed(pid, rebuilt);
     const during = await call('codegraph_explore', { query: 'rebuiltMain', projectPath: rebuilt });
     expectSuccessShaped(during);
     expect(during.result.content[0].text).toContain('is being built right now');

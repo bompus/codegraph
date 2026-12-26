@@ -227,7 +227,7 @@ describe('calls while the server has stepped aside', () => {
       const result = await handler.execute('codegraph_search', args);
       expect(result.isError).not.toBe(true);
       expect(text(result)).toContain('is being built right now');
-      expect(text(result)).toContain('Ask again in a few seconds');
+      expect(text(result)).toContain('Ask again a little later');
     }
     const elsewhere = await handler.execute('codegraph_search', { query: 'otherOne', projectPath: other });
     expect(elsewhere.isError).not.toBe(true);
@@ -395,7 +395,7 @@ describe('a query pool letting a project go', () => {
   it('asks every worker to close it and waits for each to say so', async () => {
     const { QueryPool } = await import('../src/mcp/query-pool');
     const worker = fakeWorker(true);
-    const pool = new QueryPool({ root: null, size: 1, createWorker: () => worker });
+    const pool = new QueryPool({ root: '/default', size: 1, createWorker: () => worker });
     await pool.releaseRoot('/some/project');
     expect(worker.posted).toContainEqual(expect.objectContaining({ type: 'release', root: '/some/project' }));
     await pool.destroy();
@@ -405,7 +405,7 @@ describe('a query pool letting a project go', () => {
     const { QueryPool } = await import('../src/mcp/query-pool');
     const lines: string[] = [];
     const worker = fakeWorker(false);
-    const pool = new QueryPool({ root: null, size: 1, createWorker: () => worker, log: (l) => lines.push(l) });
+    const pool = new QueryPool({ root: '/default', size: 1, createWorker: () => worker, log: (l) => lines.push(l) });
     await pool.releaseRoot('/some/project', 50);
     expect(lines.join('\n')).toContain('did not close /some/project');
     await pool.destroy();
@@ -414,7 +414,7 @@ describe('a query pool letting a project go', () => {
   it('counts a worker that goes away as done', async () => {
     const { QueryPool } = await import('../src/mcp/query-pool');
     const worker = fakeWorker(false);
-    const pool = new QueryPool({ root: null, size: 1, createWorker: () => worker, log: () => {} });
+    const pool = new QueryPool({ root: '/default', size: 1, createWorker: () => worker, log: () => {} });
     const released = pool.releaseRoot('/some/project', 60_000);
     worker.exit();
     await released;
