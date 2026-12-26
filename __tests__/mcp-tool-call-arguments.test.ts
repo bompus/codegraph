@@ -90,6 +90,7 @@ describe('a tools/call whose arguments are not an object (#2981)', () => {
         makeEngine: () => ({
           ensureInitialized: async () => {},
           isReadOnly: () => true,
+          hasDefaultCodeGraph: () => true,
           getToolHandler: () => ({ execute: async (name, args) => {
             say('EXECUTED ' + JSON.stringify(args));
             return { content: [{ type: 'text', text: 'ok' }] };

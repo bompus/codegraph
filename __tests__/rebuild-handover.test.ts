@@ -295,6 +295,44 @@ describe('an engine that holds the project on its own', () => {
     expect(readWriterLock(root)).toBeNull();
   });
 
+  it('leaves the writer lock free when the rebuild left no database, and serves the project once there is one', async () => {
+    const root = await project('emptiedSymbol');
+    engine = new MCPEngine({ writerLockRoot: root, rebuildHandover: { root } });
+    await engine.ensureInitialized(root);
+    await until(() => readWriterLock(root)?.ready);
+
+    const rebuild = rebuildHolding(root);
+    await until(() => rebuild.said().includes('holding'));
+    await until(() => engine!.isSteppedAside() && readWriterLock(root) === null);
+    for (const f of fs.readdirSync(path.join(root, '.codegraph'))) if (f.startsWith('codegraph.db')) fs.rmSync(path.join(root, '.codegraph', f));
+    rebuild.kill('SIGKILL');
+    await until(() => !engine!.isSteppedAside(), 20000);
+    expect(readWriterLock(root)).toBeNull();
+
+    const made = CodeGraph.initSync(root);
+    await made.indexAll();
+    made.close();
+    engine.retryInitializeSync(root);
+    expect(text(await engine.getToolHandler().execute('codegraph_search', { query: 'emptiedSymbol' }))).toContain('emptiedSymbol');
+    await until(() => readWriterLock(root)?.pid === process.pid);
+  });
+
+  it('while aside, still steps aside for another project it opens by projectPath', async () => {
+    const root = await project('heldSymbol');
+    const other = await project('otherSymbol');
+    engine = new MCPEngine({ writerLockRoot: root, rebuildHandover: { root } });
+    await engine.ensureInitialized(root);
+    const first = rebuildHolding(root);
+    await until(() => first.said().includes('holding'));
+    await until(() => engine!.isSteppedAside());
+    await engine.getToolHandler().execute('codegraph_search', { query: 'otherSymbol', projectPath: other });
+    await until(() => readWriterLock(other)?.ready);
+    const second = rebuildHolding(other);
+    await until(() => second.said().includes('holding'));
+    await until(() => readWriterLock(other) === null, 20000);
+    expect(engine.isSteppedAside()).toBe(true);
+  });
+
   it('is not the shared daemon: an engine without the hand-over never steps aside for its default project', async () => {
     const root = await project('daemonSymbol');
     engine = new MCPEngine({ watch: false });
@@ -364,6 +402,29 @@ describe('a project held by projectPath', () => {
     expect(during.isError).not.toBe(true);
     expect(text(during)).toContain('is being built right now');
     await until(() => readWriterLock(second) === null, 20000);
+  });
+});
+
+describe('a handler closing while it lets a project go', () => {
+  it('waits for that project to close', async () => {
+    const root = await project('goingSymbol');
+    __setLoadCodeGraphForTests(CodeGraph);
+    const handler = new ToolHandler(null);
+    let released = false;
+    handler.setProjectLifecycle({ open: (_root, open) => open(), activate: async () => {}, release: async (cg) => { cg.close(); released = true; } });
+    try {
+      await handler.execute('codegraph_search', { query: 'goingSymbol', projectPath: root });
+      // A call is reading the project while it is let go of.
+      const cg = [...(handler as unknown as { projectCache: Map<string, CodeGraph> }).projectCache.values()][0]!;
+      const users = (handler as unknown as { projectUsers: Map<CodeGraph, number> }).projectUsers;
+      users.set(cg, 1);
+      const letGo = handler.releaseProjectForRebuild(root);
+      const closed = handler.closeAll();
+      setTimeout(() => users.delete(cg), 100);
+      await closed;
+      expect(released).toBe(true);
+      await letGo;
+    } finally { __setLoadCodeGraphForTests(null); }
   });
 });
 

@@ -288,7 +288,8 @@ async function stepsAsideAndComesBack(server: Server, mode: 'direct' | 'fallback
   await until(() => readWriterLock(root)?.pid === serverPid && readWriterLock(root)?.ready, 30000);
   expect(readWriterLock(root)?.mode).toBe(mode);
   const back = databaseHandles(serverPid);
-  if (back) expect(back.length).toBeGreaterThan(0);
+  // (Not counting what the native resolver keeps of the deleted files.)
+  if (back) expect(back.filter(h => !h.endsWith('(deleted)')).length).toBeGreaterThan(0);
 
   // The real rebuild, from another process, while the session stays up.
   fs.writeFileSync(path.join(root, 'app.ts'), 'export function originalSymbol() {}\nexport function rebuiltSymbol() {}\n');

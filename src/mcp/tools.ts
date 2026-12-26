@@ -8,7 +8,7 @@ import { readRegularFileSync } from '../file-limits';
 import type CodeGraph from '../index';
 import { isBusyAnswer, type QueryPool } from './query-pool';
 import { CodeGraphPackageVersion } from './version';
-import { extractCodeTokens, findNearestCodeGraphRoot, isSameIndexRoot } from '../directory';
+import { extractCodeTokens, findNearestCodeGraphRoot, isSameIndexRoot, canonicalProjectRoot } from '../directory';
 import { WslSharedIndexError } from '../db/wsl-shared-index';
 import { DatabaseOpenError, isDatabaseOpenFailure } from '../db/open-error';
 import type { NodeSqliteUnavailableError } from '../db/node-sqlite';
@@ -3160,10 +3160,11 @@ export class ToolHandler {
       this.projectCache.delete(key);
       this.projectUsedAt.delete(key);
     }
+    // Counted from the moment they leave the cache, or closeAll() would not wait for them.
+    this.pendingCloses += held.length;
     for (const [, cg] of held) {
-      while ((this.projectUsers.get(cg) ?? 0) > 0) await new Promise((resolve) => setTimeout(resolve, 25));
-      this.pendingCloses++;
       try {
+        await this.unread(cg);
         if (this.projectLifecycle) await this.projectLifecycle.release(cg);
         else cg.close();
       } finally {
@@ -3171,6 +3172,18 @@ export class ToolHandler {
         this.trimProjects();
       }
     }
+  }
+
+  /** One reader of `project` fewer. */
+  private doneReading(project: CodeGraph): void {
+    const left = (this.projectUsers.get(project) ?? 1) - 1;
+    if (left > 0) this.projectUsers.set(project, left);
+    else this.projectUsers.delete(project);
+  }
+
+  /** Engine-only: resolves once nothing reads `project` any more. */
+  async unread(project: CodeGraph): Promise<void> {
+    while (this.projectUsers.has(project)) await new Promise((resolve) => setTimeout(resolve, 25));
   }
 
   /** Forget the fences of projects whose rebuild is over; the next call that names one reopens it. */
@@ -4110,7 +4123,11 @@ export class ToolHandler {
 
       const project = await this.getCodeGraph(args.projectPath as string | undefined);
       if (opts.startNow && project.hasPendingIndexRecovery?.()) {
-        void this.awaitIndexRecovery(project); // not time-boxed, so started but not waited on
+        // Not time-boxed, so started but not waited on. It has the database open,
+        // so stepping aside for a rebuild waits for it; a server that
+        // stops does not.
+        this.projectUsers.set(project, (this.projectUsers.get(project) ?? 0) + 1);
+        void this.awaitIndexRecovery(project).catch(() => { /* reported by the call waiting on it */ }).finally(() => this.doneReading(project));
         return NOT_STARTED;
       }
       reading = project;
@@ -4183,6 +4200,17 @@ export class ToolHandler {
         const started = opts.startNow ? this.queryPool!.tryRun(toolName, call) : this.queryPool!.run(toolName, call);
         if (!started) return NOT_STARTED;
         raw = await started;
+        // A search over several projects opened them in the worker only, where a
+        // rebuild of one would not find them: let go of those not held here.
+        if (Array.isArray(args.projects)) {
+          for (const p of args.projects) {
+            const root = typeof p === 'string' ? findNearestCodeGraphRoot(p) : null;
+            if (root && !(this.cg && isSameIndexRoot(this.cg.getProjectRoot(), root)) &&
+                ![...this.projectCache.keys()].some((held) => isSameIndexRoot(held, root))) {
+              void this.queryPool?.releaseRoot(canonicalProjectRoot(root));
+            }
+          }
+        }
         // Started, but not done within the pool's own limit: still no answer.
         if (opts.startNow && isBusyAnswer(raw)) return NOT_STARTED;
       } else {
@@ -4256,11 +4284,7 @@ export class ToolHandler {
         'continue without codegraph for this task.'
       );
     } finally {
-      if (reading) {
-        const left = (this.projectUsers.get(reading) ?? 1) - 1;
-        if (left > 0) this.projectUsers.set(reading, left);
-        else this.projectUsers.delete(reading);
-      }
+      if (reading) this.doneReading(reading);
       this.activeCalls--;
       this.trimProjects();
     }

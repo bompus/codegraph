@@ -327,6 +327,8 @@ export async function runLocalHandshakeProxy(deps: LocalHandshakeDeps): Promise<
     }
     const current = engine;
     await engineReady;
+    // A rebuild, or a failed open, left it without its project: try again, as a direct session does.
+    if (!current.hasDefaultCodeGraph() && !current.isSteppedAside()) current.retryInitializeSync(deps.root);
     return current;
   };
   // Stop the in-process engine once the calls it is serving have answered.

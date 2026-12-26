@@ -56,6 +56,7 @@ import {
   getWriterPidPath,
   assertNoRebuild,
   isRebuildInProgress,
+  isRebuildRunning,
   releaseWriterLock,
   tryAcquireWriterLock,
   writerLockHeldMessage,
@@ -631,7 +632,7 @@ export class MCPServer {
     const poll = (): void => {
       if (this.writerLockRoot || this.stopped) return;
       // The engine sees the full index too; let it come back first, or it would refuse to open the project below.
-      if (isRebuildInProgress(writerRoot) || this.engine?.isSteppedAside()) {
+      if (isRebuildRunning(writerRoot) || this.engine?.isSteppedAside()) {
         deadline = Date.now() + WRITER_HANDOVER_WAIT_MS;
         setTimeout(poll, WRITER_HANDOVER_POLL_MS).unref();
         return;
@@ -640,6 +641,12 @@ export class MCPServer {
       // only refuse the next `codegraph init`.
       if (!isInitialized(writerRoot)) return;
       if (tryAcquireWriterLock(writerRoot, 'direct').kind === 'acquired') {
+        // Another full index that started since the look above gets the slot back.
+        if (isRebuildRunning(writerRoot)) {
+          releaseWriterLock(writerRoot);
+          setTimeout(poll, WRITER_HANDOVER_POLL_MS).unref();
+          return;
+        }
         this.writerLockRoot = writerRoot;
         this.engine?.enableWatcherAfterHandover();
         // A full index kept the project closed until now.

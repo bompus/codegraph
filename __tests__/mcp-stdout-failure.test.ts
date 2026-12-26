@@ -157,6 +157,7 @@ describe('MCP stdio output failure (#2991)', () => {
         makeEngine: () => ({
           ensureInitialized: async () => {},
           isReadOnly: () => true,
+          hasDefaultCodeGraph: () => true,
           getToolHandler: () => ({ execute: async () => ({ content: [{ type: 'text', text: 'ok' }] }) }),
           stop: () => new Promise((resolve) => setTimeout(resolve, 100)).then(() => fs.writeSync(2, 'ENGINE STOPPED\\n')),
         }),

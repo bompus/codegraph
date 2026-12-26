@@ -14,7 +14,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import type CodeGraph from '../index';
-import { resolveServerRoot, canonicalProjectRoot, assertUnlinkedIndex } from '../directory';
+import { resolveServerRoot, canonicalProjectRoot, assertUnlinkedIndex, isInitialized } from '../directory';
 import { ToolHandler } from './tools';
 import { WslSharedIndexError } from '../db/wsl-shared-index';
 import { DatabaseOpenError, isDatabaseOpenFailure } from '../db/open-error';
@@ -489,11 +489,11 @@ export class MCPEngine {
    * idle server nor a busy one keeps the rebuild waiting.
    */
   private checkForRebuild(): void {
-    // While the whole engine is aside it holds no project at all.
-    if (this.closed || this.handover) return;
-    // The default project of a direct-mode or fallback engine.
-    if (this.opts.rebuildHandover) {
-      const root = this.cg?.getProjectRoot() ?? this.opts.rebuildHandover.root ?? this.writerLockRoot;
+    if (this.closed) return;
+    // The default project of a direct-mode or fallback engine. (While the engine
+    // is aside for it, it still serves and holds other projects, checked below.)
+    if (this.opts.rebuildHandover && !this.handover) {
+      const root = this.cg?.getProjectRoot() ?? this.opts.rebuildHandover.root ?? this.writerLockRoot ?? this.returnedWriterRoot;
       if (root && this.rebuildStarted(root)) {
         this.stepAside(root);
         return;
@@ -619,6 +619,7 @@ export class MCPEngine {
     // Calls already running finish on the old handler, against the old index;
     // then it releases every project it opened by `projectPath`.
     await previous.closeAll();
+    if (this.cg) await previous.unread(this.cg);
     // No call is on the pool any more, so stopping it cuts none off (it
     // answers what it still has in flight with an error).
     previous.setQueryPool(null);
@@ -671,8 +672,10 @@ export class MCPEngine {
         await sleep();
         continue;
       }
-      if (writerMode) {
-        const writer = tryAcquireWriterLock(root, writerMode);
+      // A rebuild that failed before it made a database left nothing to serve:
+      // holding the slot would only refuse the next `codegraph init`.
+      if (writerMode && isInitialized(root)) {
+        const writer = tryAcquireWriterLock(root, writerMode, 'writer.pid', { preserveUncertain: this.opts.preserveExisting });
         if (writer.kind === 'acquired') {
           this.returnedWriterRoot = root;
           // A rebuild that started between the check above and this claim
@@ -683,7 +686,11 @@ export class MCPEngine {
             await sleep();
             continue;
           }
-        } else if (writer.existing && writer.existing.mode !== 'rebuild') {
+        } else if (writer.existing?.mode === 'rebuild') {
+          // A second rebuild got there first: wait for that one too.
+          await sleep();
+          continue;
+        } else if (writer.existing) {
           process.stderr.write(
             `[CodeGraph MCP] After the rebuild of ${root} its writer lock is held by PID ${writer.existing.pid} ` +
             `(${writer.existing.mode} mode); serving the rebuilt index from here without auto-sync until it is released.\n`
@@ -704,6 +711,11 @@ export class MCPEngine {
         this.returnedWriterRoot = null;
         await sleep();
         continue;
+      }
+      // Not reopened: the next call tries again, and takes the slot then.
+      if (wasOpen && !this.cg && this.returnedWriterRoot) {
+        releaseWriterLock(this.returnedWriterRoot);
+        this.returnedWriterRoot = null;
       }
       break;
     }
