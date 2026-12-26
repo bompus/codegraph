@@ -2821,11 +2821,14 @@ export class QueryBuilder {
    * with an end the index does not hold, this throws on one.
    */
   insertEdge(edge: Edge): void {
-    const seqs = this.nodeRowNumbers([edge.source, edge.target]);
-    for (const id of [edge.source, edge.target]) {
-      if (!seqs.has(id)) throw new Error(`FOREIGN KEY constraint failed: no node ${id}`);
-    }
-    this.insertLinkRows([edge], seqs);
+    // One transaction: a row number read before it could be another symbol's by the insert.
+    this.db.transaction(() => {
+      const seqs = this.nodeRowNumbers([edge.source, edge.target]);
+      for (const id of [edge.source, edge.target]) {
+        if (!seqs.has(id)) throw new Error(`FOREIGN KEY constraint failed: no node ${id}`);
+      }
+      this.insertLinkRows([edge], seqs);
+    }, { immediate: true })();
   }
 
   /**
