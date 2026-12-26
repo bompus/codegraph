@@ -67,11 +67,10 @@ function currentScope(ctx: ExtractorContext): string | undefined {
  * period, sitting between paragraphs like a COPY — which derails the
  * grammar's sentence machinery. Terminate the single-line form by writing a
  * period into the character right after END-EXEC (a space), or appending one
- * at end of line, before the `\r` a CRLF file has there. Neither moves any
- * other character of the line.
+ * at end of line. Both are offset-preserving for every other character.
  */
 function terminateSqlIncludes(source: string): string {
-  const lineRe = /^([ \t]*(?:[0-9]{6})?[ \t]+EXEC\s+SQL\s+INCLUDE\s+[A-Za-z0-9$#@-]+\s+END-EXEC)([ \t]|\r?$)/i;
+  const lineRe = /^([ \t]*(?:[0-9]{6})?[ \t]+EXEC\s+SQL\s+INCLUDE\s+[A-Za-z0-9$#@-]+\s+END-EXEC)([ \t]|$)/i;
   return source
     .split('\n')
     .map((l) => {
@@ -79,8 +78,7 @@ function terminateSqlIncludes(source: string): string {
       const m = lineRe.exec(l);
       if (!m) return l;
       const head = m[1]!;
-      const over = m[2] === ' ' || m[2] === '\t' ? 1 : 0;
-      return head + '.' + l.slice(head.length + over);
+      return m[2] === '' ? head + '.' : head + '.' + l.slice(head.length + 1);
     })
     .join('\n');
 }
