@@ -152,6 +152,7 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixes
 
+- `codegraph index` now works while your agent's CodeGraph server is running without the shared daemon (with `CODEGRAPH_NO_DAEMON=1`, or when the daemon could not start). The server steps aside for the rebuild and serves the rebuilt index when it is done; before, the rebuild was refused until that session ended. The same holds for a project your agent reached by `projectPath`. (Upstream #3582)
 - `codegraph impact` and `codegraph_impact` read each symbol's dependents faster, with the same results. (#3248)
 - `codegraph upgrade` run from your home folder no longer treats your agents' user-wide setup as a project's, so Cursor's server isn't pinned to your home folder and no CodeGraph section is written to `~/AGENTS.md`, `~/GEMINI.md` or `~/QWEN.md`. (#3234)
 - `codegraph init` in a project whose last index run was killed or failed now says the index is incomplete and to run `codegraph index`, instead of "Already initialized". (#3228)

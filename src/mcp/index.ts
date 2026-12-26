@@ -122,9 +122,11 @@ const HANDOVER_CANDIDATE_WAIT_MS = 5_000;
  * Say so on stderr: otherwise a session that quietly stopped syncing looks
  * the same as a healthy one in the logs.
  */
-function readOnlyFallback(holder: string): MCPEngine {
+function readOnlyFallback(root: string, holder: string): MCPEngine {
   process.stderr.write(`[CodeGraph MCP] Serving reads in-process without auto-sync: ${holder.replace(/\.$/, '')}.\n`);
-  return new MCPEngine({ readOnly: true });
+  // Its read handle would keep `codegraph index` from replacing the database
+  // on Windows, so it steps aside for a rebuild like a writing fallback.
+  return new MCPEngine({ readOnly: true, rebuildHandover: { root } });
 }
 
 /**
@@ -162,7 +164,7 @@ function makeFallbackEngine(root: string): MCPEngine {
     const holder = liveWriter
       ? writerLockHeldMessage(writer, getWriterPidPath(root))
       : `live daemon pid ${existing!.pid} holds the project lock.`;
-    return readOnlyFallback(holder);
+    return readOnlyFallback(root, holder);
   }
   // This session's own install was upgraded or removed underneath it (#2335):
   // its code no longer loads whole, so as the project's writer it would only
@@ -170,9 +172,13 @@ function makeFallbackEngine(root: string): MCPEngine {
   // for the same reason, which is how it got here.
   if (CodeGraphPackageVersion !== '0.0.0-unknown' &&
       installChangedReason(CodeGraphPackageJsonPath, CodeGraphPackageReleaseVersion) !== null) {
-    return readOnlyFallback('this session\'s CodeGraph install was upgraded or removed; restart the session to use the current one');
+    return readOnlyFallback(root, 'this session\'s CodeGraph install was upgraded or removed; restart the session to use the current one');
   }
-  return new MCPEngine({ writerLockRoot: root, queryPool: true, queryPoolDefaultMax: DIRECT_QUERY_POOL_MAX });
+  // The MCP host's own process, which `codegraph index` must not stop: it steps
+  // aside for the rebuild and comes back after it.
+  return new MCPEngine({
+    writerLockRoot: root, queryPool: true, queryPoolDefaultMax: DIRECT_QUERY_POOL_MAX, rebuildHandover: { root },
+  });
 }
 
 /**
@@ -624,7 +630,8 @@ export class MCPServer {
     let deadline = Date.now() + WRITER_HANDOVER_WAIT_MS;
     const poll = (): void => {
       if (this.writerLockRoot || this.stopped) return;
-      if (isRebuildInProgress(writerRoot)) {
+      // The engine sees the full index too; let it come back first, or it would refuse to open the project below.
+      if (isRebuildInProgress(writerRoot) || this.engine?.isSteppedAside()) {
         deadline = Date.now() + WRITER_HANDOVER_WAIT_MS;
         setTimeout(poll, WRITER_HANDOVER_POLL_MS).unref();
         return;
@@ -688,6 +695,10 @@ export class MCPServer {
       // a client that only lists the tools, which is what most sessions in a
       // folder with no index do, never needs one (#3250).
       onWorkBegins: () => this.armLivenessWatchdog(),
+      // This process is the MCP host's own: `codegraph index` cannot stop it as
+      // it stops the shared daemon, so it steps aside for the rebuild (closing
+      // the index, releasing the writer lock taken above) and comes back after.
+      rebuildHandover: { root: writerRoot },
     });
     if (awaitHandover) this.awaitWriterHandover(awaitHandover);
     const transport = new StdioTransport({ exitOnClose: false, onClose: () => { void this.stop(); } });
