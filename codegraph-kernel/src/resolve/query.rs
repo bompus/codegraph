@@ -28,14 +28,6 @@ pub(super) struct MockNames {
     pub lower: HashSet<String>,
 }
 
-/// The mockless view's node filter: `__mocks__/` nodes out, order kept.
-fn drop_mock_nodes(list: NodeList) -> NodeList {
-    if !list.iter().any(|n| is_manual_mock_path(&n.file_path)) {
-        return list;
-    }
-    Arc::new(list.iter().filter(|n| !is_manual_mock_path(&n.file_path)).cloned().collect())
-}
-
 /// classExpressions' payload (#2499): the classes named class expressions
 /// declare — by name, by file, the files holding them, and the ids of them
 /// and their members, which a reference outside them resolves without.
@@ -72,6 +64,7 @@ fn written_in(n: &KNode, r: &ResolveRefIn) -> bool {
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Derived {
     NoClassExpressions,
+    NoMocks,
     NoImports,
     NotCallable,
 }
@@ -115,6 +108,11 @@ impl KernelResolver {
         Ok(self.derived_list(list, Derived::NoClassExpressions, |n| !idx.hidden_ids.contains(&n.id)))
     }
 
+    /// The mockless view's node filter: `__mocks__/` nodes out, order kept.
+    fn drop_mock_nodes(&self, list: NodeList) -> NodeList {
+        self.derived_list(list, Derived::NoMocks, |n| !is_manual_mock_path(&n.file_path))
+    }
+
     /// `list` without the nodes `keep` refuses, kept for the next call when it is
     /// long: a name or a file with thousands of nodes is asked for by each of its
     /// references. `keep` says the same for as long as the resolver lives.
@@ -143,7 +141,7 @@ impl KernelResolver {
         };
         // Only a name some mock declares can lose a node (mocklessContextFor).
         if self.mockless.get() && self.manual_mock_names()?.is_some_and(|m| m.names.contains(name)) {
-            list = drop_mock_nodes(list);
+            list = self.drop_mock_nodes(list);
         }
         if self.class_expr_free.get() && self.class_expr_index()?.is_some_and(|idx| idx.hidden_names.contains(name)) {
             list = self.drop_class_expr_nodes(list)?;
@@ -163,7 +161,7 @@ impl KernelResolver {
         if self.mockless.get()
             && self.manual_mock_names()?.is_some_and(|m| m.lower.contains(&name.to_lowercase()))
         {
-            list = drop_mock_nodes(list);
+            list = self.drop_mock_nodes(list);
         }
         if self.class_expr_free.get() {
             list = self.drop_class_expr_nodes(list)?;
@@ -180,7 +178,7 @@ impl KernelResolver {
             t.by_qname.get(qname).cloned().unwrap_or_else(|| t.empty.clone())
         };
         if self.mockless.get() && self.manual_mock_names()?.is_some() {
-            list = drop_mock_nodes(list);
+            list = self.drop_mock_nodes(list);
         }
         if self.class_expr_free.get() {
             list = self.drop_class_expr_nodes(list)?;
