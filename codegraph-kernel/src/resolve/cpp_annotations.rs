@@ -266,8 +266,10 @@ fn class_head_macro_spans(code: &[u8], spans: &mut Vec<(usize, usize)>) {
 /// Lines on end of nothing but a macro that are a generated list of them.
 const MACRO_LIST: usize = 256;
 
-/// Each macro but the first of a long list of them, one to a line: tree-sitter reads the list as one declaration and takes the
-/// square of its length. (`blankLoneMacroLines` in c-cpp.ts blanks them before
+/// Each macro of a long list of them, one to a line, but the first and the last,
+/// which may go on into the next line (`HANDLE_LAST` and then `(1);`):
+/// tree-sitter reads the list as one declaration and takes the square of its
+/// length. (`blankLoneMacroLines` in c-cpp.ts blanks them before
 /// extraction parses, by what stands around each.)
 fn macro_list_spans(code: &[u8], spans: &mut Vec<(usize, usize)>) {
     let mut alone = Vec::new();
@@ -280,7 +282,7 @@ fn macro_list_spans(code: &[u8], spans: &mut Vec<(usize, usize)>) {
         at += line.len() + 1;
     }
     for run in alone.chunk_by(|a, b| a.0 + 1 == b.0).filter(|run| run.len() >= MACRO_LIST) {
-        spans.extend(run[1..].iter().map(|&(_, from, to)| (from, to)));
+        spans.extend(run[1..run.len() - 1].iter().map(|&(_, from, to)| (from, to)));
     }
 }
 
@@ -307,6 +309,17 @@ pub(super) fn cpp_without_annotations(text: &str) -> Cow<'_, str> {
 #[cfg(test)]
 mod tests {
     use super::cpp_without_annotations;
+
+    #[test]
+    fn a_long_macro_list_keeps_its_first_and_last_names() {
+        for count in [255, 256, 257] {
+            let text = format!("void f() {{\n{}  HANDLE_LAST\n(1);\n}}\n", "  EMIT_ENTRY\n".repeat(count - 1));
+            let out = cpp_without_annotations(&text);
+            assert_eq!(out.len(), text.len());
+            assert_eq!(out.find("HANDLE_LAST\n(1);"), text.find("HANDLE_LAST\n(1);"), "{count}");
+            assert_eq!(out.matches("EMIT_ENTRY").count(), if count < 256 { count - 1 } else { 1 }, "{count}");
+        }
+    }
 
     #[test]
     fn blanks_declaration_annotations_only() {
