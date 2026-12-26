@@ -43,6 +43,7 @@ import {
 import {
   getMcpServerConfig,
   jsonDeepEqual,
+  mcpServersForWrite,
   readJsonFile,
   removeMarkedSection,
   upsertInstructionsEntry,
@@ -180,8 +181,7 @@ function writeMcpEntry(loc: Location): WriteResult['files'][number] {
   }
   const action: 'created' | 'updated' =
     before ? 'updated' : (fs.existsSync(file) ? 'updated' : 'created');
-  if (!existing.mcpServers) existing.mcpServers = {};
-  existing.mcpServers.codegraph = after;
+  mcpServersForWrite(existing, file).codegraph = after;
   writeJsonFile(file, existing);
   return { path: file, action };
 }
