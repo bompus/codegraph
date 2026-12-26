@@ -151,6 +151,7 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixes
 
+- `codegraph install`, `install --refresh` and `uninstall` keep the permissions of an agent's config file when they rewrite it.
 - `codegraph impact` and `codegraph_impact` read each symbol's dependents faster, with the same results. (#3248)
 - `codegraph upgrade` run from your home folder no longer treats your agents' user-wide setup as a project's, so Cursor's server isn't pinned to your home folder and no CodeGraph section is written to `~/AGENTS.md`, `~/GEMINI.md` or `~/QWEN.md`. (#3234)
 - `codegraph init` in a project whose last index run was killed or failed now says the index is incomplete and to run `codegraph index`, instead of "Already initialized". (#3228)
