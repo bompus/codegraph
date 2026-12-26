@@ -57,17 +57,17 @@ Every fresh index of a build had the same node and edge counts.
 | supabase | 126,755 / 332,768 | 136,141 / 312,190 | +9% |
 | n8n | 316,317 / 1,239,576 | 325,276 / 1,244,191 | +9% |
 
-Later that day the fork changed how it stores references that found no target (schema 27). Indexed again with that build (`84d3987ca`, and `84ea7b55a` for "before"), same node and edge counts, against the same upstream databases:
+Later that day the fork changed how it stores references that found no target (schema 27) and links (schema 28): both point at their symbols by row number. Indexed again with those builds (`84ea7b55a` for "before", `acc8e1bc2` for schema 27, `38eae13bd` for schema 28), same node and edge counts, against the same upstream databases:
 
-| Corpus | Upstream database | Fork database before | Fork database after | After against upstream |
-|---|---:|---:|---:|---:|
-| gin | 9.0 MB | 9.7 MB | 8.1 MB | −10% |
-| Alamofire | 17.0 MB | 17.7 MB | 14.0 MB | −18% |
-| pretix | 131 MB | 134 MB | 103 MB | −21% |
-| CPython | 523 MB | 582 MB | 514 MB | −2% |
-| discourse | 428 MB | 425 MB | 353 MB | −17% |
-| supabase | 401 MB | 437 MB | 373 MB | −7% |
-| n8n | 1,543 MB | 1,681 MB | 1,312 MB | −15% |
+| Corpus | Upstream database | Fork before | Schema 27 | Schema 28 | Schema 28 against upstream |
+|---|---:|---:|---:|---:|---:|
+| gin | 9.0 MB | 9.7 MB | 8.1 MB | 6.0 MB | −33% |
+| Alamofire | 17.0 MB | 17.7 MB | 14.0 MB | 10.5 MB | −38% |
+| pretix | 131 MB | 134 MB | 103 MB | 84 MB | −36% |
+| CPython | 523 MB | 582 MB | 514 MB | 372 MB | −29% |
+| discourse | 428 MB | 425 MB | 353 MB | 269 MB | −37% |
+| supabase | 401 MB | 437 MB | 373 MB | 278 MB | −31% |
+| n8n | 1,543 MB | 1,681 MB | 1,312 MB | 893 MB | −42% |
 
 How many of the links that only one build has are right was not graded in this run.
 

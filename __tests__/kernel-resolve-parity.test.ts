@@ -1042,7 +1042,7 @@ describe.skipIf(!kernelBuilt)('kernel resolver (Phase 4)', () => {
     // after the prerequisite phase) the kernel walks supertypes itself:
     // `Service extends BaseSvc`, written here as the prerequisite pass would,
     // proves `svc.call` on BaseSvc.
-    db.prepare("INSERT INTO edges (source, target, kind) VALUES (?, ?, 'extends')").run(
+    db.prepare("INSERT INTO links (source_seq, target_seq, kind) VALUES ((SELECT seq FROM nodes WHERE id = ?), (SELECT seq FROM nodes WHERE id = ?), 'extends')").run(
       nodeId('Service', 'svc.ts', 'class'),
       nodeId('BaseSvc', 'base.ts', 'class'),
     );

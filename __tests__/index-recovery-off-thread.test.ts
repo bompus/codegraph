@@ -77,8 +77,8 @@ function interruptedProject(rows: { nodes: number; refs: number; edges: number }
     INSERT INTO refs (from_seq, reference_name, reference_kind, line, col, status, name_tail)
     SELECT (SELECT seq FROM nodes WHERE id = 'n' || (i % ${rows.nodes})), 'callee_' || (i * 104729 % 1000003), 'calls', i % 2000, i % 80, 'failed', 'tail_' || (i * 13 % 50021) FROM n`);
   db.exec(`WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < ${rows.edges - 1})
-    INSERT OR IGNORE INTO edges (source, target, kind, line, col, provenance)
-    SELECT 'n' || (i % ${rows.nodes}), 'n' || (i * 7907 % ${rows.nodes}), CASE i % 2 WHEN 0 THEN 'calls' ELSE 'references' END,
+    INSERT OR IGNORE INTO links (source_seq, target_seq, kind, line, col, provenance)
+    SELECT (SELECT seq FROM nodes WHERE id = 'n' || (i % ${rows.nodes})), (SELECT seq FROM nodes WHERE id = 'n' || (i * 7907 % ${rows.nodes})), CASE i % 2 WHEN 0 THEN 'calls' ELSE 'references' END,
       i, 0, CASE WHEN i % 10 = 0 THEN 'heuristic' ELSE NULL END FROM n`);
   conn.endBulkNodeLoad();
   conn.beginBulkRefLoad();

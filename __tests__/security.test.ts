@@ -1229,8 +1229,8 @@ describe('JSON.parse Error Boundaries in DB', () => {
 
     // Insert edge with malformed metadata
     db.getDb().prepare(`
-      INSERT INTO edges (source, target, kind, metadata)
-      VALUES (?, ?, ?, ?)
+      INSERT INTO links (source_seq, target_seq, kind, metadata)
+      VALUES ((SELECT seq FROM nodes WHERE id = ?), (SELECT seq FROM nodes WHERE id = ?), ?, ?)
     `).run('node-a', 'node-b', 'calls', 'broken json {{{');
 
     // Should not throw - should return edge with undefined metadata

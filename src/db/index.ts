@@ -4,6 +4,7 @@
  * Handles SQLite database initialization and connection management.
  */
 
+import { readOldEdgesAsLinks } from './old-edges';
 import { SqliteDatabase, SqliteBackend, createDatabase } from './sqlite-adapter';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -231,7 +232,10 @@ export class DatabaseConnection {
     const conn = new DatabaseConnection(db, dbPath, backend, fts5Available, options.readOnly, options.compactConnection);
     // A concurrent reader must leave migrations, bulk-load repair, and WAL
     // maintenance to the writer, including when versions differ (#1963).
-    if (options.readOnly) return conn;
+    if (options.readOnly) {
+      if (getCurrentVersion(db) < 28) readOldEdgesAsLinks(db);
+      return conn;
+    }
     const currentVersion = getCurrentVersion(db);
 
     if (currentVersion < CURRENT_SCHEMA_VERSION) {
@@ -324,7 +328,7 @@ export class DatabaseConnection {
    * DB, because an incremental index deletes per-file rows mid-phase and needs
    * the file_path indexes): drop every parse-lane secondary index, including
    * the four non-unique edge indexes (parse inserts contains-edges too; the
-   * UNIQUE identity index stays for INSERT OR IGNORE dedup, and its `source`
+   * UNIQUE identity index stays for INSERT OR IGNORE dedup, and its `source_seq`
    * prefix keeps source-keyed reads indexed, as in the edge window). MUST be
    * paired with endBulkParseLoad(); a crash inside the window is healed on the
    * next DatabaseConnection open (schema.sql re-applies CREATE INDEX IF NOT
@@ -406,7 +410,7 @@ export class DatabaseConnection {
   /**
    * Names of the NON-UNIQUE edge indexes dropped for a bulk edge load.
    * idx_edges_identity deliberately stays: INSERT OR IGNORE's dedup conflicts
-   * on it (#1034), and its leftmost column is `source`, so the source-keyed
+   * on it (#1034), and its leftmost column is `source_seq`, so the source-keyed
    * reads resolution makes mid-window (supertype walks over
    * `implements`/`extends`) keep an index via its prefix — verified with
    * EXPLAIN QUERY PLAN. Target-keyed and kind-keyed reads (traversal,

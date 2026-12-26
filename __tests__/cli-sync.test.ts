@@ -45,7 +45,7 @@ describe('codegraph sync reporting', () => {
         const queries = (cg as unknown as { queries: import('../src/db/queries').QueryBuilder }).queries;
         const caller = cg.searchNodes('original').find(r => r.node.name === 'original')!.node;
         const target = cg.searchNodes('target').find(r => r.node.name === 'target')!.node;
-        queries.db.prepare("DELETE FROM edges WHERE source = ? AND target = ? AND kind = 'calls'")
+        queries.db.prepare("DELETE FROM links WHERE source_seq = (SELECT seq FROM nodes WHERE id = ?) AND target_seq = (SELECT seq FROM nodes WHERE id = ?) AND kind = 'calls'")
           .run(caller.id, target.id);
         queries.insertUnresolvedRef({
           fromNodeId: caller.id, referenceName: resolvable ? 'target' : 'missingTarget',

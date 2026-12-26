@@ -11,10 +11,10 @@ const { isMainThread } = require('worker_threads');
 const hold = process.env.CG_TEST_HOLD;
 if (hold && isMainThread) {
   const { QueryBuilder } = require(path.resolve(__dirname, '../../dist/db/queries.js'));
-  const read = QueryBuilder.prototype.getExistingNodeIds;
-  QueryBuilder.prototype.getExistingNodeIds = function (ids) {
+  const read = QueryBuilder.prototype.nodeRowNumbers;
+  QueryBuilder.prototype.nodeRowNumbers = function (ids) {
     const existing = read.call(this, ids);
-    QueryBuilder.prototype.getExistingNodeIds = read;
+    QueryBuilder.prototype.nodeRowNumbers = read;
     fs.writeFileSync(`${hold}.held`, '');
     const pause = new Int32Array(new SharedArrayBuffer(4));
     // Bounded, so a failed test can't leave this process behind.

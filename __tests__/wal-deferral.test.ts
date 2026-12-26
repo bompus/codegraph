@@ -58,7 +58,7 @@ describe('bulk parse/edge index windows', () => {
   it('defers the edge indexes on endBulkParseLoad(true) and restores them on endBulkEdgeLoad', async () => {
     const db = openDb();
     const edgeIndexes = () => (db.getDb().prepare(
-      "SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='edges'"
+      "SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='links'"
     ).all() as Array<{ name: string }>).length;
     try {
       const before = edgeIndexes();

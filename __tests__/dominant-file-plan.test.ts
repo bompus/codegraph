@@ -17,11 +17,11 @@ import { DOMINANT_FILE_SQL, IN_FILE_EDGES_SQL } from '../src/db/queries';
 
 /** sqlite_stat1 after a sampled ANALYZE of this repo's own index. */
 const SAMPLED_STATS: Array<[string, string, string]> = [
-  ['edges', 'idx_edges_identity', '103526 9 2 2 1 1'],
-  ['edges', 'idx_edges_kind', '103526 12941'],
-  ['edges', 'idx_edges_provenance', '103526 51763'],
-  ['edges', 'idx_edges_source_kind', '103526 9 6'],
-  ['edges', 'idx_edges_target_kind', '103526 4 3'],
+  ['links', 'idx_edges_identity', '103526 9 2 2 1 1'],
+  ['links', 'idx_edges_kind', '103526 12941'],
+  ['links', 'idx_edges_provenance', '103526 51763'],
+  ['links', 'idx_edges_source_kind', '103526 9 6'],
+  ['links', 'idx_edges_target_kind', '103526 4 3'],
   ['nodes', 'idx_nodes_file_line', '30684 6 1'],
   ['nodes', 'idx_nodes_kind', '30684 1535 6 1 1'],
   ['nodes', 'idx_nodes_language', '30684 1395'],
@@ -50,7 +50,7 @@ describe('dominant file query plan (#2571)', () => {
 
     const db = (cg as any).db.db;
     db.exec('ANALYZE');
-    db.exec("DELETE FROM sqlite_stat1 WHERE tbl IN ('nodes', 'edges')");
+    db.exec("DELETE FROM sqlite_stat1 WHERE tbl IN ('nodes', 'links')");
     const insert = db.prepare('INSERT INTO sqlite_stat1(tbl, idx, stat) VALUES (?, ?, ?)');
     for (const row of SAMPLED_STATS) insert.run(...row);
     db.exec('ANALYZE sqlite_schema'); // reload the planted statistics
@@ -78,10 +78,10 @@ describe('dominant file query plan (#2571)', () => {
     expect(prepared).toEqual(expect.arrayContaining([DOMINANT_FILE_SQL, IN_FILE_EDGES_SQL]));
 
     const ranked = plan(DOMINANT_FILE_SQL).join(' | ');
-    expect(ranked).toMatch(/SCAN edges USING COVERING INDEX/);
-    expect(ranked).toMatch(/SEARCH n USING INDEX sqlite_autoindex_nodes_1/);
+    expect(ranked).toMatch(/SCAN links USING COVERING INDEX/);
+    expect(ranked).toMatch(/SEARCH n USING INTEGER PRIMARY KEY/);
     const counted = plan(IN_FILE_EDGES_SQL).join(' | ');
-    expect(counted).toMatch(/SEARCH n USING (?:COVERING )?INDEX idx_nodes_file_line.*SEARCH e USING (?:COVERING )?INDEX.*SEARCH m USING INDEX sqlite_autoindex_nodes_1/);
+    expect(counted).toMatch(/SEARCH n USING (?:COVERING )?INDEX idx_nodes_file_line.*SEARCH e USING (?:COVERING )?INDEX.*SEARCH m USING INTEGER PRIMARY KEY/);
 
     // Control: on SQLite 3.51 a plain join takes the quadratic plan under these
     // statistics, which is what makes the assertions above discriminate. A

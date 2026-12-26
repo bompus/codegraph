@@ -17,7 +17,7 @@ VALUES (1, strftime('%s', 'now') * 1000, 'Initial schema');
 -- =============================================================================
 
 -- Nodes: Code symbols (functions, classes, variables, etc.)
--- `seq` is the row number nodes_fts and refs point at. New columns go last: a
+-- `seq` is the row number nodes_fts, refs and links point at. New columns go last: a
 -- statement prepared before a migration keeps reading the others by position.
 CREATE TABLE IF NOT EXISTS nodes (
     id TEXT NOT NULL UNIQUE,
@@ -46,18 +46,26 @@ CREATE TABLE IF NOT EXISTS nodes (
 );
 
 -- Edges: Relationships between nodes
-CREATE TABLE IF NOT EXISTS edges (
+-- Written through `links`, which holds both symbols by row number. The view
+-- `edges` adds their ids. It joins them LEFT, which costs a query that names
+-- neither id nothing, unless it aggregates: such a query reads `links`. Filter on
+-- the row numbers: SQLite reaches the indexes from an id only now and then.
+CREATE TABLE IF NOT EXISTS links (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    source TEXT NOT NULL,
-    target TEXT NOT NULL,
+    source_seq INTEGER NOT NULL,
+    target_seq INTEGER NOT NULL,
     kind TEXT NOT NULL,
     metadata TEXT, -- JSON object
     line INTEGER,
     col INTEGER,
     provenance TEXT DEFAULT NULL,
-    FOREIGN KEY (source) REFERENCES nodes(id) ON DELETE CASCADE,
-    FOREIGN KEY (target) REFERENCES nodes(id) ON DELETE CASCADE
+    FOREIGN KEY (source_seq) REFERENCES nodes(seq) ON DELETE CASCADE,
+    FOREIGN KEY (target_seq) REFERENCES nodes(seq) ON DELETE CASCADE
 );
+
+CREATE VIEW IF NOT EXISTS edges AS
+SELECT l.id, s.id AS source, t.id AS target, l.kind, l.metadata, l.line, l.col, l.provenance, l.source_seq, l.target_seq
+  FROM links l LEFT JOIN nodes s ON s.seq = l.source_seq LEFT JOIN nodes t ON t.seq = l.target_seq;
 
 -- Files: Tracked source files.
 -- `generated` is the index-time verdict from extraction/generated-detection.ts:
@@ -230,9 +238,9 @@ CREATE INDEX IF NOT EXISTS idx_bindings_name ON bindings(name);
 -- corresponding source-only / target-only lookups via SQLite's
 -- left-prefix scan, so the narrow indexes are dead weight on writes.
 -- Migration v4 drops them on existing databases.
-CREATE INDEX IF NOT EXISTS idx_edges_kind ON edges(kind);
-CREATE INDEX IF NOT EXISTS idx_edges_source_kind ON edges(source, kind);
-CREATE INDEX IF NOT EXISTS idx_edges_target_kind ON edges(target, kind);
+CREATE INDEX IF NOT EXISTS idx_edges_kind ON links(kind);
+CREATE INDEX IF NOT EXISTS idx_edges_source_kind ON links(source_seq, kind);
+CREATE INDEX IF NOT EXISTS idx_edges_target_kind ON links(target_seq, kind);
 
 -- Edge identity uniqueness. An edge IS uniquely (source, target, kind, line,
 -- col); insertEdge uses `INSERT OR IGNORE`, but without something UNIQUE to
@@ -243,7 +251,7 @@ CREATE INDEX IF NOT EXISTS idx_edges_target_kind ON edges(target, kind);
 -- each NULL as distinct otherwise. Migration v6 dedups existing rows + adds
 -- this on older databases.
 CREATE UNIQUE INDEX IF NOT EXISTS idx_edges_identity
-  ON edges(source, target, kind, IFNULL(line, -1), IFNULL(col, -1));
+  ON links(source_seq, target_seq, kind, IFNULL(line, -1), IFNULL(col, -1));
 
 -- File indexes.
 -- idx_files_generated is PARTIAL: the generated set is a small minority of any
@@ -277,7 +285,7 @@ CREATE INDEX IF NOT EXISTS idx_unresolved_failed_module_name ON refs(status, ref
 -- what follows its last dot. Spell the expression exactly as MEMBER_TAIL_SQL
 -- (reference-tail.ts) does, or SQLite will not use this index.
 CREATE INDEX IF NOT EXISTS idx_unresolved_failed_module_member ON refs(status, substr(reference_name, length(rtrim(reference_name, replace(reference_name, '.', ''))) + 1)) WHERE status = 'failed' AND name_tail GLOB 'module:*';
-CREATE INDEX IF NOT EXISTS idx_edges_provenance ON edges(provenance);
+CREATE INDEX IF NOT EXISTS idx_edges_provenance ON links(provenance);
 
 -- Project metadata for version/provenance tracking
 CREATE TABLE IF NOT EXISTS project_metadata (
