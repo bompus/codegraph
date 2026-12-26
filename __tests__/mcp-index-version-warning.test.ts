@@ -153,7 +153,7 @@ describe('MCP index extraction-version warning (#1852)', () => {
       try {
         expect(writerBlockingRebuild(root)?.pid).toBe(process.pid);
         const state = new IndexVersionWarningState();
-        const first = await handler.execute('codegraph_search', { query: 'alpha' }, undefined, state);
+        const first = await handler.execute('codegraph_search', { query: 'alpha' }, undefined, undefined, undefined, state);
         expect(first.isError).not.toBe(true);
         const note = resultText(first).split('\n\n')[0];
         expect(note.startsWith(INDEX_VERSION_WARNING_PREFIX)).toBe(true);
@@ -164,10 +164,10 @@ describe('MCP index extraction-version warning (#1852)', () => {
         expect(note).toContain(`they then run \`codegraph index\` in the project root (${cg.getProjectRoot()})`);
         expect(note).not.toContain('If they say yes, run `codegraph index`');
         expect(note).toContain('If they say no, carry on');
-        const again = await handler.execute('codegraph_search', { query: 'alpha' }, undefined, state);
+        const again = await handler.execute('codegraph_search', { query: 'alpha' }, undefined, undefined, undefined, state);
         expect(resultText(again)).not.toContain(INDEX_VERSION_WARNING_PREFIX);
 
-        const status = resultText(await handler.execute('codegraph_status', {}, undefined, state));
+        const status = resultText(await handler.execute('codegraph_status', {}, undefined, undefined, undefined, state));
         expect(status).toContain("**Re-index recommended:** yes — ask the user; the rebuild has to wait until this session's CodeGraph server stops");
       } finally {
         releaseWriterLock(root);
@@ -181,7 +181,7 @@ describe('MCP index extraction-version warning (#1852)', () => {
     expect(tryAcquireWriterLock(root, 'daemon').kind).toBe('acquired');
     try {
       expect(writerBlockingRebuild(root)).toBeNull();
-      const first = await handler.execute('codegraph_search', { query: 'alpha' }, undefined, new IndexVersionWarningState());
+      const first = await handler.execute('codegraph_search', { query: 'alpha' }, undefined, undefined, undefined, new IndexVersionWarningState());
       expect(resultText(first)).toContain(`If they say yes, run \`codegraph index\` in the project root (${cg.getProjectRoot()})`);
       expect(resultText(first)).not.toContain('do not run the rebuild yourself');
     } finally {
