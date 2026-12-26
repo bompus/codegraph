@@ -144,11 +144,12 @@ fn main() {
     // crates.io tree-sitter-swift 0.7.4 tarball's src/ (#3212, swift checklist
     // §Grammar prep), with docs/grammars/tree-sitter-swift.patch applied:
     // scanner.c drops its exit(1) on out of memory and stops a directive word at
-    // its end; parser.c takes a backslash before a carriage return as an escape.
+    // its end; parser.c, generated from the patched grammar.json, takes a carriage
+    // return after a backslash, and where a regex literal over several lines opens.
     // (0.7.4 also carries the `1ULL << FAKE_TRY_BANG` fix the previous patch
     // added for MSVC's `try!`.)
     //   parser.c  1d332e60ec28e6b398db36e06bf05414061dfbbd3e981b33ff1edfd5159e3e08
-    //   parser.c  1b61ceb2a8f07d126aa3931ab8767ff405897f7e486330269cd007f739bfd8ac (patched)
+    //   parser.c  88317a165007d85b979fa6856ca10696872fc6a9b891b894c5adc01ac8d64f4f (generated from the patched grammar.json)
     //   scanner.c b0abca0bb8d9e34da210ef0fac14f67c4fb40cb2625c4e51bd42ea80ac59d1b1
     //   scanner.c c4f30429af024fbb1f5641bf98c1dfcf1857f390a9699634e4d4baba80c222c5 (patched)
     // Flags crib the tarball's own bindings/rust/build.rs (c11). parser.c is
