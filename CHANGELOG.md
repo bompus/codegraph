@@ -33,6 +33,7 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### New Features
 
+- When an older CodeGraph version built a project's index, your agent now asks you whether to rebuild it and, if you say yes, runs `codegraph index` itself. It never rebuilds without your yes. (Upstream #3579)
 - `npm run build:aot` compiles a source build into one program with Bun 1.5.0 or newer. `codegraph explore` answers about 30% faster than the same build on Bun, and the program uses less memory. The compiler is experimental, so this is opt-in.
 - **The MCP server adds far less to each of your agent's requests.** The server instructions, the tool descriptions and the instructions block `codegraph install` writes are a fraction of their former length. They no longer mention `mode: "source"`, which agents then asked for on most calls; the argument still works.
 - **`codegraph_sessions` is no longer listed to agents by default**, because its definition went out with every request. Set `CODEGRAPH_MCP_TOOLS=explore,node,sessions` to list it; `codegraph sessions` in a shell is unchanged.
