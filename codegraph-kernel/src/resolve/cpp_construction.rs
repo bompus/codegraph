@@ -326,14 +326,15 @@ impl KernelResolver {
     /// holder (the function or class it is declared in, else the file) holds `r`. None unless
     /// exactly one is.
     fn cpp_namesake_around(&mut self, namesakes: &[Arc<KNode>], r: &ResolveRefIn) -> Res<Option<Arc<KNode>>> {
-        let nodes = self.nodes_in_file(&r.file_path)?;
-        let holders: Vec<_> = nodes.iter().filter(|n| matches!(n.kind.as_str(), "function" | "method" | "class" | "struct" | "union")).collect();
-        let around: Vec<_> = namesakes.iter().filter(|cls| {
-            let holder = holders.iter().filter(|n| n.id != cls.id && n.start_line <= cls.start_line && n.end_line >= cls.end_line)
+        let mut around = Vec::new();
+        for cls in namesakes {
+            let nodes = self.nodes_around(&r.file_path, cls.start_line)?;
+            let holder = nodes.iter().filter(|n| matches!(n.kind.as_str(), "function" | "method" | "class" | "struct" | "union"))
+                .filter(|n| n.id != cls.id && n.start_line <= cls.start_line && n.end_line >= cls.end_line)
                 .min_by_key(|n| n.end_line - n.start_line);
-            holder.is_none_or(|h| h.start_line <= r.line && r.line <= h.end_line)
-        }).cloned().collect();
-        Ok(match around.as_slice() { [only] => Some(only.clone()), _ => None })
+            if holder.is_none_or(|h| h.start_line <= r.line && r.line <= h.end_line) { around.push(cls); }
+        }
+        Ok(match around.as_slice() { [only] => Some((*only).clone()), _ => None })
     }
 }
 

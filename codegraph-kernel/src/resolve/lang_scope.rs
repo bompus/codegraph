@@ -228,7 +228,7 @@ impl KernelResolver {
         let Some(cut) = n.qualified_name.rfind("::") else { return Ok(false) };
         let owner = n.qualified_name[..cut].rsplit("::").next().unwrap_or("").to_string();
         let mut queue: VecDeque<String> = self
-            .nodes_in_file(&r.file_path)?
+            .nodes_around(&r.file_path, r.line)?
             .iter()
             .filter(|t| is_kotlin_type_kind(&t.kind) && t.start_line <= r.line && t.end_line >= r.line)
             .map(|t| t.name.clone())
@@ -250,7 +250,7 @@ impl KernelResolver {
     /// Whether a Kotlin declaration sits inside another declaration (the
     /// geometry isKotlinTopLevelVisible reads).
     fn is_kotlin_member(&mut self, n: &KNode) -> Res<bool> {
-        Ok(self.nodes_in_file(&n.file_path)?.iter().any(|o| {
+        Ok(self.nodes_around(&n.file_path, n.start_line)?.iter().any(|o| {
             o.id != n.id
                 && is_kotlin_enclosing_kind(&o.kind)
                 && o.start_line <= n.start_line
@@ -263,7 +263,7 @@ impl KernelResolver {
     fn solidity_member_in_scope(&mut self,n:&KNode,r:&ResolveRefIn)->Res<bool> {
         if n.kind != "method" || n.language != "solidity" { return Ok(true); }
         let Some((owner,_)) = n.qualified_name.rsplit_once("::") else { return Ok(true) };
-        let mut pending: VecDeque<Arc<KNode>> = self.nodes_in_file(&r.file_path)?.iter().filter(|c| is_class_like(&c.kind) && c.start_line<=r.line && c.end_line>=r.line).cloned().collect();
+        let mut pending: VecDeque<Arc<KNode>> = self.nodes_around(&r.file_path, r.line)?.iter().filter(|c| is_class_like(&c.kind) && c.start_line<=r.line && c.end_line>=r.line).cloned().collect();
         let mut seen = HashSet::new();
         while seen.len()<60 {
             let Some(decl)=pending.pop_front() else {break};
@@ -295,7 +295,7 @@ impl KernelResolver {
                 let (exported,local)=match words.as_slice() {[exported] => (*exported,*exported),[exported,"as",local] => (*exported,*local),_=>continue};
                 if local!=name {continue;}
                 let Some(file)=self.resolve_import_path(&m[2],&site.file_path,"solidity")? else {return Ok(None)};
-                let parents:Vec<_>=self.nodes_in_file(&file)?.iter().filter(|n|n.language=="solidity" && is_class_like(&n.kind) && n.name==exported).cloned().collect();
+                let parents:Vec<_>=self.nodes_named_in_file(&file, exported)?.iter().filter(|n|n.language=="solidity" && is_class_like(&n.kind) && n.name==exported).cloned().collect();
                 return Ok(match parents.as_slice() {[parent]=>Some(parent.clone()),_=>None});
             }
         }
@@ -412,7 +412,7 @@ impl KernelResolver {
         if let Some(&own) = hierarchy.get(&owner) {
             return Ok(own);
         }
-        let decl = self.nodes_in_file(&method.file_path)?.iter().find(|n| {
+        let decl = self.nodes_around(&method.file_path, method.start_line)?.iter().find(|n| {
             n.name == owner && is_dart_type_kind(&n.kind) && n.start_line <= method.start_line && n.end_line >= method.end_line
         }).cloned();
         let Some(decl) = decl else { return Ok(DART_UNREACHED) };
@@ -432,7 +432,7 @@ impl KernelResolver {
             return Ok(hit.clone());
         }
         let mut queue: VecDeque<(String, u32)> = self
-            .nodes_in_file(&r.file_path)?
+            .nodes_around(&r.file_path, r.line)?
             .iter()
             .filter(|n| is_dart_type_kind(&n.kind) && n.start_line <= r.line && n.end_line >= r.line)
             .map(|n| (n.name.clone(), 0))
@@ -521,7 +521,7 @@ impl KernelResolver {
         if n.language != "kotlin" || n.file_path == r.file_path {
             return Ok(true);
         }
-        let enclosed = self.nodes_in_file(&n.file_path)?.iter().any(|o| {
+        let enclosed = self.nodes_around(&n.file_path, n.start_line)?.iter().any(|o| {
             o.id != n.id
                 && is_kotlin_enclosing_kind(&o.kind)
                 && o.start_line <= n.start_line
@@ -550,7 +550,7 @@ impl KernelResolver {
             return Ok(true);
         }
         let Some((owner_path, _)) = n.qualified_name.rsplit_once("::") else { return self.is_kotlin_top_level_visible(n, r) };
-        let owner = self.nodes_in_file(&n.file_path)?.iter().find(|o| o.qualified_name == owner_path && is_kotlin_type_kind(&o.kind)).cloned();
+        let owner = self.nodes_qualified_in_file(&n.file_path, owner_path)?.iter().find(|o| o.qualified_name == owner_path && is_kotlin_type_kind(&o.kind)).cloned();
         let Some(owner) = owner else { return self.is_kotlin_top_level_visible(n, r) };
         let here = self.kotlin_file_scope(&r.file_path);
         let path = owner_path.replace("::", ".");
@@ -558,7 +558,7 @@ impl KernelResolver {
             return Ok(true);
         }
         let mut queue: VecDeque<String> = self
-            .nodes_in_file(&r.file_path)?
+            .nodes_around(&r.file_path, r.line)?
             .iter()
             .filter(|t| t.start_line <= r.line && t.end_line >= r.line && is_kotlin_type_kind(&t.kind))
             .map(|t| t.name.clone())
@@ -592,7 +592,7 @@ impl KernelResolver {
     fn is_ruby_method_in_scope(&mut self, method: &KNode, r: &ResolveRefIn) -> Res<bool> {
         let Some(cut) = method.qualified_name.rfind("::") else { return Ok(true) };
         let here = self
-            .nodes_in_file(&r.file_path)?
+            .nodes_around(&r.file_path, r.line)?
             .iter()
             .filter(|n| matches!(n.kind.as_str(), "class" | "module") && n.start_line <= r.line && n.end_line >= r.line)
             .min_by_key(|n| n.end_line - n.start_line)
@@ -880,7 +880,7 @@ impl KernelResolver {
     /// The qualified name of the innermost class or module around `r`.
     pub(super) fn ruby_scope_at(&mut self, r: &ResolveRefIn) -> Res<String> {
         let mut inner: Option<Arc<KNode>> = None;
-        for n in self.nodes_in_file(&r.file_path)?.iter() {
+        for n in self.nodes_around(&r.file_path, r.line)?.iter() {
             if n.language != "ruby" || !matches!(n.kind.as_str(), "class" | "module") || n.start_line > r.line || n.end_line < r.line {
                 continue;
             }
@@ -903,7 +903,7 @@ impl KernelResolver {
         // site, innermost first. `class Other::App` opens `Other::App` alone,
         // so `Other` is not searched.
         let mut nesting: Vec<Arc<KNode>> = self
-            .nodes_in_file(&r.file_path)?
+            .nodes_around(&r.file_path, r.line)?
             .iter()
             .filter(|n| matches!(n.kind.as_str(), "class" | "module") && n.start_line <= r.line && n.end_line >= r.line)
             .cloned()
@@ -1109,7 +1109,7 @@ impl KernelResolver {
         if let Some(hit) = self.dart_extension_owner_memo.get(&member.id) { return Ok(hit.clone()); }
         let found = if let Some(cut) = member.qualified_name.rfind("::") {
             let qn = &member.qualified_name[..cut];
-            let owner = self.nodes_in_file(&member.file_path)?.iter().find(|n|
+            let owner = self.nodes_qualified_in_file(&member.file_path, qn)?.iter().find(|n|
                 n.qualified_name == qn && n.kind == "class"
                 && n.start_line <= member.start_line && n.end_line >= member.start_line
             ).cloned();
@@ -1199,7 +1199,7 @@ impl KernelResolver {
     /// Dart fields have no graph nodes. Reuse the source-backed member scan.
     pub(super) fn infer_dart_field_receiver_type(&mut self, receiver: &str, r: &ResolveRefIn) -> Res<Option<String>> {
         if r.language != "dart" || !re!(r"^[A-Za-z_$][A-Za-z0-9_$]*$").is_match(receiver) { return Ok(None); }
-        let nodes = self.nodes_in_file(&r.file_path)?;
+        let nodes = self.nodes_around(&r.file_path, r.line)?;
         let cls = nodes.iter().filter(|n| n.language == "dart" && is_dart_type_kind(&n.kind)
             && n.start_line <= r.line && n.end_line >= r.line).max_by_key(|n| n.start_line).cloned();
         let Some(cls) = cls else { return Ok(None) };

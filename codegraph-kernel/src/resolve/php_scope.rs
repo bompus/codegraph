@@ -350,7 +350,7 @@ impl KernelResolver {
 
     /// The innermost named PHP type whose lines hold the reference.
     fn php_enclosing_type(&mut self, r: &ResolveRefIn) -> Res<Option<Arc<KNode>>> {
-        let nodes = self.nodes_in_file(&r.file_path)?;
+        let nodes = self.nodes_around(&r.file_path, r.line)?;
         let holds = |n: &&Arc<KNode>| is_php_type_kind(&n.kind) && n.start_line <= r.line && n.end_line >= r.line;
         Ok(nodes.iter().filter(holds).max_by_key(|n| n.start_line).cloned())
     }
@@ -895,8 +895,9 @@ impl KernelResolver {
         }
         let Some(lines) = self.read_file(&r.file_path) else { return Ok(false) };
         let Some(line) = lines.get((r.line - 1) as usize) else { return Ok(false) };
-        let re = Self::cached_regex(&format!(r"(?-u:\b)this\s*\??\.\s*{}\s*\(", regex::escape(&n.name)))?;
-        Ok(re.is_match(line))
+        let called = occurrences(line, &n.name, 0).any(|at| line[at + n.name.len()..].trim_start().starts_with('(')
+            && re!(r"(?-u:\b)this\s*\??\.\s*$").is_match(&line[..at]));
+        Ok(called)
     }
 
     /// isLuaLocal: a Lua variable or function declared `local` (`local x =

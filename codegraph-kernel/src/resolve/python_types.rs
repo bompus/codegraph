@@ -370,7 +370,7 @@ impl KernelResolver {
             }
         }
         let candidates: Vec<_> = self
-            .nodes_in_file(&site.file_path)?
+            .nodes_named_in_file(&site.file_path, name)?
             .iter()
             .filter(|n| n.kind == "function" && n.name == name && !n.qualified_name.contains("::"))
             .cloned()
@@ -686,7 +686,7 @@ impl KernelResolver {
                 return Ok(result);
             }
             let class = if head == "self" || head == "cls" {
-                self.nodes_in_file(&r.file_path)?
+                self.nodes_around(&r.file_path, r.line)?
                     .iter()
                     .filter(|n| n.kind == "class" && n.start_line <= r.line && n.end_line >= r.line)
                     .max_by_key(|n| n.start_line)
@@ -1133,7 +1133,7 @@ impl KernelResolver {
         // A def or class of the name nested in the scope binds it there; a
         // def nested in it can rebind the scope's own through `nonlocal`.
         let end = self.python_scope_end(&r.file_path, file, d);
-        if self.nodes_in_file(&r.file_path)?.iter().any(|n| {
+        if self.nodes_named_in_file(&r.file_path, name)?.iter().any(|n| {
             matches!(n.kind.as_str(), "function" | "method" | "class")
                 && n.name == name
                 && n.start_line > d as i64 + 1

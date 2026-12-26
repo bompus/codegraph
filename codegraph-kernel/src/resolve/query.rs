@@ -348,21 +348,44 @@ impl KernelResolver {
         Ok(list)
     }
 
-    /// The nodes of `nodes_in_file` named `name`; all of them in a file with few,
-    /// and where two of the name start on one line, which the lookups may order
-    /// differently.
+    /// The index of `nodes_in_file`; None in a file with few, whose nodes the
+    /// caller reads itself.
+    fn file_index(&self, list: &NodeList) -> Option<Rc<FileIndex>> {
+        if list.len() < INDEXED_NODES {
+            return None;
+        }
+        let mut kept = self.file_indexes.borrow_mut();
+        if kept.len() >= 256 {
+            kept.clear();
+        }
+        // The index holds the list, so its address stays its own.
+        Some(kept.entry(Arc::as_ptr(list) as usize).or_insert_with(|| Rc::new(FileIndex::new(list.clone()))).clone())
+    }
+
+    /// The nodes of `nodes_in_file` whose lines hold `line`, in order. (These
+    /// three give all of a file's nodes when it has few: the caller's own
+    /// conditions stay.)
+    pub(super) fn nodes_around(&self, file_path: &str, line: i64) -> Res<NodeList> {
+        let all = self.nodes_in_file(file_path)?;
+        Ok(self.file_index(&all).map_or(all, |index| index.around(line)))
+    }
+
+    /// The first namespace of a file: a JVM file's package.
+    pub(super) fn namespace_in_file(&self, file_path: &str) -> Res<Option<Arc<KNode>>> {
+        let all = self.nodes_in_file(file_path)?;
+        Ok(match self.file_index(&all) { Some(index) => index.namespace(), None => first_namespace(&all) })
+    }
+
+    /// The nodes of `nodes_in_file` named `name`, in order.
     pub(super) fn nodes_named_in_file(&self, file_path: &str, name: &str) -> Res<NodeList> {
         let all = self.nodes_in_file(file_path)?;
-        if all.len() < 64 {
-            return Ok(all);
-        }
-        let named = self.nodes_by_name(name)?;
-        let first = named.partition_point(|n| n.file_path.as_str() < file_path);
-        let own: Vec<_> = named[first..].iter().take_while(|n| n.file_path == file_path).cloned().collect();
-        if own.windows(2).any(|w| w[0].start_line == w[1].start_line) {
-            return Ok(all);
-        }
-        Ok(Arc::new(own))
+        Ok(self.file_index(&all).map_or(all, |index| index.called(name, false)))
+    }
+
+    /// The nodes of `nodes_in_file` whose qualified name is `name`, in order.
+    pub(super) fn nodes_qualified_in_file(&self, file_path: &str, name: &str) -> Res<NodeList> {
+        let all = self.nodes_in_file(file_path)?;
+        Ok(self.file_index(&all).map_or(all, |index| index.called(name, true)))
     }
 
     /// `nodes_in_file` before either resolution view filters it — what the

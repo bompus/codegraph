@@ -428,7 +428,7 @@ impl KernelResolver {
                     }
                     at = parent;
                 }
-                let owner = self.nodes_in_file(&r.file_path)?.iter().filter(|n| matches!(n.kind.as_str(), "class" | "struct" | "union") && (n.start_line, n.start_column) <= (r.line, r.column) && (n.end_line, n.end_column) >= (r.line, r.column)).min_by_key(|n| (n.end_line - n.start_line, n.end_column - n.start_column)).cloned();
+                let owner = self.nodes_around(&r.file_path, r.line)?.iter().filter(|n| matches!(n.kind.as_str(), "class" | "struct" | "union") && (n.start_line, n.start_column) <= (r.line, r.column) && (n.end_line, n.end_column) >= (r.line, r.column)).min_by_key(|n| (n.end_line - n.start_line, n.end_column - n.start_column)).cloned();
                 if let Some(owner) = owner { if let Some(field) = self.cpp_field_owner(&owner, text(node), r)? { return Ok(Some(field)); } }
                 if let Some(ty) = self.infer_cpp_receiver_type(text(node), r, 0, true)? {
                     if let Some(owner) = self.cpp_type_owner(&ty, r, 0, false)? { return Ok(Some(owner)); }
@@ -710,7 +710,7 @@ const LARGE_BLOCK: usize = 64;
 
 /// The declarations of a block, or a statement's initializer, that end before
 /// `at`, the last first: in a large block, only those that may bind `name`.
-fn cpp_declarations_before<'t>(parent: tree_sitter::Node<'t>, at: tree_sitter::Node, name: &str, source: &SourceFile) -> Vec<tree_sitter::Node<'t>> {
+pub(super) fn cpp_declarations_before<'t>(parent: tree_sitter::Node<'t>, at: tree_sitter::Node, name: &str, source: &SourceFile) -> Vec<tree_sitter::Node<'t>> {
     let before = |n: &tree_sitter::Node| n.kind() == "declaration" && n.end_byte() <= at.start_byte();
     if !matches!(parent.kind(), "compound_statement" | "declaration_list" | "translation_unit") {
         return super::cpp_range_for::statement_initializer(parent).into_iter().filter(before).collect();

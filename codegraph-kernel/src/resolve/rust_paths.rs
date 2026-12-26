@@ -854,7 +854,7 @@ impl KernelResolver {
             return Ok(Vec::new());
         }
         let mut own = Vec::new();
-        let nodes = self.nodes_in_file(&m.file)?;
+        let nodes = self.nodes_named_in_file(&m.file, name)?;
         for node in nodes.iter().filter(|n| {
             n.language == "rust"
                 && n.name == name
@@ -1072,13 +1072,17 @@ impl KernelResolver {
             cursor = p;
         }
         if path.is_none() && !line[col..].starts_with(name) {
-            let pat = Self::cached_regex(&format!(
-                r"((?:[A-Za-z_]\w*\s*::\s*)+){}\b",
-                regex::escape(name)
-            ))
-            .ok()?;
-            if let Some(c) = pat.captures(&line[col..]) {
-                path = Some(format!("{}{}", &c[1], name));
+            let rest = &line[col..];
+            // (The pattern is compiled for each name: only where a path leads up to it.)
+            if occurrences(rest, name, 0).any(|at| rest[..at].trim_end().ends_with("::")) {
+                let pat = Self::cached_regex(&format!(
+                    r"((?:[A-Za-z_]\w*\s*::\s*)+){}\b",
+                    regex::escape(name)
+                ))
+                .ok()?;
+                if let Some(c) = pat.captures(rest) {
+                    path = Some(format!("{}{}", &c[1], name));
+                }
             }
         }
         if path.is_none() && r.reference_name.contains("::") {

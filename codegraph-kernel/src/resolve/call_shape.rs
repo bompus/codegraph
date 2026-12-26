@@ -307,9 +307,8 @@ impl KernelResolver {
         let at = super::lang_scope::name_start_at_column(line, name, r.column.max(0) as usize)
             .filter(|&at| at == 0 || !line[..at].ends_with(|c: char| c.is_ascii_alphanumeric() || c == '$' || c == '_'))
             .or_else(|| {
-                Self::cached_regex(&format!(r"(?:^|[^\w$])({})\s*(?:[(<{{\[]|!|::<)", regex::escape(name)))
-                    .ok()?.captures_iter(line).filter_map(|m| m.get(1))
-                    .find(|m| r.language != "kotlin" || m.start() >= js_unit_to_byte(line, r.column.max(0) as usize)).map(|m| m.start())
+                opened_names(line, name, "$", &["(", "<", "{", "[", "!", "::<"])
+                    .find(|&at| r.language != "kotlin" || at >= js_unit_to_byte(line, r.column.max(0) as usize))
             });
         let (at, infix_receiver) = match (self.kotlin_infix_site(r), at) {
             (Some((at, receiver)), _) => (at, Some(receiver)),
@@ -339,9 +338,8 @@ impl KernelResolver {
         let Some(lines) = self.read_file(&r.file_path) else { return Ok(None) };
         let Some(line) = lines.get((r.line - 1).max(0) as usize) else { return Ok(None) };
         let code = super::awaited::blank_string_contents(&super::awaited::strip_ts_comments(line));
-        let pat = Self::cached_regex(&format!(r"(?:^|[^\w])({})\s*\(", regex::escape(&n.name)))?;
         let column = js_unit_to_byte(&code, r.column.max(0) as usize);
-        let Some(at) = pat.captures_iter(&code).filter_map(|m| m.get(1)).find(|m| m.start() >= column).map(|m| m.start()) else { return Ok(None) };
+        let Some(at) = opened_names(&code, &n.name, "", &["("]).find(|&at| at >= column) else { return Ok(None) };
         let before = code[..at].trim_end().trim_end_matches('.').trim_end();
         let receiver = self.kotlin_chain_receiver_call(r)
             .map(|call| super::awaited::blank_string_contents(&super::awaited::strip_ts_comments(&call)));
@@ -379,7 +377,7 @@ impl KernelResolver {
                         let pkg = self.kotlin_file_scope(&candidate.file_path).pkg.clone();
                         let imported_name = format!("{pkg}.{}", candidate.name);
                         if !mappings.named(&name).any(|m| m.local_name == name && m.source == imported_name) { continue; }
-                        if self.nodes_in_file(&candidate.file_path)?.iter().any(|c| {
+                        if self.nodes_around(&candidate.file_path, candidate.start_line)?.iter().any(|c| {
                             type_kind(&c.kind) && c.kind != "namespace" && c.kind != "module"
                                 && c.start_line <= candidate.start_line && c.end_line >= candidate.end_line
                         }) { continue; }
@@ -454,7 +452,7 @@ impl KernelResolver {
             "rust" | "go" => Ok(match site.shape {
                 Shape::Path => true,
                 Shape::Bare => n.kind != "method" || (r.language == "rust" && n.file_path == r.file_path
-                    && self.nodes_in_file(&r.file_path)?.iter().any(|f| f.id != n.id
+                    && self.nodes_around(&r.file_path, r.line)?.iter().any(|f| f.id != n.id
                         && matches!(f.kind.as_str(), "function" | "method")
                         && f.start_line < n.start_line && f.end_line >= n.end_line
                         && f.start_line <= r.line && f.end_line >= r.line)),
@@ -549,7 +547,7 @@ impl KernelResolver {
         else {
             let reference=r.clone().naming(root,"calls");
             // A local function shadows an imported factory in its lexical scope.
-            let candidates=self.nodes_in_file(&r.file_path)?.iter().filter(|n|n.name==root && n.kind=="function").cloned().collect::<Vec<_>>();
+            let candidates=self.nodes_named_in_file(&r.file_path, root)?.iter().filter(|n|n.name==root && n.kind=="function").cloned().collect::<Vec<_>>();
             let mut visible=Vec::new();
             for candidate in candidates {if self.is_lexically_reachable(&candidate,r)? {visible.push(candidate);}}
             let mut ranked=Vec::new();
@@ -626,7 +624,7 @@ impl KernelResolver {
     }
 
     fn swift_hierarchy(&mut self, r: &ResolveRefIn) -> Res<HashMap<String, usize>> {
-        let mut queue: VecDeque<(String, usize)> = self.nodes_in_file(&r.file_path)?.iter()
+        let mut queue: VecDeque<(String, usize)> = self.nodes_around(&r.file_path, r.line)?.iter()
             .filter(|n| n.language == "swift" && type_kind(&n.kind) && n.start_line <= r.line && n.end_line >= r.line)
             .map(|n| (n.name.rsplit('.').next().unwrap_or("").to_string(), 0)).collect();
         let mut seen = HashMap::new();

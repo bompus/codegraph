@@ -360,11 +360,12 @@ impl KernelResolver {
         };
         // (A lambda's untyped parameter says nothing itself: a function's of
         // the same name nearby is the best there is.)
-        let hidden = if site.language == "kotlin" && !self.kotlin_lambda_binds(&scan_receiver, site)? { self.kotlin_hidden_spans(site)? } else { Vec::new() };
+        let hidden = if site.language == "kotlin" && !self.kotlin_lambda_binds(&scan_receiver, site)? { !self.kotlin_in_function(site)? } else { false };
         // Every pattern needs the receiver literal in the line, so only the
         // lines containing it are scanned (highest first, as before).
         let scanned = probe!(site, "il:scan", {
-            let candidates = pascal_scope.as_ref().map_or_else(|| lines.lines_containing(&scan_receiver), |scope| scope.name.lines.clone());
+            let words = pats.iter().all(|pat| pat.affix.bound_before && pat.affix.bound_after);
+            let candidates = pascal_scope.as_ref().map_or_else(|| if words { lines.lines_naming(&scan_receiver) } else { lines.lines_containing(&scan_receiver) }, |scope| scope.name.lines.clone());
             let upto = candidates.partition_point(|&l| l as usize <= call_idx);
             let mut hit = None;
             if let Some(scope) = &pascal_scope {
@@ -422,7 +423,7 @@ impl KernelResolver {
                 // A receiver nothing types was looked for line by line again for
                 // each call on it. The run of lines last found to say nothing
                 // of it is stepped over.
-                let keep = !component_scoped && hidden.is_empty() && upto >= 32;
+                let keep = !component_scoped && !hidden && upto >= 32;
                 let key = (scan_receiver.clone(), preserve);
                 let known = if keep { lines.untyping_lines.borrow().get(&key).copied() } else { None };
                 let mut at = upto;
@@ -437,7 +438,7 @@ impl KernelResolver {
                     if (i as usize) < start_idx {
                         break;
                     }
-                    if hidden.iter().any(|(from, to)| (*from..=*to).contains(&(i64::from(i) + 1))) {
+                    if hidden && self.kotlin_line_hidden(i64::from(i) + 1, site)? {
                         at -= 1;
                         continue;
                     }
@@ -452,7 +453,7 @@ impl KernelResolver {
                     // annotation; otherwise `x` stays untyped here rather than
                     // taking an outer same-named declaration's type.
                     let declared = shadow_scan && declares(line, &scan_receiver, js);
-                    if declared && block_reaches(lines, i as usize, call_idx) {
+                    if declared && lines.block_reaches(i as usize, call_idx) {
                         if js {
                             hit = self.untyped_local_call_type(lines, i as usize, &scan_receiver, site, preserve)?;
                         }
@@ -844,7 +845,7 @@ impl KernelResolver {
     /// `file` declares a class/interface/type alias named `name`.
     fn declares_type(&mut self, file: &str, name: &str) -> Res<bool> {
         Ok(self
-            .nodes_in_file(file)?
+            .nodes_named_in_file(file, name)?
             .iter()
             .any(|n| n.name == name && matches!(n.kind.as_str(), "class" | "interface" | "type_alias")))
     }
@@ -1040,6 +1041,16 @@ impl KernelResolver {
     pub(super) fn cpp_declarator_match(&mut self, line: &str, escaped_receiver: &str) -> Res<Option<String>> {
         let code = super::awaited::strip_ts_comments(line);
         let line = code.as_str();
+        // The pattern is compiled for each name: only for a line where the name
+        // is followed by what may end a declarator, or by an annotation.
+        if !escaped_receiver.contains('\\') && !line.match_indices(escaped_receiver).any(|(at, _)| {
+            match line[at + escaped_receiver.len()..].trim_start().chars().next() {
+                None => true,
+                Some(c) => matches!(c, ';' | '=' | ',' | ')' | '[' | '{' | '(' | 'A'..='Z'),
+            }
+        }) {
+            return Ok(None);
+        }
         let re = shared_regex(&format!(
             r"({})\s*(?-u:\b){}(?-u:\b)(?:\s*{CPP_TRAILING_ANNOTATION})*\s*",
             cpp_declarator_type_pattern(),
@@ -1554,12 +1565,6 @@ fn declares(line: &str, name: &str, js: bool) -> bool {
     re!(r"^\s*var\s+([\w\s,]+?)(?:\s+[\[\]*\w.]+)?\s*(?:=|$)")
         .captures(line)
         .is_some_and(|m| m[1].split(',').any(|n| n.trim() == name))
-}
-
-fn block_reaches(lines: &[String], decl: usize, call: usize) -> bool {
-    let indent = |l: &str| l.len() - l.trim_start().len();
-    let base = indent(&lines[decl]);
-    lines[decl + 1..=call].iter().all(|l| l.trim().is_empty() || indent(l) >= base)
 }
 
 /// The call whose `(` ends at byte `open_end` of `lines[0]` closes and is

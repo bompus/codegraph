@@ -250,7 +250,8 @@ fn scala_closed_binder(source: &SourceFile, scope: tree_sitter::Node<'_>, name: 
     if let Some(&line) = source.scala_closed_binders.borrow().get(&key) {
         return line;
     }
-    let lines = source.lines_containing(name);
+    // (The binder takes the name as a word of its own.)
+    let lines = source.lines_naming(name);
     let (first, last) = (scope.start_position().row, scope.end_position().row);
     let from = lines.partition_point(|&line| (line as usize) < first);
     let mut found = None;

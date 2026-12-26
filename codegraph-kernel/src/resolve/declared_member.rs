@@ -83,7 +83,7 @@ impl KernelResolver {
         if !matches!(r.language.as_str(), "java" | "kotlin" | "csharp") { return Ok(None); }
         let name = receiver.strip_prefix("this.").unwrap_or(receiver);
         if !re!(r"^[A-Za-z_]\w*$").is_match(name) { return Ok(None); }
-        let nodes = self.nodes_in_file(&r.file_path)?;
+        let nodes = self.nodes_around(&r.file_path, r.line)?;
         let Some(cls) = nodes.iter().filter(|n| n.language == r.language && class_kind(&n.kind) && n.start_line <= r.line && n.end_line >= r.line).max_by_key(|n| n.start_line) else { return Ok(None) };
         if !receiver.starts_with("this.") && self.body_binds_receiver(name, r)? { return Ok(None); }
         let key=(cls.id.clone(),name.to_string());
@@ -104,7 +104,7 @@ impl KernelResolver {
     /// keeps no row for it (a named lambda parameter has none): a member
     /// lookup does not type it, and a free name guess must not either.
     pub(super) fn body_binds_receiver(&mut self, name: &str, r: &ResolveRefIn) -> Res<bool> {
-        let nodes = self.nodes_in_file(&r.file_path)?;
+        let nodes = self.nodes_around(&r.file_path, r.line)?;
         let Some(f) = nodes.iter().filter(|n| n.language == r.language && matches!(n.kind.as_str(), "method" | "function") && n.start_line <= r.line && n.end_line >= r.line).max_by_key(|n| n.start_line) else { return Ok(false) };
         let key=(f.id.clone(),name.to_string(),r.line);
         if let Some(hit)=self.member_shadow_memo.get(&key){return Ok(*hit);}
@@ -155,7 +155,7 @@ impl KernelResolver {
         let simple = ty.rsplit('.').next().unwrap_or(ty);
         if simple.starts_with(|c: char| c.is_ascii_lowercase()) { return Ok(None); }
         if !self.nodes_by_name(simple)?.iter().any(|n| class_kind(&n.kind)) {
-            let nodes = self.nodes_in_file(&r.file_path)?;
+            let nodes = self.nodes_around(&r.file_path, r.line)?;
             let mut scopes: Vec<_> = nodes.iter().filter(|n| n.start_line <= r.line && n.end_line >= r.line
                 && (class_kind(&n.kind) || matches!(n.kind.as_str(), "method" | "function"))).collect();
             scopes.sort_by_key(|n| (n.end_line - n.start_line, -n.start_line));

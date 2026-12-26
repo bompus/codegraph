@@ -653,7 +653,7 @@ impl KernelResolver {
         } else {
             (at.file_path.clone(), written.to_string())
         };
-        Ok(self.nodes_in_file(&file)?.iter().find(|n| n.name == name && n.kind == "type_alias").cloned())
+        Ok(self.nodes_named_in_file(&file, &name)?.iter().find(|n| n.name == name && n.kind == "type_alias").cloned())
     }
 
     /// What the member `name` of a type says it returns, its own or else the
@@ -942,10 +942,9 @@ impl KernelResolver {
             TsTypedLocal::Pass(file) => file.unwrap_or_else(|| read.file.clone()),
         };
         // An object type's own members: `type Action = Base & { perform: () => void }`.
-        let nodes = self.nodes_in_file(&file)?;
-        if nodes.iter().any(|n| n.kind == "type_alias" && n.name == ty) {
+        if self.nodes_named_in_file(&file, &ty)?.iter().any(|n| n.kind == "type_alias" && n.name == ty) {
             let member = format!("{ty}::{method}");
-            if let Some(node) = nodes.iter().find(|n| n.kind == "method" && n.qualified_name == member).cloned() {
+            if let Some(node) = self.nodes_qualified_in_file(&file, &member)?.iter().find(|n| n.kind == "method" && n.qualified_name == member).cloned() {
                 return Ok(Some(Some(KCand { node, confidence: 0.9, resolved_by: "instance-method" })));
             }
         }

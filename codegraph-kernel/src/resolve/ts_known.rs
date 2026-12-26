@@ -35,7 +35,7 @@ const LAST_NAME_KINDS: &[&str] =
 impl KernelResolver {
     /// tsTypeDeclaredIn: the class or interface named `name` that `file` declares.
     pub(super) fn ts_type_declared_in(&mut self, file: &str, name: &str) -> Res<Option<Arc<KNode>>> {
-        Ok(self.nodes_in_file(file)?.iter().find(|n| n.name == name && is_member_owner_kind(&n.kind)).cloned())
+        Ok(self.nodes_named_in_file(file, name)?.iter().find(|n| n.name == name && is_member_owner_kind(&n.kind)).cloned())
     }
 
     /// isOutOfRepoImport (index.ts): a package import no indexed file answers.
@@ -203,7 +203,7 @@ impl KernelResolver {
                 }
             }
         } else if !written.contains('.') {
-            self.nodes_in_file(file)?
+            self.nodes_named_in_file(file, written)?
                 .iter()
                 .find(|n| n.id != from_id && n.name == written && is_member_owner_kind(&n.kind))
                 .cloned()
@@ -268,7 +268,7 @@ impl KernelResolver {
             if let Some(hit) = self.ts_aliased_memo.get(&key) { break hit.clone(); }
             if !walked.insert(key.clone()) { break None; }
             let (file, name) = &key;
-            let Some(alias) = self.nodes_in_file(file)?.iter().find(|n| n.name == *name && n.kind == "type_alias").cloned() else { break None };
+            let Some(alias) = self.nodes_named_in_file(file, name)?.iter().find(|n| n.name == *name && n.kind == "type_alias").cloned() else { break None };
             let Some(written) = self.ts_alias_value_name(&alias) else { break None };
             // `type Box<T> = T | null` holds whatever its argument is.
             if self.ts_class_type_parameter(&alias, &written) { break None; }
@@ -295,7 +295,7 @@ impl KernelResolver {
     /// function-typed field), leaves the answer incomplete.
     pub(super) fn ts_method_up_chain(&mut self, cls: &Arc<KNode>, name: &str, at: &ResolveRefIn, depth: usize) -> Res<(Option<Arc<KNode>>, bool)> {
         let members: Vec<Arc<KNode>> = self
-            .nodes_in_file(&cls.file_path)?
+            .nodes_named_in_file(&cls.file_path, name)?
             .iter()
             .filter(|n| {
                 n.name == name
@@ -315,7 +315,7 @@ impl KernelResolver {
                 let module = block.name.clone();
                 for candidate in self.nodes_by_name(&cls.name)?.iter().filter(|n| n.id != cls.id && is_member_owner_kind(&n.kind)).cloned().collect::<Vec<_>>() {
                     if !self.ts_scope_scan(&candidate.file_path).is_some_and(|scan| scan.blocks.iter().any(|b| b.ambient && b.name == module && b.contains(candidate.start_line, candidate.start_column))) { continue; }
-                    if let Some(node) = self.nodes_in_file(&candidate.file_path)?.iter().find(|n| n.name == name && n.kind == "method" && n.start_line >= candidate.start_line && n.end_line <= candidate.end_line).cloned() {
+                    if let Some(node) = self.nodes_named_in_file(&candidate.file_path, name)?.iter().find(|n| n.name == name && n.kind == "method" && n.start_line >= candidate.start_line && n.end_line <= candidate.end_line).cloned() {
                         return Ok((Some(node), true));
                     }
                 }
@@ -1131,7 +1131,7 @@ impl KernelResolver {
     fn ts_namespace_member(&mut self, file: &str, written: &str, r: &ResolveRefIn, imported: bool) -> Res<Option<Arc<KNode>>> {
         let Some((owner, name)) = written.rsplit_once('.') else { return Ok(None) };
         let Some(scan) = self.ts_scope_scan(file) else { return Ok(None) };
-        let nodes = self.nodes_in_file(file)?;
+        let nodes = self.nodes_named_in_file(file, name)?;
         Ok(nodes.iter().find(|n| n.name == name && scan.blocks.iter().any(|b| b.name == owner && b.contains(n.start_line, n.start_column)
             && (imported || file == r.file_path || scan.blocks.iter().any(|g| g.global && g.contains(b.start.0, b.start.1)) || !scan.module_file)))
             .cloned())
@@ -1357,7 +1357,7 @@ impl KernelResolver {
                     let listed = Self::cached_regex(&format!(r"(?:\{{|,)\s*(?:type\s+)?{}\s*(?:,|\}})", regex::escape(exported)))?;
                     if !direct.is_match(&block.text) && !listed.is_match(&block.text) { continue; }
                 }
-                let nodes = self.nodes_in_file(file)?;
+                let nodes = self.nodes_named_in_file(file, &local)?;
                 let named: Vec<_> = nodes.iter().filter(|n| n.name == local && block.contains(n.start_line, n.start_column)
                     && !scan.blocks.iter().any(|b| !b.ambient && b.name != "global" && b.contains(n.start_line, n.start_column) && b.start > block.start && (n.start_line, n.start_column) > b.start)).cloned().collect();
                 hits.extend(named);
@@ -1530,7 +1530,7 @@ impl KernelResolver {
                     if !matches!(declaration.kind(), "type_alias_declaration" | "interface_declaration" | "class_declaration" | "enum_declaration") { continue; }
                     let Some(binding) = declaration.child_by_field_name("name") else { continue };
                     if &source.text()[binding.byte_range()] != name { continue; }
-                    let node = self.nodes_in_file(&r.file_path)?.iter().find(|n| n.name == name
+                    let node = self.nodes_named_in_file(&r.file_path, name)?.iter().find(|n| n.name == name
                         && n.start_line == declaration.start_position().row as i64 + 1
                         && matches!(n.kind.as_str(), "type_alias" | "interface" | "class" | "enum")).cloned();
                     return Ok(Some(node.map(|node| KCand { node, confidence: 0.95, resolved_by: "qualified-name" })));
@@ -1568,7 +1568,7 @@ impl KernelResolver {
                         written = format!("{}.{}", qualifier[1].split_whitespace().collect::<String>(), written);
                     }
                 }
-                let tree = may_be_type_parameter(source.text(), &r.reference_name).then(|| self.js_binding_tree(&source, r)).flatten();
+                let tree = source.may_declare_type_parameter(&r.reference_name).then(|| self.js_binding_tree(&source, r)).flatten();
                 if let Some(tree) = tree {
                     let mut node = super::iteration::descendant_for_position(tree.root_node(), source.text(), ((r.line - 1).max(0) as usize, r.column.max(0) as usize));
                     loop {
@@ -1579,7 +1579,7 @@ impl KernelResolver {
                 }
             }
         }
-        if imported && mappings.iter().any(|m| m.source == written) {
+        if imported && mappings.naming_source(&written).next().is_some() {
             if let Some(node) = self.ts_ambient_lookup(&written, "*", false, r)? {
                 return Ok(Some(Some(KCand { node, confidence: 0.95, resolved_by: "import" })));
             }
@@ -1666,7 +1666,7 @@ impl KernelResolver {
             for block in scan.blocks.iter().filter(|b| b.ambient && b.contains(r.line, r.column)) {
                 if block.name.starts_with('.') {
                     if let Some(file) = self.resolve_import_path(&block.name, &r.file_path, &r.language)? {
-                        if let Some(node) = self.nodes_in_file(&file)?.iter().find(|n| n.name == written) {
+                        if let Some(node) = self.nodes_named_in_file(&file, &written)?.iter().find(|n| n.name == written) {
                             return Ok(Some(Some(KCand { node: node.clone(), confidence: 0.95, resolved_by: "import" })));
                         }
                     }

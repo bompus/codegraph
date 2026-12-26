@@ -560,13 +560,122 @@ pub(super) struct Bindings {
 /// Rows from which a file's bindings are looked up by name.
 const INDEXED_ROWS: usize = 256;
 
-/// A name's rows by where their scopes start, and a tree of their greatest
-/// ends: `ends[size + k]` is the `k`th's, `ends[i]` the greater of `ends[2 * i]`
-/// and `ends[2 * i + 1]`.
+/// Spans of lines, in the order they start, and a tree of their greatest ends:
+/// `ends[size + k]` is the `k`th's, `ends[i]` the greater of `ends[2 * i]` and
+/// `ends[2 * i + 1]`. The few that hold a line are found without reading the rest.
+#[derive(Default)]
+pub(super) struct Spans {
+    starts: Vec<i64>,
+    ends: Vec<i64>,
+}
+
+impl Spans {
+    /// Of `(start, end)` pairs, in the order they start.
+    pub(super) fn new(spans: impl Iterator<Item = (i64, i64)>) -> Self {
+        let (starts, last): (Vec<i64>, Vec<i64>) = spans.unzip();
+        let size = starts.len().next_power_of_two();
+        let mut ends = vec![i64::MIN; 2 * size];
+        ends[size..size + last.len()].copy_from_slice(&last);
+        for i in (1..size).rev() {
+            ends[i] = ends[2 * i].max(ends[2 * i + 1]);
+        }
+        Self { starts, ends }
+    }
+
+    /// The places of the spans that hold `line`, in order.
+    pub(super) fn around(&self, line: i64) -> Vec<usize> {
+        let started = self.starts.partition_point(|start| *start <= line);
+        let mut found = Vec::new();
+        // (tree node, its first leaf, how many leaves it covers)
+        let mut pending = vec![(1usize, 0usize, self.ends.len() / 2)];
+        while let Some((node, first, leaves)) = pending.pop() {
+            if first >= started || self.ends[node] < line {
+                continue;
+            }
+            if leaves == 1 {
+                found.push(first);
+            } else {
+                pending.extend([(2 * node + 1, first + leaves / 2, leaves / 2), (2 * node, first, leaves / 2)]);
+            }
+        }
+        found
+    }
+}
+
+/// Nodes from which a file's are looked up in an index.
+pub(super) const INDEXED_NODES: usize = 64;
+
+pub(super) fn first_namespace(nodes: &[Arc<KNode>]) -> Option<Arc<KNode>> {
+    nodes.iter().find(|n| n.kind == "namespace").cloned()
+}
+
+/// The nodes of a file with many, looked up by the lines they cover, by name
+/// and by qualified name: every reference of the file asks.
+pub(super) struct FileIndex {
+    pub(super) list: NodeList,
+    spans: std::cell::OnceCell<Spans>,
+    last_around: RefCell<Option<(i64, NodeList)>>,
+    names: std::cell::OnceCell<Vec<u32>>,
+    qualified: std::cell::OnceCell<Vec<u32>>,
+    /// The answers that are long themselves.
+    long: RefCell<HashMap<(bool, String), NodeList>>,
+    namespace: std::cell::OnceCell<Option<Arc<KNode>>>,
+}
+
+impl FileIndex {
+    pub(super) fn new(list: NodeList) -> Self {
+        Self {
+            list,
+            spans: Default::default(),
+            last_around: Default::default(),
+            names: Default::default(),
+            qualified: Default::default(),
+            long: Default::default(),
+            namespace: Default::default(),
+        }
+    }
+
+    pub(super) fn around(&self, line: i64) -> NodeList {
+        if let Some((_, hit)) = self.last_around.borrow().as_ref().filter(|(at, _)| *at == line) {
+            return hit.clone();
+        }
+        let spans = self.spans.get_or_init(|| Spans::new(self.list.iter().map(|n| (n.start_line, n.end_line.max(n.start_line)))));
+        let found: NodeList = Arc::new(spans.around(line).into_iter().map(|k| self.list[k].clone()).collect());
+        *self.last_around.borrow_mut() = Some((line, found.clone()));
+        found
+    }
+
+    pub(super) fn namespace(&self) -> Option<Arc<KNode>> {
+        self.namespace.get_or_init(|| first_namespace(&self.list)).clone()
+    }
+
+    /// The nodes whose name, or qualified name, is `name`, in the file's order.
+    pub(super) fn called(&self, name: &str, qualified: bool) -> NodeList {
+        let of = |k: u32| -> &str {
+            let n = &self.list[k as usize];
+            if qualified { &n.qualified_name } else { &n.name }
+        };
+        let order = if qualified { &self.qualified } else { &self.names };
+        let order = order.get_or_init(|| {
+            let mut order: Vec<u32> = (0..self.list.len() as u32).collect();
+            order.sort_by(|a, b| of(*a).cmp(of(*b)));
+            order
+        });
+        let first = order.partition_point(|&k| of(k) < name);
+        let count = order[first..].partition_point(|&k| of(k) == name);
+        let read = || -> NodeList { Arc::new(order[first..first + count].iter().map(|&k| self.list[k as usize].clone()).collect()) };
+        if count < INDEXED_NODES {
+            return read();
+        }
+        self.long.borrow_mut().entry((qualified, name.to_string())).or_insert_with(read).clone()
+    }
+}
+
+/// A name's rows, in the order their scopes start.
 #[derive(Default)]
 struct NameScopes {
-    starts: Vec<(i64, usize)>,
-    ends: Vec<i64>,
+    rows: Vec<usize>,
+    spans: Spans,
 }
 
 impl std::ops::Deref for Bindings {
@@ -608,39 +717,18 @@ impl Bindings {
             let mut by_name: HashMap<String, NameScopes> = HashMap::new();
             for (k, row) in self.rows.iter().enumerate() {
                 match by_name.get_mut(row.name.as_str()) {
-                    Some(scopes) => scopes.starts.push((row.scope_start, k)),
-                    None => drop(by_name.insert(row.name.clone(), NameScopes { starts: vec![(row.scope_start, k)], ends: Vec::new() })),
+                    Some(scopes) => scopes.rows.push(k),
+                    None => drop(by_name.insert(row.name.clone(), NameScopes { rows: vec![k], spans: Spans::default() })),
                 }
             }
-            for scopes in by_name.values_mut() {
-                scopes.starts.sort_unstable();
-                let size = scopes.starts.len().next_power_of_two();
-                scopes.ends = vec![i64::MIN; 2 * size];
-                for (k, (_, row)) in scopes.starts.iter().enumerate() {
-                    scopes.ends[size + k] = self.rows[*row].scope_end;
-                }
-                for i in (1..size).rev() {
-                    scopes.ends[i] = scopes.ends[2 * i].max(scopes.ends[2 * i + 1]);
-                }
+            for NameScopes { rows, spans } in by_name.values_mut() {
+                rows.sort_by_key(|&k| self.rows[k].scope_start);
+                *spans = Spans::new(rows.iter().map(|&k| (self.rows[k].scope_start, self.rows[k].scope_end)));
             }
             by_name
         });
-        let Some(NameScopes { starts, ends }) = by_name.get(name) else { return Vec::new() };
-        let started = starts.partition_point(|(start, _)| *start <= line);
-        let size = ends.len() / 2;
-        let mut found = Vec::new();
-        // (tree node, its first leaf, how many leaves it covers)
-        let mut pending = vec![(1usize, 0usize, size)];
-        while let Some((node, first, leaves)) = pending.pop() {
-            if first >= started || ends[node] < line {
-                continue;
-            }
-            if leaves == 1 {
-                found.push(starts[first].1);
-            } else {
-                pending.extend([(2 * node, first, leaves / 2), (2 * node + 1, first + leaves / 2, leaves / 2)]);
-            }
-        }
+        let Some(NameScopes { rows, spans }) = by_name.get(name) else { return Vec::new() };
+        let mut found: Vec<usize> = spans.around(line).into_iter().map(|k| rows[k]).collect();
         found.sort_unstable();
         found.into_iter().map(|k| &self.rows[k]).collect()
     }
@@ -651,6 +739,7 @@ impl Bindings {
 pub(super) struct Imports {
     rows: Vec<KImport>,
     by_name: std::cell::OnceCell<HashMap<String, Vec<u32>>>,
+    by_source: std::cell::OnceCell<HashMap<String, Vec<u32>>>,
 }
 
 impl std::ops::Deref for Imports {
@@ -662,7 +751,7 @@ impl std::ops::Deref for Imports {
 
 impl Imports {
     pub(super) fn new(rows: Vec<KImport>) -> Self {
-        Self { rows, by_name: Default::default() }
+        Self { rows, by_name: Default::default(), by_source: Default::default() }
     }
 
     fn places(&self, name: &str) -> &[u32] {
@@ -682,6 +771,18 @@ impl Imports {
             return self.rows.iter().filter(|m| m.local_name == name).collect::<Vec<_>>().into_iter();
         }
         self.places(name).iter().map(|&k| &self.rows[k as usize]).collect::<Vec<_>>().into_iter()
+    }
+
+    /// The imports from `source`, in order.
+    pub(super) fn naming_source(&self, source: &str) -> impl Iterator<Item = &KImport> {
+        let places = self.by_source.get_or_init(|| {
+            let mut by_source: HashMap<String, Vec<u32>> = HashMap::new();
+            for (k, import) in self.rows.iter().enumerate() {
+                by_source.entry(import.source.clone()).or_default().push(k as u32);
+            }
+            by_source
+        }).get(source).map_or(&[][..], Vec::as_slice);
+        places.iter().map(|&k| &self.rows[k as usize])
     }
 
     /// The imports a reference to `path` can go through, in order: those that

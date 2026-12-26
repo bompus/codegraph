@@ -653,7 +653,7 @@ impl KernelResolver {
         let mut binding_ref = r.clone();
         binding_ref.line = binding_line;
         binding_ref.column = binding_col;
-        for n in self.nodes_in_file(&r.file_path)?.iter() {
+        for n in self.nodes_around(&r.file_path, binding_line)?.iter() {
             if (n.kind == "function" || n.kind == "method")
                 && n.start_line <= binding_line
                 && n.end_line >= binding_line
@@ -757,7 +757,7 @@ impl KernelResolver {
     /// importShadowedAt: a parameter of an enclosing function, or a nearer
     /// declaration in an enclosing block, shadows the import binding here.
     pub(super) fn import_shadowed_at(&mut self, name: &str, r: &ResolveRefIn) -> Res<bool> {
-        for f in self.nodes_in_file(&r.file_path)?.iter() {
+        for f in self.nodes_around(&r.file_path, r.line)?.iter() {
             if (f.kind == "function" || f.kind == "method")
                 && f.start_line <= r.line
                 && f.end_line >= r.line

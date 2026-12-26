@@ -259,6 +259,7 @@ pub(super) struct DartLibraries {
     library_of: HashMap<String, Option<String>>,
     members: HashMap<String, HashSet<String>>,
     visible: HashMap<(String, String, String, String), bool>,
+    prefixes: HashMap<String, Rc<HashSet<String>>>,
 }
 impl KernelResolver {
     fn dart_directives(&mut self, file: &str) -> Option<Directives> {
@@ -615,11 +616,14 @@ impl KernelResolver {
         }
         !found_prefix
     }
-    pub(super) fn dart_prefixes(&mut self, from: &str) -> HashSet<String> {
+    pub(super) fn dart_prefixes(&mut self, from: &str) -> Rc<HashSet<String>> {
+        if let Some(hit) = self.dart_libraries.prefixes.get(from) {
+            return hit.clone();
+        }
         let lib = self.dart_library_of(from).unwrap_or_else(|| from.into());
-        HashSet::from([from.into(), lib])
+        let prefixes: HashSet<String> = HashSet::from([from.into(), lib])
             .into_iter()
-            .flat_map(|f| {
+            .flat_map(|f: String| {
                 self.dart_directives(&f)
                     .unwrap_or_default()
                     .imports
@@ -627,7 +631,10 @@ impl KernelResolver {
                     .map(|d| d.prefix)
                     .filter(|p| !p.is_empty())
             })
-            .collect()
+            .collect();
+        let prefixes = Rc::new(prefixes);
+        self.dart_libraries.prefixes.insert(from.to_string(), prefixes.clone());
+        prefixes
     }
     pub(super) fn dart_library_decl(&mut self, n: &KNode) -> Res<bool> {
         if n.language != "dart" || n.qualified_name.contains("::") {
@@ -647,7 +654,7 @@ impl KernelResolver {
         ) {
             return Ok(false);
         }
-        Ok(!self.nodes_in_file(&n.file_path)?.iter().any(|parent| {
+        Ok(!self.nodes_around(&n.file_path, n.start_line)?.iter().any(|parent| {
             parent.id != n.id
                 && matches!(
                     parent.kind.as_str(),

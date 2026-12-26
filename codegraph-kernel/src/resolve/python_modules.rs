@@ -396,12 +396,20 @@ impl KernelResolver {
         spec: &str,
         from: &str,
     ) -> Res<Option<String>> {
-        let index = self.python_module_index()?;
-        let (found, may_fallback) = index.resolve_with(spec, from);
-        if found.is_some() || !may_fallback {
-            return Ok(found);
+        if self.py_globals.paths_from != from {
+            self.py_globals.paths_from = from.to_string();
+            self.py_globals.paths.clear();
         }
-        self.python_module_above_script(spec, from, &index)
+        if let Some(hit) = self.py_globals.paths.get(spec) {
+            return Ok(hit.clone());
+        }
+        let index = self.python_module_index()?;
+        let (mut found, may_fallback) = index.resolve_with(spec, from);
+        if found.is_none() && may_fallback {
+            found = self.python_module_above_script(spec, from, &index)?;
+        }
+        self.py_globals.paths.insert(spec.to_string(), found.clone());
+        Ok(found)
     }
 
     /// The module in a folder above a script that no root provides: `from test
@@ -428,8 +436,8 @@ impl KernelResolver {
         let rel = spec.replace('.', "/");
         let taken: Vec<String> = self
             .import_mappings(from)?
-            .iter()
-            .filter(|imp| imp.source == spec && !imp.is_namespace)
+            .naming_source(spec)
+            .filter(|imp| !imp.is_namespace)
             .map(|imp| imp.exported_name.clone())
             .collect();
         if taken.is_empty() {
@@ -447,7 +455,7 @@ impl KernelResolver {
             if let Some(file) = index.under(&dir, &rel) {
                 // A module that imports its own name wraps the real one, which
                 // that name then means; a file is never its own answer.
-                if self.import_mappings(&file)?.iter().any(|imp| imp.source == spec) {
+                if self.import_mappings(&file)?.naming_source(spec).next().is_some() {
                     dir = parent(&dir).to_string();
                     continue;
                 }

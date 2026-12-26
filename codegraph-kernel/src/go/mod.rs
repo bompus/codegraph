@@ -363,7 +363,8 @@ impl<'t> Walker<'t> {
         } else if matches!(kind, "var_declaration" | "short_var_declaration" | "const_declaration")
             && !self.inside_class_like()
         {
-            let walked = self.extract_variable(node);
+            // (A block of constants has thousands.)
+            let walked: HashSet<usize> = self.extract_variable(node).into_iter().collect();
             self.scan_fn_ref_subtree(node, 0, &walked);
             skip_children = true;
         } else if kind == "import_declaration" {

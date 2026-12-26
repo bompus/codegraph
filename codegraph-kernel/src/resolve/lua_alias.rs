@@ -26,6 +26,30 @@ enum LuaStep {
     Member { module: String, members: Vec<String>, site: Box<ResolveRefIn> },
 }
 
+/// By name: where the file assigns it outside a declaration, its line and
+/// column, and whether to a function.
+pub(super) type LuaAssignments = HashMap<String, Vec<(i64, i64, bool)>>;
+
+fn lua_assignments(root: tree_sitter::Node, text: &str) -> LuaAssignments {
+    let mut found = LuaAssignments::new();
+    let mut queue = vec![root];
+    while let Some(node) = queue.pop() {
+        let children = named_children(node);
+        if node.kind() == "assignment_statement" && !node.parent().is_some_and(|p| p.kind() == "variable_declaration") {
+            if let Some(vars) = children.iter().find(|n| n.kind() == "variable_list") {
+                let values = children.iter().find(|n| n.kind() == "expression_list").map(|n| named_children(*n)).unwrap_or_default();
+                for (index, left) in named_children(*vars).into_iter().enumerate() {
+                    let at = left.start_position();
+                    let function = values.get(index).is_some_and(|n| n.kind() == "function_definition");
+                    found.entry(text[left.byte_range()].to_string()).or_default().push((at.row as i64 + 1, at.column as i64, function));
+                }
+            }
+        }
+        queue.extend(children);
+    }
+    found
+}
+
 impl KernelResolver {
     /// None means no supported alias; Some(None) is a proven non-project alias.
     pub(super) fn lua_alias_target(&mut self, r: &ResolveRefIn) -> Res<Option<Option<Arc<KNode>>>> {
@@ -55,7 +79,7 @@ impl KernelResolver {
             }
         }
         let Some(decl) = decl else {
-            let nodes = self.nodes_in_file(&r.file_path)?;
+            let nodes = self.nodes_named_in_file(&r.file_path, &r.reference_name)?;
             let mut globals = Vec::new();
             for node in nodes.iter().filter(|n| n.name == r.reference_name && matches!(n.kind.as_str(), "function" | "method")) {
                 if node.qualified_name == node.name && !self.is_lua_local(node) { globals.push(node.clone()); }
@@ -69,23 +93,14 @@ impl KernelResolver {
         if matches!(decl.kind.as_str(), "function" | "method") { return Ok(Some(Some(decl))); }
         if let Some(source) = self.read_file(&r.file_path) {
             if let Some(tree) = self.parsed_tree(&source, r) {
-                let mut queue = vec![tree.root_node()];
-                while let Some(node) = queue.pop() {
-                    if node.kind() == "assignment_statement" && !node.parent().is_some_and(|p| p.kind() == "variable_declaration") {
-                        if let Some(vars) = named_children(node).into_iter().find(|n| n.kind() == "variable_list") {
-                            let values = named_children(node).into_iter().find(|n| n.kind() == "expression_list").map(named_children).unwrap_or_default();
-                            for (index, left) in named_children(vars).into_iter().enumerate() {
-                                if decl.signature.is_none() && values.get(index).is_some_and(|n| n.kind() == "function_definition") { continue; }
-                                if source.text()[left.start_byte()..left.end_byte()] != r.reference_name { continue; }
-                                let mut assigned = r.clone();
-                                assigned.line = left.start_position().row as i64 + 1;
-                                assigned.column = left.start_position().column as i64;
-                                if (assigned.line, assigned.column) > (decl.start_line, decl.start_column) && (assigned.line, assigned.column) < (r.line, r.column)
-                                    && self.lua_local_decl(&r.reference_name, &assigned)?.is_some_and(|n| n.id == decl.id) { return Ok(Some(None)); }
-                            }
-                        }
-                    }
-                    queue.extend(named_children(node));
+                let assignments = self.lua_assignment_memo.entry(r.file_path.clone())
+                    .or_insert_with(|| Rc::new(lua_assignments(tree.root_node(), source.text()))).clone();
+                for &(line, column, function) in assignments.get(&r.reference_name).into_iter().flatten() {
+                    if decl.signature.is_none() && function { continue; }
+                    let mut assigned = r.clone();
+                    (assigned.line, assigned.column) = (line, column);
+                    if (line, column) > (decl.start_line, decl.start_column) && (line, column) < (r.line, r.column)
+                        && self.lua_local_decl(&r.reference_name, &assigned)?.is_some_and(|n| n.id == decl.id) { return Ok(Some(None)); }
                 }
             }
         }
@@ -100,7 +115,7 @@ impl KernelResolver {
                     }
                 }
             }
-            let nodes = self.nodes_in_file(&r.file_path)?;
+            let nodes = self.nodes_named_in_file(&r.file_path, &decl.name)?;
             let mut functions = Vec::new();
             for node in nodes.iter().filter(|n| n.kind == "function" && n.name == decl.name && (closure || (n.start_line, n.start_column) < (r.line, r.column))) {
                 let mut defined = r.clone().at(node); defined.column = node.start_column;
@@ -116,12 +131,12 @@ impl KernelResolver {
     }
 
     fn lua_local_decl(&mut self, name: &str, r: &ResolveRefIn) -> Res<Option<Arc<KNode>>> {
-        let nodes = self.nodes_in_file(&r.file_path)?;
         let Some(source) = self.read_file(&r.file_path) else { return Ok(None) };
         let Some(tree) = self.parsed_tree(&source, r) else { return Ok(None) };
         let declarations = if let Some(cached) = self.lua_declaration_memo.get(&r.file_path) { cached.clone() } else {
         // Nested locals are binding evidence even when extraction has no node for them.
-        let mut declarations = nodes.as_ref().clone();
+        let nodes = self.nodes_in_file(&r.file_path)?;
+        let mut bindings: Vec<KNode> = Vec::new();
         let mut queue = vec![tree.root_node()];
         while let Some(node) = queue.pop() {
             if node.kind() == "variable_declaration" && source.text()[node.start_byte()..node.end_byte()].trim_start().starts_with("local ") {
@@ -140,19 +155,31 @@ impl KernelResolver {
                         let line = source.get(left.start_position().row).map(String::as_str).unwrap_or("");
                         binding.start_column = utf16_len(&line[..left.start_position().column.min(line.len())]) as i64;
                         binding.signature = right.map(|n| source.text()[n.start_byte()..n.end_byte()].to_string());
-                        declarations.retain(|n| !(n.kind == "variable" && n.name == name && n.start_line == binding.start_line && n.start_column == binding.start_column));
-                        declarations.push(Arc::new(binding));
+                        bindings.push(binding);
                     }
                 }
             }
             queue.extend(named_children(node));
         }
-            let declarations = Arc::new(declarations);
+            // A binding stands for the variable indexed at its place.
+            let bound: HashSet<(&str, i64, i64)> = bindings.iter().map(|b| (b.name.as_str(), b.start_line, b.start_column)).collect();
+            let mut declarations: HashMap<String, Vec<Arc<KNode>>> = HashMap::new();
+            for n in nodes.iter().filter(|n| n.kind != "variable" || !bound.contains(&(n.name.as_str(), n.start_line, n.start_column))) {
+                declarations.entry(n.name.clone()).or_default().push(n.clone());
+            }
+            for binding in bindings { declarations.entry(binding.name.clone()).or_default().push(Arc::new(binding)); }
+            // In the order they stand.
+            for named in declarations.values_mut() { named.sort_by_key(|n| (n.start_line, n.start_column)); }
+            let declarations = Rc::new(declarations);
             self.lua_declaration_memo.insert(r.file_path.clone(), declarations.clone());
             declarations
         };
-        let mut best = None;
-        for n in declarations.iter().filter(|n| n.name == name && matches!(n.kind.as_str(), "variable" | "function" | "method") && (n.start_line < r.line || n.start_line == r.line && n.start_column < r.column)) {
+        let named = declarations.get(name).map_or(&[][..], Vec::as_slice);
+        let above = &named[..named.partition_point(|n| (n.start_line, n.start_column) < (r.line, r.column))];
+        // The nearest above that holds here; the first of several at one place.
+        let mut best: Option<Arc<KNode>> = None;
+        for n in above.iter().rev().filter(|n| matches!(n.kind.as_str(), "variable" | "function" | "method")) {
+            if best.as_ref().is_some_and(|b| (n.start_line, n.start_column) < (b.start_line, b.start_column)) { break; }
             let mut at = descendant_for_position(tree.root_node(), source.text(), ((n.start_line - 1).max(0) as usize, n.start_column.max(0) as usize));
             let mut visible = true;
             let mut local = false;
@@ -172,7 +199,7 @@ impl KernelResolver {
                 at = parent;
             }
             if !local { continue; }
-            if visible && best.as_ref().is_none_or(|b: &Arc<KNode>| (n.start_line, n.start_column) > (b.start_line, b.start_column)) { best = Some(n.clone()); }
+            if visible { best = Some(n.clone()); }
         }
         Ok(best)
     }
