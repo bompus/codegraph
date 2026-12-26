@@ -33,6 +33,7 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### New Features
 
+- When an older CodeGraph version built a project's index, your agent now asks you whether to rebuild it and, if you say yes, runs `codegraph index` itself. It never rebuilds without your yes. (Upstream #3579)
 - `npm run build:aot` compiles a source build into one program with Bun 1.5.0 or newer. `codegraph explore` answers about 30% faster than the same build on Bun, and the program uses less memory. The compiler is experimental, so this is opt-in.
 - **The MCP server adds far less to each of your agent's requests.** The server instructions, the tool descriptions and the instructions block `codegraph install` writes are a fraction of their former length. They no longer mention `mode: "source"`, which agents then asked for on most calls; the argument still works.
 - **`codegraph_sessions` is no longer listed to agents by default**, because its definition went out with every request. Set `CODEGRAPH_MCP_TOOLS=explore,node,sessions` to list it; `codegraph sessions` in a shell is unchanged.
@@ -181,6 +182,7 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `codegraph init --local-only` keeps `.codegraph/` out of git entirely, so nothing of CodeGraph's shows in `git status`, and it works on a project that's already set up, leaving a `.codegraph/.gitignore` you've edited or committed alone (#910). Thanks @jadchene, @jiangyq9, @Wood-Q and @walterf3.
 - `codegraph install` no longer fails with a JavaScript error, or reports "Updated" without writing anything, when the config file of Claude Code, Cursor, Gemini CLI, Kiro, Antigravity, Devin or GitHub Copilot CLI holds JSON that is not an object, such as `null` or a list: the file is copied to a `.backup` beside it and replaced with a working config, and `install --refresh` and `uninstall` now leave such a file alone instead of failing.
 - When the installer replaces a config file it cannot use, an earlier `.backup` of that file is no longer overwritten (the new copy is named `.backup.1`, `.backup.2` and so on), and if no backup can be made the file is left as it is and that agent is reported as not installed.
+- COBOL files with Windows (CRLF) line endings no longer lose the paragraphs and `PERFORM` calls below an `EXEC SQL INCLUDE … END-EXEC` written without a period; re-index such projects to pick them up.
 
 ### Fixes
 
