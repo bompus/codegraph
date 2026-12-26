@@ -23,7 +23,7 @@ import * as net from 'net';
 import { findNearestCodeGraphRoot } from '../directory';
 import { HOST_PPID_ENV } from '../extraction/node-runtime-flags';
 import { DaemonClientHello, DaemonHello, MAX_HELLO_LINE_BYTES } from './daemon';
-import { DEFAULT_EXPLORE_MODE, exploreModeOption, exploreModeWithoutProject } from './tools';
+import { exploreModeOption, resolveExploreMode } from './tools';
 import { daemonKeyPath, daemonProofMatches, newDaemonChallenge, readDaemonKey } from './daemon-proof';
 import { EARLY_PPID } from './early-ppid';
 import { supervisionLostReason } from './ppid-watchdog';
@@ -177,14 +177,15 @@ export async function connectWithHello(
 function sendClientHello(socket: net.Socket, challenge?: string): void {
   const envMode = process.env.CODEGRAPH_EXPLORE_MODE?.trim();
   // `null` says "this session has no env override", so the daemon does not
-  // inherit an older session's override. The advertised mode mirrors the
-  // proxy's tools/list choice (env or the product default).
+  // inherit an older session's override. With none, the daemon reads the mode
+  // this session's tools/list was made for from the project's codegraph.json.
+  const advertisedMode = exploreModeOption(envMode);
   const clientHello: DaemonClientHello = {
     codegraph_client: 1,
     pid: process.pid,
     hostPid: parseHostPpid(process.env[HOST_PPID_ENV]) ?? EARLY_PPID,
     exploreMode: envMode ? envMode : null,
-    advertisedMode: exploreModeOption(envMode) ?? DEFAULT_EXPLORE_MODE,
+    ...(advertisedMode ? { advertisedMode } : {}),
     ...(challenge !== undefined ? { challenge } : {}),
   };
   try { socket.write(JSON.stringify(clientHello) + '\n'); } catch { /* best-effort */ }
@@ -424,10 +425,10 @@ export async function runLocalHandshakeProxy(deps: LocalHandshakeDeps): Promise<
             version: typeof initParams.clientInfo.version === 'string' ? initParams.clientInfo.version : undefined,
           };
         }
-        writeClient({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: PROTOCOL_VERSION, capabilities: { tools: {} }, serverInfo: SERVER_INFO, instructions: instructionsForClient(exploreModeWithoutProject() === 'source' ? SERVER_INSTRUCTIONS_SOURCE_MODE : SERVER_INSTRUCTIONS, clientInfo?.name) } });
+        writeClient({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: PROTOCOL_VERSION, capabilities: { tools: {} }, serverInfo: SERVER_INFO, instructions: instructionsForClient(resolveExploreMode(undefined, deps.root) === 'source' ? SERVER_INSTRUCTIONS_SOURCE_MODE : SERVER_INSTRUCTIONS, clientInfo?.name) } });
         routeToDaemon(line); // prime the daemon so it resolves the project (its reply is suppressed below)
       } else if (msg.method === 'tools/list') {
-        writeClient({ jsonrpc: '2.0', id: msg.id, result: { tools: toolsForClient(getStaticTools(), clientInfo?.name) } });
+        writeClient({ jsonrpc: '2.0', id: msg.id, result: { tools: toolsForClient(getStaticTools(resolveExploreMode(undefined, deps.root)), clientInfo?.name) } });
       } else if (msg.method === 'resources/list') {
         // No resources exposed — answer the probe locally so it never reaches
         // the daemon as an unhandled method and logs `-32601`. (#621)

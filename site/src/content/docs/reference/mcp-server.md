@@ -13,7 +13,7 @@ The tools below are listed in every workspace. Where the project has no `.codegr
 
 ## The default code surface: `codegraph_explore` and `codegraph_node`
 
-By default the server exposes `codegraph_explore`; when explore serves its compact map it also lists `codegraph_node` as the body follow-up. Every listed tool costs its definition on each request, so the rest are opt-in. The tool schemas also leave out rarely needed arguments that still work: explore's `mode`, and `codegraph_node`'s `offset`, `limit` and `symbolsOnly` for reading a file.
+By default the server exposes `codegraph_explore`; when explore serves its compact map it also lists `codegraph_node` as the body follow-up. Every listed tool costs its definition on each request, so the rest are opt-in. The tool schemas also leave out rarely needed arguments that still work: explore's `mode` (listed only where `codegraph_node` is not), and `codegraph_node`'s `symbolsOnly`, which gives a file's symbols without its source.
 
 `codegraph_explore` returns a compact **map** by default: the matching symbols with their files and lines, the call paths between them (including dynamic-dispatch hops like callbacks, React re-render, and JSX children that grep can't follow), and a blast-radius summary of what depends on them. It does not include source bodies, except that a query of two or more symbol names and nothing else gets a map of only those symbols, with any body of 10 lines or less. One name alone gets where the symbol is defined and every use with its lines, tests last. Fetch one symbol's body with `codegraph_node` (`includeCode: true`), pass `mode: "snippets"` for each returned excerpt's first lines, or pass `mode: "source"` for the **verbatim, line-numbered source** grouped by file — the same shape the `Read` tool gives you. When a complete scan of indexed source finishes without skipped files, the summary lists requested names it could not find, helping catch a guessed name.
 
@@ -53,7 +53,7 @@ Read-heavy tool calls run on a pool of worker threads inside the server, each wi
 
 ## The other tools
 
-Seven more tools exist and stay fully functional, but are **unlisted by default** — everything they return already arrives inline on a `codegraph_explore` response (its blast-radius section, the relationship map, a symbol's body and its callee list):
+`codegraph_node` is listed beside explore, except where explore returns source. The other six tools here stay fully functional but are **unlisted by default**, because `codegraph_explore` already covers what they return (its blast-radius section and the relationship map):
 
 | Tool | Purpose |
 |---|---|
@@ -71,7 +71,7 @@ Re-enable any of them with the `CODEGRAPH_MCP_TOOLS` environment variable — a 
 CODEGRAPH_MCP_TOOLS=explore,sessions,node,search,callers
 ```
 
-Each also has a CLI equivalent (`codegraph node` / `query` / `callers` / `callees` / `impact` / `files` / `status`) for scripts and non-MCP harnesses.
+Each also has a CLI equivalent (`codegraph node` / `sessions` / `query` / `callers` / `callees` / `impact` / `files` / `status`) for scripts and non-MCP harnesses.
 
 ## Copybooks
 
@@ -79,6 +79,6 @@ A named COBOL copybook prioritizes its indexed source and lists COPY and EXEC SQ
 
 ## How agents should use it
 
-CodeGraph *is* the pre-built search index. For "how does X work?", architecture, a flow ("how does X reach Y"), or where-is-X questions — and while editing code — an agent should answer with `codegraph_explore` and stop, typically with **zero file reads**, rather than re-deriving the answer with `grep` + `Read`. A direct CodeGraph answer is one to a few calls; a grep/read exploration is dozens.
+CodeGraph *is* the pre-built search index. For "how does X work?", architecture, a flow ("how does X reach Y"), or where-is-X questions — and while editing code — an agent should call `codegraph_explore` first, then fetch only the bodies it needs with `codegraph_node` or `Read`, rather than re-deriving the answer with `grep` + `Read`. For an exact string, or a file it can already name, `Grep` or `Read` is the right tool. A direct CodeGraph answer is one to a few calls; a grep/read exploration is dozens.
 
 The MCP server delivers this guidance to the main agent automatically, in the MCP `initialize` response. Because subagents and non-MCP harnesses never see that response, the installer also writes a short marker-fenced section into each agent's instructions file pointing at the `codegraph explore` CLI equivalent (for Claude, Codex, opencode, Gemini and Devin it also tells the agent to query CodeGraph before Grep, Glob or Read).

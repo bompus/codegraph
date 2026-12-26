@@ -8,6 +8,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { CodeGraph } from '../src';
 import type { Node } from '../src/types';
 import { compactExploreText, compactSymbolRows, getStaticTools, injectCompactSymbolTables, resolveExploreMode, ToolHandler } from '../src/mcp/tools';
 
@@ -280,6 +281,14 @@ describe('compactExploreText sections', () => {
     );
     expect(snippets).not.toContain('codegraph_node');
     expect(snippets).toContain('excerpted below');
+    expect(snippets).toContain('pass mode: "source"');
+    // Beside codegraph_node the schema does not list `mode`, so no notice asks for it.
+    const besideNode = compactExploreText(
+      '> These sites choose their call target at runtime; source for the sites above is included below.',
+      'snippets', true,
+    );
+    expect(besideNode).toContain('use codegraph_node includeCode: true');
+    expect(besideNode).not.toContain('mode:');
   });
 });
 
@@ -358,6 +367,27 @@ describe('the default surface follows the explore mode', () => {
     process.env[ENV] = 'snippets';
     expect(listed()).toContain('codegraph_node');
   });
+
+  it("follows the project's mode, not the daemon's environment, for a session without its own", async () => {
+    fs.writeFileSync(path.join(tmpDir, 'a.ts'), `export function runThing(n: number): number {\n${'  n += 1;\n'.repeat(20)}  return n;\n}\n`);
+    fs.writeFileSync(path.join(tmpDir, 'codegraph.json'), JSON.stringify({ explore: { mode: 'source' } }));
+    const cg = CodeGraph.initSync(tmpDir);
+    try {
+      await cg.indexAll();
+      process.env[ENV] = 'map';
+      // A map asked for in one call: the session's tools/list has no node to follow it with.
+      const map = async (sessionMode: string | null) => (await new ToolHandler(cg).execute(
+        'codegraph_explore', { query: 'how does runThing work', mode: 'map' }, undefined, sessionMode,
+      )).content[0]!.text;
+      const own = await map(null);
+      expect(own).toContain('runThing');
+      expect(own).toContain('mode: "source"');
+      expect(own).not.toContain('codegraph_node');
+      expect(await map('map')).toContain('codegraph_node');
+    } finally {
+      cg.close();
+    }
+  }, 30_000);
 
   it('lets an explicit allowlist replace the mode-derived surface', () => {
     process.env[ENV] = 'map';

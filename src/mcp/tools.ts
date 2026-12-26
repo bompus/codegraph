@@ -883,7 +883,7 @@ export function compactExploreText(
             )
             : candidate.replace(
               'source for the sites above is included below.',
-              'source for the sites above is excerpted below; for a site past the excerpt, use codegraph_explore mode: "source".',
+              `source for the sites above is excerpted below; for a site past the excerpt, ${nodeServed ? 'use codegraph_node includeCode: true' : 'pass mode: "source"'}.`,
             ));
           continue;
         }
@@ -2812,11 +2812,12 @@ function withRequiredProjectPath(defs: ToolDefinition[]): ToolDefinition[] {
  * proxy answers `tools/list` with before any project is open. Mirrors
  * `ToolHandler.getTools()` in the no-CodeGraph case (the dynamic per-repo budget
  * note in a description only adds once `cg` is loaded; the schemas are static).
+ * `mode` is the output mode explore will serve the session.
  */
-export function getStaticTools(): ToolDefinition[] {
+export function getStaticTools(mode: ExploreMode = exploreModeWithoutProject() ?? DEFAULT_EXPLORE_MODE): ToolDefinition[] {
   const raw = process.env.CODEGRAPH_MCP_TOOLS;
   if (!raw || !raw.trim()) {
-    const surface = defaultSurfaceFor(exploreModeWithoutProject() ?? DEFAULT_EXPLORE_MODE);
+    const surface = defaultSurfaceFor(mode);
     return withExploreBodies(tools.filter(t => surface.has(t.name.replace(/^codegraph_/, ''))));
   }
   const allow = new Set(raw.split(',').map(s => s.trim().replace(/^codegraph_/, '')).filter(Boolean));
@@ -3284,11 +3285,13 @@ export class ToolHandler {
    * tool is then truly absent from ListTools rather than merely denied on call.
    * Matching is on the short form, so "node" and "codegraph_node" both work.
    */
-  /** The output mode explore will use for the open project (or env-only with none). */
-  private servedExploreMode(): ExploreMode {
-    return this.cg
-      ? resolveExploreMode(undefined, this.cg.getProjectRoot())
-      : exploreModeWithoutProject() ?? DEFAULT_EXPLORE_MODE;
+  /**
+   * The output mode explore will use for the open project (or env-only with
+   * none). `sessionMode` is a proxied session's own override, null for none.
+   */
+  private servedExploreMode(sessionMode?: unknown): ExploreMode {
+    if (this.cg) return resolveExploreMode(undefined, this.cg.getProjectRoot(), process.env, sessionMode);
+    return (sessionMode === undefined ? exploreModeWithoutProject() : exploreModeOption(sessionMode)) ?? DEFAULT_EXPLORE_MODE;
   }
 
   /** The default surface for the mode this handler will serve. */
@@ -4762,7 +4765,7 @@ export class ToolHandler {
    * whose qualifiedName contains another named token (`PmsProductServiceImpl::list`),
    * dropping unrelated `OmsOrderService::list`.
    */
-  private buildFlowFromNamedSymbols(cg: CodeGraph, query: string): { text: string; pathNodeIds: Set<string>; namedNodeIds: Set<string>; uniqueNamedNodeIds: Set<string>; spineCallSites: Map<string, number> } {
+  private buildFlowFromNamedSymbols(cg: CodeGraph, query: string, nodeServed: boolean): { text: string; pathNodeIds: Set<string>; namedNodeIds: Set<string>; uniqueNamedNodeIds: Set<string>; spineCallSites: Map<string, number> } {
     // spineCallSites: for each spine node, the line where it CALLS the next hop —
     // lets the source assembler window an oversize spine method (e.g. n8n's 962-line
     // processRunExecutionData) to the call site instead of dumping the whole body.
@@ -4898,7 +4901,7 @@ export class ToolHandler {
         // whole chain; (2) the one resolved callable's body may hold the
         // dynamic-dispatch site that EXPLAINS a half-connected flow.
         const synthLines = collectSynthLinks(null);
-        const boundaries = named.size === 0 ? '' : (this.buildDynamicBoundaries(cg, [...named.values()], named) || '');
+        const boundaries = named.size === 0 ? '' : (this.buildDynamicBoundaries(cg, [...named.values()], named, nodeServed) || '');
         if (synthLines.length === 0 && !boundaries) return identityOnly();
         const out: string[] = [];
         if (synthLines.length) out.push(
@@ -4946,7 +4949,7 @@ export class ToolHandler {
           if (hasMain) scanList.push(best![best!.length - 1]!.node);
           scanList.push(...uncovered.sort((a, b) =>
             (uniqueNamedNodeIds.has(b.id) ? 1 : 0) - (uniqueNamedNodeIds.has(a.id) ? 1 : 0)));
-          boundaryText = this.buildDynamicBoundaries(cg, scanList, named);
+          boundaryText = this.buildDynamicBoundaries(cg, scanList, named, nodeServed);
         }
       }
 
@@ -5035,7 +5038,7 @@ export class ToolHandler {
    * at runtime. Query-time, deterministic, zero graph mutation; a fully
    * connected flow never reaches this method.
    */
-  private buildDynamicBoundaries(cg: CodeGraph, scanList: Node[], named: Map<string, Node>): string {
+  private buildDynamicBoundaries(cg: CodeGraph, scanList: Node[], named: Map<string, Node>, nodeServed: boolean): string {
     const MAX_NOTES = 4; // boundary bullets per explore
     // The verdict is not derived here — `findDynamicBoundaries` produces it and
     // the viewer's end cap renders the same object, so the two can never
@@ -5060,7 +5063,7 @@ export class ToolHandler {
       '',
       ...notes,
       '',
-      `> These sites choose their call target at runtime (registry / bus / reflection) — the site shown IS where the flow continues. To follow it, run codegraph_explore${this.isToolServed('node') ? ' or codegraph_node' : ''} on a candidate; source for the sites above is included below.`,
+      `> These sites choose their call target at runtime (registry / bus / reflection) — the site shown IS where the flow continues. To follow it, run codegraph_explore${nodeServed ? ' or codegraph_node' : ''} on a candidate; source for the sites above is included below.`,
       '',
     ].join('\n');
   }
@@ -5689,10 +5692,10 @@ export class ToolHandler {
     const mode = resolveExploreMode(args.mode, projectRoot, process.env, sessionModeArg);
     // The follow-up must match the surface the client was actually offered, not
     // the per-call mode: a map requested from a source-mode session cannot call
-    // node. The proxy's hello carries that advertised mode.
+    // node. The proxy's hello carries that mode when its environment sets one.
     const advertised = exploreModeOption(
       '__advertisedMode' in args ? args.__advertisedMode : advertisedMode,
-    ) ?? this.servedExploreMode();
+    ) ?? this.servedExploreMode(sessionModeArg);
     const allow = this.toolAllowlist();
     const nodeServed = allow ? allow.has('node') : defaultSurfaceFor(advertised).has('node');
     const membersNamed = memberLookup(cg);
@@ -7352,7 +7355,7 @@ export class ToolHandler {
     // The Flow section labels each hop with its branch conditions; that read
     // is synchronous, so the grammars it needs are loaded here, once.
     await warmBranchGuardGrammars();
-    const flow = this.buildFlowFromNamedSymbols(cg, matchQuery);
+    const flow = this.buildFlowFromNamedSymbols(cg, matchQuery, nodeServed);
 
     // The symbols the question is about: exact targets, the named ones, the spine.
     const questionIds = new Set([...exactNodeIds, ...flow.pathNodeIds, ...flow.namedNodeIds]);

@@ -149,6 +149,50 @@ describe('the daemon answers a prompt hook explore (#3284)', () => {
     expect(viaTool).toContain(viaHook.trim());
     expect(usage.mock.calls.filter(([kind]) => kind === 'mcp_tool')).toHaveLength(1);
   });
+
+  it("names no tool the project's source mode leaves out, whatever the daemon's environment says", async () => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cg-hookd-')));
+    cleanups.push(() => fs.rmSync(root, { recursive: true, force: true }));
+    fs.writeFileSync(path.join(root, 'codegraph.json'), JSON.stringify({ explore: { mode: 'source' } }));
+    fs.writeFileSync(path.join(root, 'bus.ts'), [
+      'export class CommandBus {',
+      '  private handlers: Record<string, (p: unknown) => unknown> = {};',
+      '  dispatchCommand(action: { type: string; payload: unknown }) {',
+      '    return this.handlers[action.type](action.payload);',
+      '  }',
+      '}',
+      'export function saveOrder(p: unknown) { return p; }',
+      '',
+    ].join('\n'));
+    const cg = await CodeGraph.init(root, { index: true });
+    cleanups.push(() => cg.close());
+    const handler = new ToolHandler(cg);
+    cleanups.push(() => { handler.closeAll(); });
+    vi.stubEnv('CODEGRAPH_EXPLORE_MODE', 'map');
+    cleanups.push(() => { vi.unstubAllEnvs(); });
+    const engine = {
+      ensureInitialized: async () => { /* already initialized */ },
+      hasDefaultCodeGraph: () => true,
+      getProjectPath: () => root,
+      retryInitializeSync: () => { /* already initialized */ },
+      getToolHandler: () => handler,
+    } as unknown as MCPEngine;
+    const transport = fakeTransport();
+    // null: the hook and the proxy both say their environment sets no mode.
+    new MCPSession(transport, engine, { exploreMode: null }).start();
+
+    const query = 'dispatchCommand saveOrder';
+    await transport.deliver({ jsonrpc: '2.0', id: 1, method: PROMPT_EXPLORE_METHOD, params: { query } });
+    await transport.deliver({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'codegraph_explore', arguments: { query } } });
+
+    expect(transport.errors).toEqual([]);
+    expect(transport.results).toHaveLength(2);
+    for (const result of transport.results) {
+      const text = resultText(result as ToolResult);
+      expect(text).toContain('These sites choose their call target at runtime');
+      expect(text).not.toContain('codegraph_node');
+    }
+  });
 });
 
 describe('exploreViaDaemon — the hook asking a running daemon (#3284)', () => {
