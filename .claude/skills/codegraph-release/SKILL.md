@@ -9,6 +9,8 @@ The release procedures below describe upstream `colbymchenry/codegraph` only. Up
 
 **Default: write entries under `## [Unreleased]`** — that's the section reserved for work landing between releases. **Don't pre-create a `## [X.Y.Z]` block** for the next release: the Release workflow's first step is `scripts/prepare-release.mjs`, which automatically promotes everything under `[Unreleased]` into a new `## [X.Y.Z] - <YYYY-MM-DD>` block at release time (or merges into a pre-existing `[X.Y.Z]` block if one exists — but you don't need one). A pre-created sparse `[X.Y.Z]` block is picked by the extractor over the larger `[Unreleased]` section, so don't pre-stage one.
 
+**On this fork, `[Unreleased]` says what is different from the newest upstream release in the file**, because that is the last release users could get. A new feature gets one entry, and later work on it changes that entry. A fault or slowness that only a fork build between releases had gets none. A port of something upstream has released gets none either: upstream's own section has it. Look for an entry about the same behavior before you add one. Keep breaking changes, changed defaults and required steps for people who build the fork from source.
+
 Formatting rules for any entry (anywhere — `[Unreleased]` or otherwise):
 
 1. **Write friendly, user-facing notes — not engineer-facing ones.** Group under `### New Features` and `### Fixes` (sentence-case). Surface `### Breaking Changes` and `### Security` as their own sections **only when the release has them**; fold improvement-flavored changes into New Features. Omit empty sections. (The GitHub Release page extracts each version block **verbatim** via `scripts/extract-release-notes.mjs`, so entries must read well to users as-is.)
