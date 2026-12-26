@@ -60,7 +60,7 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 #### Speed and memory
 
-- Long lines with many short comments or slashes, and Ruby files with thousands of classes, no longer hold up indexing.
+- Long lines with many short comments or slashes, very long runs of blanks before a COBOL `END-EXEC`, and Ruby files with thousands of classes no longer hold up indexing.
 - Linking calls to their definitions now runs in the native engine for every language, so larger projects index faster, the largest with less memory, and the index takes less disk space. Small and mid-size projects can use more memory while indexing than before. `CODEGRAPH_PARALLEL_RESOLVE_MIN` sets from how many references the linking runs on several threads.
 - `codegraph sync` and the file watcher are faster on most projects. Links inferred from events, callbacks, React re-renders and HTTP calls are rebuilt once your edits pause instead of inside each sync; until then such a link can be missing or out of date. `CODEGRAPH_SYNC_RESYNTHESIS=0` turns this rebuild off.
 - `codegraph_explore` and `codegraph explore` answer faster on large projects, also with several calls at once and right after the index has changed, and the idle server uses less memory.
@@ -144,7 +144,7 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - In Go, more calls link by the type the code declares: a loop's range, the second result of a call, a package variable that holds a function, and `New().Run()` with the calling package's own `New`. A struct named in an interface's type set is no longer shown as its base.
 - In Rust, a function passed as a value, like `register(handler)`, shows up in callers and impact; items brought in by a glob inside a `use` group resolve; and calls link on items that come through `filter` and on associated types like `Self::Out`. A C call links to a function declared `pub unsafe extern "C" fn`.
 - In Dart, reading a field no longer counts as calling a getter of the same name that the class inherits or an extension adds.
-- In Swift files with Windows line endings, a multi-line string with a line that ends in `\` no longer hides the types and functions around and below it. A call through a shortened type path resolves from the enclosing namespace outward. (#3870)
+- In Swift files with Windows line endings, a multi-line string with a line that ends in `\`, or a regex literal over several lines (`#/` … `/#`), no longer hides the types and functions around and below it. A call through a shortened type path resolves from the enclosing namespace outward. (#3870)
 - COBOL files with Windows line endings no longer lose the paragraphs and `PERFORM` calls below an `EXEC SQL INCLUDE … END-EXEC` written without a period.
 - In Pascal and Delphi, a call links to the routine of its receiver's type through an indexed member, a chain of members, a typecast or an element of a generic list, and a class keeps the members declared after a property override that repeats its index list. (#3471)
 - In CFML, `variables.foo()` reaches the component's own `foo`, and `variables.svc.save()` takes the type given to `variables.svc`, not that of a local `var svc`.
