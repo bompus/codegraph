@@ -160,6 +160,38 @@ extension Socket.Option {
 
   // A type's supertypes are the ones its own header names (#3213). Its first
   // lines are its members, and a nested type's clause there is not its own.
+  it('reads a supertype whose generic arguments hold a comma', async () => {
+    const cg = await project({
+      'Base.swift': `class Base<A, B> {
+    enum State { case on }
+}
+`,
+      'Other.swift': `class Other {
+    enum State { case off }
+}
+`,
+      'Children.swift': `class Pair: Base<String, Int> {
+    var state: State?
+}
+class Nested: Base<[String: Int], Array<Int>>, Sendable {
+    var state: State?
+}
+class Closure: Base<(Int) -> Void, Int> {
+    var state: State?
+}
+`,
+    });
+    try {
+      expect(edges(cg).filter((e) => e.includes('::State'))).toEqual([
+        'references Closure -> Base::State (Base.swift:2)',
+        'references Nested -> Base::State (Base.swift:2)',
+        'references Pair -> Base::State (Base.swift:2)',
+      ]);
+    } finally {
+      cg.close();
+    }
+  });
+
   it("reads a type's own inheritance clause, not one a nested type declares", async () => {
     const cg = await project({
       'Sources/Scope.swift': `class Base {

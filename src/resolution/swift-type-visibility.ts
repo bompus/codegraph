@@ -163,9 +163,13 @@ function declaredSupertypes(node: Node, context: ResolutionContext): string[] {
     const keyword = DECLARATION_KEYWORD.exec(head);
     const clause = keyword ? INHERITANCE_CLAUSE.exec(head.slice(keyword.index))?.[1] : undefined;
     if (clause) {
+      // Generic arguments go first: they hold commas of their own, and a
+      // function type's arrow (`Base<(Int) -> Void, Int>`) closes no bracket.
       names = clause
+        .replace(/->/g, '')
+        .replace(GENERIC_ARGS, '')
         .split(',')
-        .map((part) => part.replace(GENERIC_ARGS, '').trim().split('.').pop()!.trim())
+        .map((part) => part.trim().split('.').pop()!.trim())
         .filter((name) => /^[A-Za-z_]\w*$/.test(name));
     }
   }
