@@ -21,6 +21,8 @@ struct CsharpSignature {
     modifiers: Vec<String>,
     type_params: Vec<String>,
     params: Vec<CsharpParameter>,
+    /// Declared in one part of a `partial` class.
+    partial: bool,
 }
 
 impl KernelResolver {
@@ -79,7 +81,11 @@ impl KernelResolver {
             .into_iter()
             .map(|p| text(p.child_by_field_name("name").unwrap_or(p)))
             .collect();
-        Some(CsharpSignature { modifiers: modifiers_of(node), type_params, params })
+        let partial = node
+            .parent()
+            .and_then(|body| body.parent())
+            .is_some_and(|class| modifiers_of(class).iter().any(|m| m == "partial"));
+        Some(CsharpSignature { modifiers: modifiers_of(node), type_params, params, partial })
     }
 
     /// Whether a call of `count` arguments on a value can run the instance method.
@@ -98,9 +104,9 @@ impl KernelResolver {
         Some(count_fits(&params, count))
     }
 
-    /// Of a C# extension method's overloads (its class's methods of its name),
-    /// the one the call's arguments fit, by count and by the `out`, `ref` and
-    /// `in` they write. The `this` parameter is the receiver of
+    /// Of a C# extension method's overloads (its class's methods of its name,
+    /// in every file of a `partial` class), the one the call's arguments fit,
+    /// by count and by the `out`, `ref` and `in` they write. The `this` parameter is the receiver of
     /// `path.NormalizePath('/')`; through the class or bare inside it
     /// (`PathExtensions.NormalizePath(path, '/')`) it is the first argument.
     /// Of several that fit, `picked` stays, since the arguments say nothing
@@ -110,14 +116,24 @@ impl KernelResolver {
         if picked.language != "csharp" || picked.kind != "method" || r.language != "csharp" || r.reference_kind != "calls" {
             return Ok(Some(picked));
         }
-        let overloads: Vec<Arc<KNode>> = self
-            .nodes_by_qualified_name(&picked.qualified_name)?
-            .iter()
-            .filter(|n| n.kind == "method" && n.file_path == picked.file_path)
-            .cloned()
-            .collect();
+        let mut overloads: Vec<Arc<KNode>> =
+            self.nodes_by_qualified_name(&picked.qualified_name)?.iter().filter(|n| n.kind == "method").cloned().collect();
         if overloads.len() < 2 || !self.is_csharp_extension_method(&picked) {
             return Ok(Some(picked));
+        }
+        // Another file's class of the name is this one only when both are `partial`, in one project.
+        if overloads.iter().any(|n| n.file_path != picked.file_path) {
+            let split = self.csharp_signature(&picked, r).is_some_and(|s| s.partial);
+            let project = self.csharp_project_of(pos_dirname(&picked.file_path));
+            overloads.retain(|n| {
+                n.file_path == picked.file_path
+                    || (split
+                        && self.csharp_project_of(pos_dirname(&n.file_path)) == project
+                        && self.csharp_signature(n, r).is_some_and(|s| s.partial))
+            });
+            if overloads.len() < 2 {
+                return Ok(Some(picked));
+            }
         }
         let Some(args) = self.call_arguments(r, &picked.name) else { return Ok(Some(picked)) };
         let owner = picked.qualified_name.rsplit_once("::").map_or("", |(o, _)| o.rsplit([':', '.']).next().unwrap_or(o));
