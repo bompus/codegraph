@@ -94,6 +94,8 @@ describe('the module a Python import statement names is never a symbol (#3239)',
     ['after a semicolon', 'x = 1; import time\n'],
     ['inside a function', 'def wait():\n    import time\n    return time.monotonic()\n'],
     ['after a compound statement', 'if True: import time\n'],
+    ['as a from-import after accented text and a semicolon', 'x = "caf\u00e9"; from time import sleep\n'],
+    ['as a from-import after an emoji and a semicolon', 'x = "\u{1F600}"; from time import sleep\n'],
     ['continued from the line above', 'import os, \\\n    time\n'],
   ])('nor does an import statement written %s', async (_label, code) => {
     await index({ 'clock.py': CLOCK, 'use.py': code });

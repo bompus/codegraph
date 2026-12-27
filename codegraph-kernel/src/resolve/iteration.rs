@@ -17,7 +17,7 @@ pub(super) struct IterationHit {
 }
 
 /// (row, UTF-16 column) of a node boundary, as the TS facade reports it.
-fn point16(text: &str, byte: usize, point: tree_sitter::Point) -> (usize, usize) {
+pub(super) fn point16(text: &str, byte: usize, point: tree_sitter::Point) -> (usize, usize) {
     let start = byte.saturating_sub(point.column);
     (point.row, utf16_len(&text[start..byte]))
 }
