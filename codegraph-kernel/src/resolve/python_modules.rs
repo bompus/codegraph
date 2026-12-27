@@ -876,8 +876,9 @@ impl KernelResolver {
         ));
         while let Some(node) = scope {
             if node.kind() == "import_from_statement" {
-                return node.start_position().row as i64 + 1 == r.line
-                    && node.start_position().column as i64 == r.column
+                let (row, column) = crate::resolve::iteration::point16(text, node.start_byte(), node.start_position());
+                return row as i64 + 1 == r.line
+                    && column as i64 == r.column
                     && node.child_by_field_name("module_name").is_some_and(|m| {
                         text.get(m.start_byte()..m.end_byte()) == Some(r.reference_name.as_str())
                     });
