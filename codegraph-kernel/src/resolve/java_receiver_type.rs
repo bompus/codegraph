@@ -417,7 +417,8 @@ impl KernelResolver {
     /// javac looks it up: a top-level type the file declares, a single-type
     /// import, the file's own package, then the packages its on-demand (`.*`)
     /// imports name (#2976, #3291). `Some(None)` when two on-demand packages
-    /// each supply one, which javac rejects as ambiguous. None when this
+    /// each supply one, which javac rejects as ambiguous, or when the import
+    /// names a class outside the project. None when this
     /// decides nothing: no project class of the name is in reach that way, a
     /// nested type has the name (`language_type_visible` judges those), or one
     /// step holds two classes of one fully qualified name (copies in two
@@ -450,6 +451,11 @@ impl KernelResolver {
             if step == best {
                 found.push((package, n.clone()));
             }
+        }
+        // A single-type import of a class the project does not hold hides the
+        // package's and the on-demand imports' classes of its name.
+        if best > 1 && !found.is_empty() && here.imports.iter().any(|i| i.rsplit('.').next() == Some(name)) {
+            return Ok(Some(None));
         }
         Ok(match found.as_slice() {
             [(_, only)] => Some(Some(only.clone())),

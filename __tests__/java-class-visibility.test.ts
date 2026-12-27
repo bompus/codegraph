@@ -83,6 +83,10 @@ public class Part {
   'src/com/x/e/PartSamePackage.java': main('com.x.e', 'PartSamePackage', '', 'new Box.Part().turn();'),
   'src/com/x/m/PartWildcard.java': main('com.x.m', 'PartWildcard', 'import com.x.e.*;', 'new Box.Part().turn();'),
   'src/com/x/m/PartSingle.java': main('com.x.m', 'PartSingle', 'import com.x.e.Box;', 'new Box.Part().turn();'),
+  // A single-type import of a class the project does not hold hides the file's package and its on-demand imports.
+  'src/com/x/a/OutsideSamePackage.java': main('com.x.a', 'OutsideSamePackage', 'import org.lib.Util;', 'new Util().run();'),
+  'src/com/x/m/OutsideWildcard.java': main('com.x.m', 'OutsideWildcard', 'import com.x.b.*;\nimport org.lib.Util;', 'new Util().run();'),
+  'src/com/x/e/OutsideOuter.java': main('com.x.e', 'OutsideOuter', 'import org.lib.Box;', 'new Box.Part().turn();'),
   // `com.x.a.Tool` declares both methods; `com.x.b.Tool` inherits them, and
   // `com.x.b.Gone` inherits from a class the project does not hold.
   'src/com/x/a/Tool.java': util('com.x.a').replace('class Util', 'class Tool'),
@@ -150,6 +154,12 @@ describe('a Java call reaches the class its file can see', () => {
     for (const [pkg, cls] of [['com.x.e', 'PartSamePackage'], ['com.x.m', 'PartWildcard'], ['com.x.m', 'PartSingle']] as const) {
       expect(calls(pkg, cls), cls).toEqual(['com.x.e::Box::Part::turn']);
     }
+  });
+
+  it('links nothing for a class imported by name from outside the project', () => {
+    expect(calls('com.x.a', 'OutsideSamePackage')).toEqual([]);
+    expect(calls('com.x.m', 'OutsideWildcard')).toEqual([]);
+    expect(calls('com.x.e', 'OutsideOuter')).toEqual([]);
   });
 
   it("an inherited method comes from the class's own supertypes", () => {

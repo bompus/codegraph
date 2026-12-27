@@ -121,10 +121,16 @@ impl KernelResolver {
         if overloads.len() < 2 || !self.is_csharp_extension_method(&picked) {
             return Ok(Some(picked));
         }
-        // Another file's class of the name is this one only when both are `partial`.
+        // Another file's class of the name is this one only when both are `partial`, in one project.
         if overloads.iter().any(|n| n.file_path != picked.file_path) {
             let split = self.csharp_signature(&picked, r).is_some_and(|s| s.partial);
-            overloads.retain(|n| n.file_path == picked.file_path || (split && self.csharp_signature(n, r).is_some_and(|s| s.partial)));
+            let project = self.csharp_project_of(pos_dirname(&picked.file_path));
+            overloads.retain(|n| {
+                n.file_path == picked.file_path
+                    || (split
+                        && self.csharp_project_of(pos_dirname(&n.file_path)) == project
+                        && self.csharp_signature(n, r).is_some_and(|s| s.partial))
+            });
             if overloads.len() < 2 {
                 return Ok(Some(picked));
             }

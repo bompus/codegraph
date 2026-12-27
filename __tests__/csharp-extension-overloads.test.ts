@@ -143,6 +143,25 @@ namespace App.Library
     }
 }
 `,
+  // The parts of a partial class are in one project: a class of the name in another is not one of them.
+  ...Object.fromEntries(['One', 'Two'].flatMap((p) => [
+    [`apps/${p}/${p}.csproj`, '<Project Sdk="Microsoft.NET.Sdk" />\n'],
+    [`apps/${p}/LineExtensions.cs`, `namespace App.Lines
+{
+    public static partial class LineExtensions
+    {
+        public static string Trim(this string text) { return text; }
+        public static string Trim(this string text, int width) { return text; }
+${p === 'Two' ? '        public static string Trim(this string text, int width, int more) { return text; }\n' : ''}    }
+
+    public class ${p}Caller
+    {
+        public string Wide(string text) => LineExtensions.Trim(text, 4);
+        public string Missing(string text) => LineExtensions.Trim(text, 4, 5);
+    }
+}
+`],
+  ])),
   'src/Users/UserExtensions.cs': `namespace App.Users
 {
     public class User
@@ -242,6 +261,15 @@ describe('a C# call of an overloaded extension method', () => {
   it('finds an overload in another file of a partial class', () => {
     expect(overloads('App.Parts::Caller::Wide', 'TextExtensions.Pad')).toEqual([[11, 6]]);
     expect(overloads('App.Parts::Caller::Narrow', 'TextExtensions.Pad')).toEqual([[13, 5]]);
+  });
+
+  it("keeps to its own project's parts of a partial class", () => {
+    const files = (caller: string) => (cg as unknown as { db: { getDb(): { prepare(sql: string): { all(...a: unknown[]): Array<{ f: string }> } } } }).db.getDb()
+      .prepare(`SELECT t.file_path || ':' || t.start_line f FROM edges e JOIN nodes s ON s.id = e.source JOIN nodes t ON t.id = e.target
+        WHERE e.kind = 'calls' AND s.qualified_name = ?`).all(caller).map((r) => r.f);
+    expect(files('App.Lines::OneCaller::Wide')).toEqual(['apps/One/LineExtensions.cs:6']);
+    expect(files('App.Lines::TwoCaller::Missing')).toEqual(['apps/Two/LineExtensions.cs:7']);
+    expect(files('App.Lines::OneCaller::Missing')).toEqual([]);
   });
 
   it('links nothing when the overloads the arguments fit leave out the one picked', () => {
