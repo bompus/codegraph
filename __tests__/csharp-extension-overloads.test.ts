@@ -118,6 +118,31 @@ namespace App.Library
     }
 }
 `,
+  // One class in two files: `Pad` on line 5 of the first, line 6 of the second.
+  'src/Parts/TextExtensions.cs': `namespace App.Parts
+{
+    public static partial class TextExtensions
+    {
+        public static string Pad(this string text) { return text; }
+    }
+}
+`,
+  'src/Parts/TextExtensions.Wide.cs': `namespace App.Parts
+{
+    public static partial class TextExtensions
+    {
+        // The other overload is in TextExtensions.cs.
+        public static string Pad(this string text, int width) { return text; }
+    }
+
+    public class Caller
+    {
+        public string Wide(string text) => TextExtensions.Pad(text, 4);
+
+        public string Narrow(string text) => TextExtensions.Pad(text);
+    }
+}
+`,
   'src/Users/UserExtensions.cs': `namespace App.Users
 {
     public class User
@@ -212,6 +237,11 @@ describe('a C# call of an overloaded extension method', () => {
   it('counts it through a using alias of the class too', () => {
     expect(overloads('App.Host::Aliased::Slash', 'PE.NormalizePath')).toEqual([[7, 22]]);
     expect(overloads('App.Host::Aliased::Plain', 'PE.NormalizePath')).toEqual([[9, 9]]);
+  });
+
+  it('finds an overload in another file of a partial class', () => {
+    expect(overloads('App.Parts::Caller::Wide', 'TextExtensions.Pad')).toEqual([[11, 6]]);
+    expect(overloads('App.Parts::Caller::Narrow', 'TextExtensions.Pad')).toEqual([[13, 5]]);
   });
 
   it('links nothing when the overloads the arguments fit leave out the one picked', () => {

@@ -3039,10 +3039,11 @@ impl KernelResolver {
     /// matchJavaCsharpNewReceiverCall — a Java or C# `new Foo().bar()`. With
     /// one project class of the name, its method or an inherited one, as for
     /// any typed call. With several, the class the language picks, or none:
-    /// Java's written package (`new a.b.Foo()`), the file's single-type
-    /// import, else the caller's own package; C#'s one type the file's
-    /// namespaces and usings can see (isCsharpTypeVisible). Then only that
-    /// class's own method.
+    /// Java's written package or outer class (`new a.b.Foo()`,
+    /// `new Outer.Foo()`), the file's single-type import, else the caller's
+    /// own package; C#'s one type the file's namespaces and usings can see
+    /// (isCsharpTypeVisible). Then that class's own method, or for Java one
+    /// it inherits.
     fn match_java_csharp_new_receiver_call(
         &mut self,
         cls: &str,
@@ -3080,6 +3081,8 @@ impl KernelResolver {
             if visible.len() == 1 {
                 chosen = Some(visible.remove(0));
             }
+        } else if let Some(class) = self.java_receiver_class(written, r)? {
+            chosen = class;
         } else {
             let fqn = if written.contains('.') {
                 Some(written.to_string())
@@ -3102,6 +3105,9 @@ impl KernelResolver {
             }
         }
         let Some(chosen) = chosen else { return Ok(None) };
+        if chosen.language == "java" && r.language == "java" {
+            return self.java_class_member_call(chosen, method, r);
+        }
         let want_qn = format!("{}::{}", chosen.qualified_name, method);
         Ok(self
             .nodes_named_in_file(&chosen.file_path, method)?

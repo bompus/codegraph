@@ -8,7 +8,8 @@
  * `new Util().run()` linked nothing (#2976). A fully qualified receiver,
  * `com.x.b.Util.log(…)`, names its class outright, whatever the file imports
  * (#3290). Two on-demand imports that both supply the name make it ambiguous,
- * which javac rejects, so such a call links nothing.
+ * which javac rejects, so such a call links nothing. What a class inherits
+ * comes from its own supertypes, never from another class of its simple name.
  */
 import { describe, it, expect, afterAll, beforeAll } from 'vitest';
 import * as fs from 'fs';
@@ -66,6 +67,32 @@ public class Inner {
     public static void ping() {}
 }
 `,
+  // The nested type constructed through its outer class, an instance method.
+  'src/com/x/e/Box.java': `package com.x.e;
+public class Box {
+    public static class Part {
+        public void turn() {}
+    }
+}
+`,
+  'src/com/x/d/Part.java': `package com.x.d;
+public class Part {
+    public void turn() {}
+}
+`,
+  'src/com/x/e/PartSamePackage.java': main('com.x.e', 'PartSamePackage', '', 'new Box.Part().turn();'),
+  'src/com/x/m/PartWildcard.java': main('com.x.m', 'PartWildcard', 'import com.x.e.*;', 'new Box.Part().turn();'),
+  'src/com/x/m/PartSingle.java': main('com.x.m', 'PartSingle', 'import com.x.e.Box;', 'new Box.Part().turn();'),
+  // `com.x.a.Tool` declares both methods; `com.x.b.Tool` inherits them, and
+  // `com.x.b.Gone` inherits from a class the project does not hold.
+  'src/com/x/a/Tool.java': util('com.x.a').replace('class Util', 'class Tool'),
+  'src/com/x/a/Gone.java': util('com.x.a').replace('class Util', 'class Gone'),
+  'src/com/x/b/Tool.java': 'package com.x.b;\npublic class Tool extends Util {}\n',
+  'src/com/x/b/Gone.java': 'package com.x.b;\nimport org.lib.Thing;\npublic class Gone extends Thing {}\n',
+  'src/com/x/m/InheritTyped.java': main('com.x.m', 'InheritTyped', 'import com.x.b.Tool;', 'Tool t = new Tool(); t.run();'),
+  'src/com/x/m/InheritNew.java': main('com.x.m', 'InheritNew', 'import com.x.b.Tool;', 'new Tool().run();'),
+  'src/com/x/m/InheritStatic.java': main('com.x.m', 'InheritStatic', 'import com.x.b.*;', 'Tool.log("x");'),
+  'src/com/x/m/InheritLibrary.java': main('com.x.m', 'InheritLibrary', 'import com.x.b.Gone;', 'Gone g = new Gone(); g.run(); com.x.b.Gone.log("x");'),
   'src/com/x/m/Nested.java': main('com.x.m', 'Nested', 'import com.x.d.*;', 'com.x.c.Outer.Inner.ping();'),
 };
 
@@ -117,6 +144,19 @@ describe('a Java call reaches the class its file can see', () => {
   it("follows javac's order: own package before a wildcard, a single-type import before both", () => {
     expect(calls('com.x.a', 'SamePackage')).toEqual(['com.x.a::Util::log', 'com.x.a::Util::run', 'com.x.a::Util::run']);
     expect(calls('com.x.a', 'Single')).toEqual(['com.x.b::Util::log', 'com.x.b::Util::run']);
+  });
+
+  it('a method of a nested type constructed through its outer class', () => {
+    for (const [pkg, cls] of [['com.x.e', 'PartSamePackage'], ['com.x.m', 'PartWildcard'], ['com.x.m', 'PartSingle']] as const) {
+      expect(calls(pkg, cls), cls).toEqual(['com.x.e::Box::Part::turn']);
+    }
+  });
+
+  it("an inherited method comes from the class's own supertypes", () => {
+    expect(calls('com.x.m', 'InheritTyped')).toEqual(['com.x.b::Util::run']);
+    expect(calls('com.x.m', 'InheritNew')).toEqual(['com.x.b::Util::run']);
+    expect(calls('com.x.m', 'InheritStatic')).toEqual(['com.x.b::Util::log']);
+    expect(calls('com.x.m', 'InheritLibrary')).toEqual([]);
   });
 
   it('links nothing for a name two wildcard imports both supply', () => {

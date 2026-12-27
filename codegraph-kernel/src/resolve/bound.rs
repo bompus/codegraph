@@ -1481,6 +1481,12 @@ Ok(self.dart_member_of(type_name, method, r, false)?
         })
     }
 
+    /// The method a declaration inherits, along its own supertype edges.
+    pub(super) fn inherited_method(&mut self, decl: &KNode, method: &str, r: &ResolveRefIn) -> Res<Option<KCand>> {
+        let items = self.supertype_items(decl, r)?;
+        self.resolve_method_on_supertype_items(items, method, r, 0.9, "instance-method", None, 1)
+    }
+
     /// What a type's own declaration hands the supertype walk: the types its
     /// `extends`/`implements` edges point at (mixins first), then, for Swift,
     /// the conformances the project only extends, which have no node.

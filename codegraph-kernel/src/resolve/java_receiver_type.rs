@@ -540,10 +540,10 @@ impl KernelResolver {
     }
 
     /// Resolve a method on a Java receiver type: the pinned declaration's own
-    /// method first, then `resolve_method_on_type` on the class chain, then —
-    /// for a nested chain, which the supertype walk there cannot look up —
-    /// the supertypes of its simple name. A Scala or Kotlin declaration pinned
-    /// by an import is not followed further than its own methods: the class
+    /// method, then what its supertypes declare. With no declaration pinned,
+    /// `resolve_method_on_type` on the class chain, then — for a nested chain,
+    /// which the supertype walk there cannot look up — the supertypes of its
+    /// simple name. A Scala or Kotlin declaration pinned by an import is not followed further than its own methods: the class
     /// chain alone matches a same-named Java type as well.
     pub(super) fn resolve_on_java_type(
         &mut self,
@@ -569,6 +569,11 @@ impl KernelResolver {
             }
             if decl.language != "java" {
                 return Ok(None);
+            }
+            // The class is known, so what it inherits comes from its own
+            // supertypes, never from another class of its simple name.
+            if self.supertypes_complete {
+                return self.inherited_method(decl, method, r);
             }
         }
         let fqn = ty.decl.as_ref().map(|d| d.qualified_name.replace("::", "."));
