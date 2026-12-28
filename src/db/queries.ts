@@ -6184,9 +6184,10 @@ export class QueryBuilder {
    * and resolver heuristics carry no `synthesizedBy` and stay.
    */
   /**
-   * Set before synthesized edges are dropped for a rebuild, cleared once a
-   * synthesis pass completes. A set flag on open means the last rebuild failed
-   * or was killed and the graph is missing those edges; sync retries it.
+   * Set before synthesized edges are rebuilt, cleared once a synthesis pass
+   * completes and the edges it no longer emits are gone. A set flag on open
+   * means the last rebuild failed or was killed and the graph is missing edges
+   * or holds stale ones; sync retries it.
    */
   setSynthesisPending(pending: boolean): void {
     if (pending && this.synthesisInputsStale()) return;

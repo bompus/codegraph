@@ -112,6 +112,47 @@ describe('synthesized edges on incremental sync', () => {
     expect(callees('loadRepo')).toContain('GET https://api.github.com/repos/${…}');
   });
 
+  // A sync stores the edges its passes emit, then removes the ones they no longer do.
+  describe.each([
+    ['the removal fails', false],
+    ['the process ends before the removal', true],
+  ])('when %s', (_how, ended) => {
+    const stopBeforeRemoval = () => {
+      const queries = (cg as unknown as { queries: import('../src/db/queries').QueryBuilder }).queries;
+      const stop = () => { throw new Error('stopped'); };
+      vi.spyOn(queries, 'reconcileSynthesizedEdges').mockImplementation(stop);
+      // Nothing of the error path runs in a process that is gone.
+      if (ended) vi.spyOn(queries, 'deleteAllSynthesizedEdges').mockImplementation(stop);
+    };
+    const reopenAndSync = async () => {
+      vi.restoreAllMocks();
+      cg.close();
+      cg = CodeGraph.openSync(dir);
+      await cg.sync();
+    };
+
+    it('the next sync finishes the refresh, with no file changed', async () => {
+      write('src/wire.ts', "import { bus } from './bus';\n\nexport function wire() {\n  return bus;\n}\n");
+      stopBeforeRemoval();
+      await cg.sync().catch(() => undefined);
+      await reopenAndSync();
+      expect(callees('publish')).not.toContain('onSaved');
+      expect(callees('loadRepo')).toContain('GET https://api.github.com/repos/${…}');
+    });
+
+    it('the next sync finishes a refresh that re-resolved other files too', async () => {
+      write('src/use.ts', "import { onSaved } from './handlers';\n\nexport function use() {\n  onSaved(1);\n}\n");
+      await cg.sync();
+      write('src/wire.ts', "import { bus } from './bus';\n\nexport function wire() {\n  return bus;\n}\n");
+      write('src/more.ts', 'export function onSaved(x: string) {\n  return x;\n}\n');
+      stopBeforeRemoval();
+      await cg.sync().catch(() => undefined);
+      await reopenAndSync();
+      expect(callees('publish')).not.toContain('onSaved');
+      expect(callees('loadRepo')).toContain('GET https://api.github.com/repos/${…}');
+    });
+  });
+
   it('rejects a failed pending-marker write and retains queued work for a no-change retry', async () => {
     process.env.CODEGRAPH_SYNTH_REFRESH_MS = '60000';
     write('src/api.ts', 'export async function loadRepo(owner: string) {\n  // pending marker failure\n  return fetch(`https://api.github.com/repos/${owner}`);\n}\n');

@@ -152,6 +152,7 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - COBOL files with Windows line endings no longer lose the paragraphs and `PERFORM` calls below an `EXEC SQL INCLUDE … END-EXEC` written without a period.
 - In Pascal and Delphi, a call links to the routine of its receiver's type through an indexed member, a chain of members, a typecast or an element of a generic list, and a class keeps the members declared after a property override that repeats its index list. (#3471)
 - In CFML, `variables.foo()` reaches the component's own `foo`, and `variables.svc.save()` takes the type given to `variables.svc`, not that of a local `var svc`.
+- When the system refuses a new thread while `codegraph index` starts its workers, the command now exits once the index is done instead of hanging after `Done`.
 
 ## [1.6.7] - 2026-11-30
 
