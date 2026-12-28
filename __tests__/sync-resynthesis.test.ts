@@ -89,6 +89,41 @@ describe('synthesized edges on incremental sync', () => {
     expect(callees('loadRepo')).toContain('GET https://api.github.com/repos/${…}');
   });
 
+  it.each([
+    ['removes a registration', "import { bus } from './bus';\n\nexport function wire() {\n  return bus;\n}\n"],
+    ['moves it to another handler', "import { bus } from './bus';\n\nfunction onOther() {}\n\nexport function wire() {\n  bus.on('saved', onOther);\n}\n"],
+  ])('finishes the refresh of an edit that %s when closed before the deferred one ran', async (_what, body) => {
+    write('src/wire.ts', body);
+    await cg.sync({ deferSynthesis: true });
+    cg.close();
+    cg = CodeGraph.openSync(dir);
+    await cg.sync();
+    expect(callees('publish')).not.toContain('onSaved');
+  });
+
+  it('does nothing when closed while the deferred refresh waits its turn', async () => {
+    process.env.CODEGRAPH_SYNTH_REFRESH_MS = '20';
+    const { queries, indexMutex } = cg as unknown as {
+      queries: import('../src/db/queries').QueryBuilder;
+      indexMutex: { withLock<T>(fn: () => Promise<T>): Promise<T> };
+    };
+    queries.setSynthesisPending(true);
+    await cg.sync({ deferSynthesis: true });
+    const unhandled: unknown[] = [];
+    const record = (err: unknown) => unhandled.push(err);
+    process.on('unhandledRejection', record);
+    try {
+      await indexMutex.withLock(async () => {
+        await new Promise((r) => setTimeout(r, 100));
+        cg.close();
+      });
+      await new Promise((r) => setTimeout(r, 50));
+    } finally {
+      process.off('unhandledRejection', record);
+    }
+    expect(unhandled).toEqual([]);
+  });
+
   it('finishes queued watcher synthesis before a no-change complete reconciliation returns', async () => {
     process.env.CODEGRAPH_SYNTH_REFRESH_MS = '60000';
     write('src/api.ts', 'export async function loadRepo(owner: string) {\n  // deferred edit\n  return fetch(`https://api.github.com/repos/${owner}`);\n}\n');
@@ -140,6 +175,21 @@ describe('synthesized edges on incremental sync', () => {
       expect(callees('loadRepo')).toContain('GET https://api.github.com/repos/${…}');
     });
 
+    it('the next deferred sync finishes the refresh, with no file changed', async () => {
+      write('src/wire.ts', "import { bus } from './bus';\n\nexport function wire() {\n  return bus;\n}\n");
+      stopBeforeRemoval();
+      await cg.sync().catch(() => undefined);
+      vi.restoreAllMocks();
+      cg.close();
+      process.env.CODEGRAPH_SYNTH_REFRESH_MS = '20';
+      cg = CodeGraph.openSync(dir);
+      await cg.sync({ deferSynthesis: true });
+      await vi.waitFor(() => {
+        expect(callees('publish')).not.toContain('onSaved');
+        expect(callees('loadRepo')).toContain('GET https://api.github.com/repos/${…}');
+      }, { timeout: 5_000 });
+    });
+
     it('the next sync finishes a refresh that re-resolved other files too', async () => {
       write('src/use.ts', "import { onSaved } from './handlers';\n\nexport function use() {\n  onSaved(1);\n}\n");
       await cg.sync();
@@ -159,12 +209,12 @@ describe('synthesized edges on incremental sync', () => {
     await cg.sync({ deferSynthesis: true });
     const queries = (cg as unknown as { queries: { setSynthesisPending: (pending: boolean) => void;
       isSynthesisPending: () => boolean } }).queries;
-    expect(queries.isSynthesisPending()).toBe(false);
+    expect(queries.isSynthesisPending()).toBe(true);
     const marker = vi.spyOn(queries, 'setSynthesisPending').mockImplementationOnce(() => {
       throw new Error('injected pending-marker failure');
     });
     await expect(cg.sync({ requireComplete: true })).rejects.toThrow('did not complete synthesized-edge refresh');
-    expect(queries.isSynthesisPending()).toBe(false);
+    expect(queries.isSynthesisPending()).toBe(true);
     marker.mockRestore();
     await cg.sync({ requireComplete: true });
     expect(callees('loadRepo')).toContain('GET https://api.github.com/repos/${…}');
