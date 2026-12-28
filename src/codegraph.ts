@@ -2606,7 +2606,9 @@ export class CodeGraph {
     this.synthesisTimer = setTimeout(() => {
       this.synthesisTimer = null;
       void this.indexMutex.withLock(async () => {
-        if (this.synthesisDirty.size === 0) return;
+        // Closed while this waited for the mutex.
+        if (!this.db.isOpen()) return;
+        if (this.synthesisDirty.size === 0 && !this.queries.isSynthesisPending()) return;
         try {
           this.fileLock.acquire();
         } catch {
@@ -2619,6 +2621,9 @@ export class CodeGraph {
           this.resolver.closeKernel();
           this.fileLock.release();
         }
+      }).catch((err) => {
+        // Nothing above a timer catches this, and unhandled it ends the daemon.
+        logWarn(`Synthesized-edge refresh failed; the next sync retries it: ${err instanceof Error ? err.message : String(err)}`);
       });
     }, delay);
     this.synthesisTimer.unref?.();
