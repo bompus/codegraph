@@ -604,7 +604,8 @@ export class ReferenceResolver {
   synthesisRuns = 0;
 
   /** Edges the last completed synthesis emitted; sync reconciles stored
-   * synthesized rows against it instead of deleting them all first. */
+   * synthesized rows against it instead of deleting them all first, and only
+   * then clears the pending mark, so a sync stopped in between is retried. */
   lastSynthesizedEdges: Edge[] = [];
 
   /**
@@ -643,7 +644,6 @@ export class ReferenceResolver {
     // tags are read through can be new here.
     if (this.queries.synthesisInputsStale()) this.queries.replaceSynthesisInputs(collectSynthesisInputs(this.context));
     else this.queries.addSynthesisInputs([...tagReads]);
-    this.queries.setSynthesisPending(false);
     return edges;
   }
 
@@ -3448,7 +3448,6 @@ export class ReferenceResolver {
       this.synthesisRuns++;
       this.lastSynthesizedEdges = emitted.edges ?? [];
       this.queries.replaceSynthesisInputs(collectSynthesisInputs(this.context));
-      this.queries.setSynthesisPending(false);
     } catch {
       // synthesis is additive and optional; ignore failures
     }

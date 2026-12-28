@@ -891,6 +891,7 @@ export class CodeGraph {
           });
 
           const tResolve = Date.now();
+          const synthesisRuns = this.resolver.synthesisRuns;
           await this.resolveReferencesBatched(
             (current, total) => {
               options.onProgress?.({
@@ -911,6 +912,7 @@ export class CodeGraph {
             true
           );
           if (process.env.CODEGRAPH_SYNTH_TIMINGS) console.error(`[phase-timing] resolution: ${Date.now() - tResolve}ms`);
+          if (this.resolver.synthesisRuns > synthesisRuns) this.queries.setSynthesisPending(false);
           this.lastSynthesisAt = Date.now();
 
           // The deferred passes below can lazily re-open a kernel conn —
@@ -2031,6 +2033,7 @@ export class CodeGraph {
           result.pendingRefsUnresolved = recovery.stats.unresolved;
           if (this.resolver.synthesisRuns > synthesisRuns) {
             this.queries.reconcileSynthesizedEdges(this.resolver.lastSynthesizedEdges);
+            this.queries.setSynthesisPending(false);
             this.resolver.lastSynthesizedEdges = [];
             this.synthesisDirty.clear();
           } else if (this.synthesisDirty.size > 0) {
@@ -2462,7 +2465,7 @@ export class CodeGraph {
     this.synthesisDirty.clear();
     const t = Date.now();
     try {
-      // Cleared by resynthesize once it completes. Until then the next sync,
+      // Cleared once the stale edges are gone too. Until then the next sync,
       // in this process or after a restart, retries the rebuild.
       this.queries.setSynthesisPending(true);
       const edges = await this.resolver.resynthesize(
@@ -2470,6 +2473,7 @@ export class CodeGraph {
         backpressure
       );
       const { deleted, updated } = this.queries.reconcileSynthesizedEdges(this.resolver.lastSynthesizedEdges);
+      this.queries.setSynthesisPending(false);
       // The emitted set and the warm caches a daemon's pass just filled are
       // dead weight until the next rebuild — drop them rather than let the
       // daemon's heap hold a whole-graph working set at idle.
