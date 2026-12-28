@@ -7815,6 +7815,9 @@ async function synthesizeWith(
     await yieldToLoop();
     await foldIfOver();
   }
+  // A sync still holds the last run's, and a pass below would link calls
+  // through one whose struct has since lost a method.
+  if (has('go')) queries.reconcileSynthesizedEdges(goImpl, 'go-implements');
   await yieldToLoop(); __mark('goImplements');
 
   // Run the independent passes (see SYNTH_PASSES). Their results are merged in
