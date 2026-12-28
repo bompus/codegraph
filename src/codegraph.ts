@@ -1377,7 +1377,7 @@ export class CodeGraph {
           inputs.set(filePath, feeds);
           if (process.env.CODEGRAPH_SYNC_RESYNTHESIS !== '0' &&
             (feeds || touchesSynthesis(filePath) || this.queries.wasSynthesisInput(filePath))) {
-            this.synthesisDirty.add(filePath);
+            this.markSynthesisDirty(filePath);
           }
         });
         // Storing a file dropped its input row. A route file stored again for
@@ -1421,10 +1421,7 @@ export class CodeGraph {
         if (routesBefore) {
           const routes = resolution().changedRoutes(routesBefore, this.queries.getNodesByKind('route'));
           this.resolver.reopenNavigationsFor(routes, result.changedFilePaths ?? []);
-          if (routes.length > 0) {
-            this.queries.setSynthesisPending(true);
-            for (const route of routes) this.synthesisDirty.add(route.filePath);
-          }
+          for (const route of routes) this.markSynthesisDirty(route.filePath);
         }
 
         // Resolve references if files were updated
@@ -1823,8 +1820,7 @@ export class CodeGraph {
                 this.resolver.resolveAndPersist(this.queries.getUnresolvedReferencesByFiles([...reopened]));
                 // Reopened files can change synthesis inputs outside this sync's
                 // extraction set. Retain them in the fork's refresh queue.
-                for (const file of reopened) this.synthesisDirty.add(file);
-                this.queries.setSynthesisPending(true);
+                for (const file of reopened) this.markSynthesisDirty(file);
               }
             }
             if (before !== now) this.stampPythonRootFingerprint(now);
@@ -1973,7 +1969,7 @@ export class CodeGraph {
           // #138/#197's case exactly, and hasSynthesizedEdgesTouchingFile's
           // registeredAt leg still answers it.
           for (const p of result.removedFilePaths ?? []) {
-            if (touchesSynthesis(p)) this.synthesisDirty.add(p);
+            if (touchesSynthesis(p)) this.markSynthesisDirty(p);
           }
           // A component a tag in an unchanged file may render: `<Team />` links
           // to the `Team` this sync adds. A component with no markup of its own
@@ -1986,7 +1982,7 @@ export class CodeGraph {
             const delta = new Set(result.definitionDelta);
             const defined = withoutObjectDataMembers(this.queries.getNodesByFiles(result.changedFilePaths)).filter((n) => delta.has(n.name));
             if (defined.some((n) => resolution().isJsxChildCandidate(n)) || resolution().aliasMayName(this.queries, defined)) {
-              for (const p of result.changedFilePaths) this.synthesisDirty.add(p);
+              for (const p of result.changedFilePaths) this.markSynthesisDirty(p);
             }
           }
         }
@@ -2002,9 +1998,6 @@ export class CodeGraph {
           // The sweep ends in a full synthesis pass. Dropping the stale edges
           // first makes that pass the refresh, instead of synthesizing twice.
           const synthesisRuns = this.resolver.synthesisRuns;
-          if (this.synthesisDirty.size > 0) {
-            this.queries.setSynthesisPending(true);
-          }
           options.onProgress?.({
             phase: 'resolving',
             current: 0,
@@ -2512,6 +2505,15 @@ export class CodeGraph {
     const interval = parseSynthMinIntervalEnv(process.env.CODEGRAPH_SYNTH_MIN_INTERVAL_MS);
     if (!interval || this.lastSynthesisAt === 0) return 0;
     return Math.max(0, this.lastSynthesisAt + interval - Date.now());
+  }
+
+  /**
+   * Queue a refresh for `file`, stored first: once the file itself is stored,
+   * nothing else tells a later process that the links around it are outdated.
+   */
+  private markSynthesisDirty(file: string): void {
+    if (this.synthesisDirty.size === 0) this.queries.setSynthesisPending(true);
+    this.synthesisDirty.add(file);
   }
 
   /** Run the synthesis a sync put off once the interval is up, unless a sync runs it first. */

@@ -89,6 +89,18 @@ describe('synthesized edges on incremental sync', () => {
     expect(callees('loadRepo')).toContain('GET https://api.github.com/repos/${…}');
   });
 
+  it.each([
+    ['removes a registration', "import { bus } from './bus';\n\nexport function wire() {\n  return bus;\n}\n"],
+    ['moves it to another handler', "import { bus } from './bus';\n\nfunction onOther() {}\n\nexport function wire() {\n  bus.on('saved', onOther);\n}\n"],
+  ])('finishes the refresh of an edit that %s when closed before the deferred one ran', async (_what, body) => {
+    write('src/wire.ts', body);
+    await cg.sync({ deferSynthesis: true });
+    cg.close();
+    cg = CodeGraph.openSync(dir);
+    await cg.sync();
+    expect(callees('publish')).not.toContain('onSaved');
+  });
+
   it('does nothing when closed while the deferred refresh waits its turn', async () => {
     process.env.CODEGRAPH_SYNTH_REFRESH_MS = '20';
     const { queries, indexMutex } = cg as unknown as {
@@ -197,12 +209,12 @@ describe('synthesized edges on incremental sync', () => {
     await cg.sync({ deferSynthesis: true });
     const queries = (cg as unknown as { queries: { setSynthesisPending: (pending: boolean) => void;
       isSynthesisPending: () => boolean } }).queries;
-    expect(queries.isSynthesisPending()).toBe(false);
+    expect(queries.isSynthesisPending()).toBe(true);
     const marker = vi.spyOn(queries, 'setSynthesisPending').mockImplementationOnce(() => {
       throw new Error('injected pending-marker failure');
     });
     await expect(cg.sync({ requireComplete: true })).rejects.toThrow('did not complete synthesized-edge refresh');
-    expect(queries.isSynthesisPending()).toBe(false);
+    expect(queries.isSynthesisPending()).toBe(true);
     marker.mockRestore();
     await cg.sync({ requireComplete: true });
     expect(callees('loadRepo')).toContain('GET https://api.github.com/repos/${…}');
