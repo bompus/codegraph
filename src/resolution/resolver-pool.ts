@@ -306,10 +306,19 @@ export class ResolverPool {
 
   private constructor(workerScript: string, size: number) {
     for (let i = 0; i < size; i++) {
-      const worker = new Worker(workerScript, {
-        workerData: { spawnedAt: Date.now() },
-        resourceLimits: { maxYoungGenerationSizeMb: WORKER_YOUNG_GENERATION_MB },
-      });
+      let worker: Worker;
+      try {
+        worker = new Worker(workerScript, {
+          workerData: { spawnedAt: Date.now() },
+          resourceLimits: { maxYoungGenerationSizeMb: WORKER_YOUNG_GENERATION_MB },
+        });
+      } catch (err) {
+        // Out of threads: end the ones made so far, which nobody else holds
+        // and which would keep the process alive.
+        void this.ready().catch(() => undefined);
+        void this.destroy();
+        throw err;
+      }
       const started = workerStarted(worker);
       let readyResolve!: () => void;
       let readyReject!: (e: Error) => void;

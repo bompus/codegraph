@@ -65,3 +65,36 @@ pool.ready().then(() => console.log('READY'), (err) => console.log('FAILED ' + e
     60_000
   );
 });
+
+describe('a worker that cannot be created', () => {
+  it.runIf(fs.existsSync(poolScript) && fs.existsSync(path.join(repo, 'dist/resolution/resolver-worker.js')))(
+    'leaves none of the ones before it running',
+    () => {
+      // Out of threads at the second worker, as under a container's process limit.
+      const script = `
+const threads = require('node:worker_threads');
+const { Worker } = threads;
+let made = 0;
+threads.Worker = class extends Worker {
+  constructor(...args) {
+    if (made === 1) throw new Error('no more threads');
+    super(...args);
+    made++;
+    this.once('exit', () => console.log('ENDED'));
+  }
+};
+const { ResolverPool } = require(process.argv[1]);
+console.log(ResolverPool.spawn(2) === null ? 'NO_POOL' : 'POOL');
+`;
+      // Nothing here ends the process: a worker left running keeps it alive until the timeout.
+      const result = spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', '-e', script, poolScript], {
+        encoding: 'utf8',
+        timeout: 20_000,
+      });
+      expect(result.stdout.trim().split(/\r?\n/)).toEqual(['NO_POOL', 'ENDED']);
+      expect(result.stderr).toBe('');
+      expect(result.status).toBe(0);
+    },
+    60_000
+  );
+});

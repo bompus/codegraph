@@ -6285,9 +6285,10 @@ export class QueryBuilder {
    * Emitted edges the table already holds get their metadata refreshed when it
    * drifted, matching what the delete+reinsert produced. Returns rows deleted
    * and updated. Call after the emitted edges were inserted (INSERT OR IGNORE
-   * already added whichever ones were missing).
+   * already added whichever ones were missing). With `only`, `emitted` is what
+   * that one synthesizer produced, and only its edges are looked at.
    */
-  reconcileSynthesizedEdges(emitted: ReadonlyArray<{ source: string; target: string; kind: string; metadata?: unknown; line?: number | null; column?: number | null }>): { deleted: number; updated: number } {
+  reconcileSynthesizedEdges(emitted: ReadonlyArray<{ source: string; target: string; kind: string; metadata?: unknown; line?: number | null; column?: number | null }>, only?: string): { deleted: number; updated: number } {
     const wanted = new Map<string, string | null>();
     for (const e of emitted) {
       wanted.set(
@@ -6297,8 +6298,8 @@ export class QueryBuilder {
     }
     const rows = this.db.prepare(
       `SELECT id, source, target, kind, metadata, line, col FROM edges
-        WHERE provenance = 'heuristic' AND json_extract(metadata, '$.synthesizedBy') IS NOT NULL`,
-    ).all() as Array<{ id: number; source: string; target: string; kind: string; metadata: string | null; line: number | null; col: number | null }>;
+        WHERE provenance = 'heuristic' AND json_extract(metadata, '$.synthesizedBy') ${only === undefined ? 'IS NOT NULL' : '= ?'}`,
+    ).all(...(only === undefined ? [] : [only])) as Array<{ id: number; source: string; target: string; kind: string; metadata: string | null; line: number | null; col: number | null }>;
     const toDelete: number[] = [];
     const toUpdate: Array<[string | null, number]> = [];
     for (const r of rows) {
